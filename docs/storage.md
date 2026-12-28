@@ -60,4 +60,4 @@ Worker 每五分钟最多运行一次只读查询。它通过 `docker info` 获�
 
 ## 验证
 
-`mvn -f server/pom.xml -Dtest=StorageApiTest test` 使用临时 SQLite 和合成文件，验证归属、权限、阈值、过期采样、保留引用及清理审计。运行 `node --experimental-strip-types --test web/tests/storage.test.mjs` 验证前端汇总和引擎归并。运行 `(cd worker && python3 -B -m unittest test_build_worker.DockerStorageTest)` 验证采集间隔、用量解析、超时和本机及 HTTP 上报格式。
+`mvn -f server/pom.xml -Dtest=StorageApiTest test` 使用临时 SQLite 和合成文件，验证归属、权限、阈值、过期采样、保留引用及清理审计。运行 `node --experimental-strip-types --test web/tests/storage.test.mjs` 验证前端汇总和引擎归并。运行 `(cd worker && python3 -B -m unittest tests.test_build_worker.DockerStorageTest)` 验证采集间隔、用量解析、超时和本机及 HTTP 上报格式。

@@ -94,12 +94,45 @@ export interface WorkerPoolPolicy {
     scaleUpSeconds: number;
     idleSeconds: number;
     cooldownSeconds: number;
+    scaleUpCooldownSeconds?: number;
+    startupTimeoutSeconds?: number;
+    startupRetries?: number;
+    cacheLimitMiB?: number;
+    cacheRetentionDays?: number;
 }
 
 export interface PoolMember {
     name: string;
     pid: number | null;
     busy: boolean;
+    failures?: number;
+    retryAt?: number;
+}
+
+export interface PoolStatistics {
+    starts: number;
+    startupFailures: number;
+    averageStartupMillis: number | null;
+    averageQueueMillis: number | null;
+    recoveries: number;
+    destroyed: number;
+    cleanupPending: number | null;
+    containersRemoved: number | null;
+    directoriesRemoved: number | null;
+    cacheBytesRemoved: number | null;
+    cacheHits: number | null;
+    cacheMisses: number | null;
+    cleanupErrors: number | null;
+}
+
+export interface PoolSample {
+    at: number;
+    cpuPercent: number | null;
+    availableBytes: number | null;
+    freeBytes: number | null;
+    dockerUsedBytes: number | null;
+    running: number;
+    busy: number;
 }
 
 export interface WorkerPool {
@@ -114,6 +147,8 @@ export interface WorkerPool {
     events: { at: number; action: string; detail: string }[];
     reason: string;
     policy: WorkerPoolPolicy;
+    stats?: PoolStatistics;
+    trend?: PoolSample[];
 }
 
 const poolsPath = "/api/admin/builds/worker-pools";

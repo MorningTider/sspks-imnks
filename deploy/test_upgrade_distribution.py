@@ -9,29 +9,9 @@ import unittest
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = "sspks_upgrade_contract.py"
-CONFIG = "upgrade-contracts.json"
-PROBES = {"sspks_app_probe.py", "sspks_probe_steps.py", "sspks_probe_http.py", "sspks_probe_pg.py"}
-PROBES.update({
-    "sspks_acceptance.py",
-    "sspks_accept_discovery.py",
-    "sspks_accept_openapi.py",
-    "sspks_accept_plan.py",
-    "sspks_accept_runtime.py",
-    "sspks_accept_sandbox.py",
-    "sspks_accept_services.py",
-    "acceptance-extensions.json",
-})
-RESOURCES = set("sspks_resources.py sspks_downloads.py sspks_pool.py sspks_monitor.py sspks_git_acquire.py sspks_git_batches.py sspks_git_cache.py".split())
-FILES = {
-    **{name: ROOT / "worker" / name for name in RESOURCES},
-    **{name: ROOT / "worker" / name for name in PROBES},
-    "sspks_upgrade_rehearsal.py": ROOT / "worker/sspks_upgrade_rehearsal.py",
-    CONTRACT: ROOT / "worker" / CONTRACT,
-    CONFIG: ROOT / "server/src/main/resources" / CONFIG,
-    "verify_schema_upgrade.py": ROOT / "deploy/bookorbit/verify_schema_upgrade.py",
-    "native_probe.py": ROOT / "deploy/bookorbit/native_probe.py",
-}
+WORKER = ROOT / "worker"
+MANIFEST = WORKER / "runtime.list"
+FILES = {name: WORKER / name for name in ("runtime.list", *MANIFEST.read_text().splitlines())}
 
 
 class UpgradeDistributionTest(unittest.TestCase):
@@ -48,7 +28,8 @@ class UpgradeDistributionTest(unittest.TestCase):
         target = self.source / "server/target"
         target.mkdir()
         with ZipFile(target / "spk-platform-test.jar", "w") as jar:
-            jar.write(FILES[CONFIG], "BOOT-INF/classes/" + CONFIG)
+            for name in ("upgrade-contracts.json", "acceptance-extensions.json", "architectures.json"):
+                jar.write(FILES["sspks/config/" + name], "BOOT-INF/classes/" + name)
 
     def stage(self, script, *, stderr=None):
         # 复用本地临时输入替代 Git 归档、Maven 和 npm，不读取真实运行目录。
@@ -94,16 +75,23 @@ class UpgradeDistributionTest(unittest.TestCase):
             self.assertEqual(data, source.read_bytes())
             self.assertIn(hashlib.sha256(data).hexdigest() + "  runtime/" + name, manifest)
 
-    def test_macos_rejects_missing_application_probe(self):
-        # macOS 用通配符收集执行端，即使缺文件也能复制成功，必须由运行时检查拦截。
-        (self.source / "worker/sspks_probe_http.py").unlink()
+    def test_release_builder_rejects_package_specific_worker_code(self):
+        case = self.source / "worker/sspks/build/example.py"
+        case.write_text('if package_id == "unregistered-custom-project":\n    pass\n')
         with self.assertRaises(subprocess.CalledProcessError) as failure:
             self.stage("stage-macos.sh", stderr=subprocess.PIPE)
-        self.assertIn("缺少应用升级验收脚本", failure.exception.stderr.decode())
+        self.assertIn("sspks/build/example.py", failure.exception.stderr.decode())
+        self.assertFalse((self.root / "release/SHA256SUMS").exists())
+
+    def test_macos_rejects_missing_application_probe(self):
+        (self.source / "worker/sspks/acceptance/sspks_probe_http.py").unlink()
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.stage("stage-macos.sh", stderr=subprocess.PIPE)
+        self.assertIn("Missing Worker file: sspks/acceptance/sspks_probe_http.py", failure.exception.stderr.decode())
         self.assertFalse((self.root / "release/SHA256SUMS").exists())
 
     def test_macos_rejects_missing_verification_tool(self):
-        (self.source / "worker/sspks_accept_runtime.py").unlink()
+        (self.source / "worker/sspks/acceptance/sspks_accept_runtime.py").unlink()
         with self.assertRaises(subprocess.CalledProcessError):
             self.stage("stage-macos.sh", stderr=subprocess.PIPE)
         self.assertFalse((self.root / "release/SHA256SUMS").exists())
@@ -113,30 +101,40 @@ class UpgradeDistributionTest(unittest.TestCase):
         with tarfile.open(next(release.glob("*.tar.gz"))) as archive:
             manifest = archive.extractfile("SHA256SUMS").read().decode().splitlines()
             upgrade = archive.extractfile("upgrade-systemd.sh").read().decode()
-            module = archive.extractfile("sspks_package.py").read().decode()
-            contract = archive.extractfile(CONTRACT).read().decode()
             for name, source in FILES.items():
                 data = archive.extractfile(name).read()
                 self.assertEqual(data, source.read_bytes())
                 self.assertIn(hashlib.sha256(data).hexdigest() + "  " + name, manifest)
-        # 仅求值文件清单，不运行服务。适配器即使缺失也应列为必需，旧包按各自契约校验。
+            archive.extractall(release, filter="data")
+        required, runtime = self.inventory(upgrade, release)
+        self.assertTrue(set(FILES) <= required)
+        self.assertEqual({name for name in FILES if "/" not in name}, runtime.intersection(FILES))
+        self.assertIn('mv "$incoming/sspks" sspks', upgrade)
+        self.assertIn('mv "$rollback_dir/previous-sspks" sspks', upgrade)
+
+    @staticmethod
+    def inventory(upgrade, release):
+        # 只执行清单解析，不触发安装、服务管理或回滚。
         inventory = upgrade[upgrade.index("required_files=("):upgrade.index('(\n    cd "$incoming"')]
-        (release / "build-worker.py").write_text("from sspks_core import main")
-        for source, verifier, expected in (
-            ("from sspks_upgrade import install_hooks", None, set()),
-            (module, "# bookorbit only", set(FILES) - PROBES - RESOURCES),
-            (module, contract, set(FILES)),
-        ):
-            if verifier == contract:
-                (release / "build-worker.py").write_text("from sspks_resources import Adapters\nfrom sspks_monitor import LiveResources")
-            (release / "sspks_package.py").write_text(source)
-            if verifier is not None:
-                (release / CONTRACT).write_text(verifier)
-            command = 'set -eu; incoming=$1; worker_files=(build-worker.py build-spk.sh); worker_update=false\n'
-            command += inventory + '\nprintf "%s\\n" "${required_files[@]}" --- "${runtime_files[@]}"'
-            result = subprocess.check_output(["bash", "-c", command, "inventory", str(release)], text=True)
-            for items in result.split("---\n"):
-                self.assertEqual(set(FILES).intersection(items.splitlines()), expected)
+        command = 'set -eu; incoming=$1; worker_files=(build-worker.py build-spk.sh); worker_update=false\n'
+        command += inventory + '\nprintf "%s\\n" "${required_files[@]}" --- "${runtime_files[@]}"'
+        result = subprocess.check_output(["bash", "-c", command, "inventory", str(release)], text=True)
+        return [set(items.splitlines()) for items in result.split("---\n")]
+
+    def test_systemd_accepts_legacy_flat_inventory(self):
+        upgrade = (ROOT / "deploy/upgrade-systemd.sh").read_text()
+        (self.root / "build-worker.py").write_text("from sspks_core import main")
+        (self.root / "sspks_package.py").write_text("from sspks_upgrade_contract import prepare")
+        for files in self.inventory(upgrade, self.root):
+            self.assertTrue({"build-worker.py", "sspks_core.py", "sspks_upgrade_contract.py",
+                             "upgrade-contracts.json", "verify_schema_upgrade.py", "native_probe.py"} <= files)
+            self.assertNotIn("runtime.list", files)
+
+    def test_manifest_contains_each_runtime_file_once(self):
+        files = [*WORKER.glob("*.*"), *(WORKER / "sspks").rglob("*")]
+        expected = {str(file.relative_to(WORKER)) for file in files
+                    if file.is_file() and file.suffix in (".py", ".sh", ".png", ".json")}
+        self.assertEqual(sorted(expected), MANIFEST.read_text().splitlines())
 
 
 if __name__ == "__main__":

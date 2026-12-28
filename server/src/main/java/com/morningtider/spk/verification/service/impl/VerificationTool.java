@@ -56,6 +56,9 @@ class VerificationTool {
     @Value("${platform.storage}")
     private Path storage;
 
+    @Value("${SPK_ACCEPTANCE_CONFIG:}")
+    private String configDirectory;
+
     private Path script() {
         return toolsDirectory.toAbsolutePath().resolve("sspks_acceptance.py");
     }
@@ -123,7 +126,10 @@ class VerificationTool {
         }
         Map<String, String> environment = command.environment();
         environment.keySet().retainAll(ENVIRONMENT);
-        BuildUpgradeEnvironment.configure(environment, storage, datasource);
+        BuildUpgradeEnvironment.configure(environment,
+            storage,
+            datasource,
+            configDirectory);
         environment.put("TMPDIR", work.toString());
         command
             .directory(work.toFile())

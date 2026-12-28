@@ -34,10 +34,8 @@ fi
 jars=("$source_dir"/server/target/spk-platform-*.jar)
 [[ ${#jars[@]} == 1 && -s "${jars[0]}" ]]
 cp "${jars[0]}" "$release_dir/platform.jar"
-worker_files=(build-worker.py sspks_core.py sspks_resources.py sspks_downloads.py sspks_pool.py sspks_monitor.py sspks_git_acquire.py sspks_git_batches.py sspks_git_cache.py sspks_package.py sspks_upgrade.py sspks_upgrade_rehearsal.py sspks_upgrade_contract.py sspks_database.py sspks_compose.py sspks_native.py sspks_recipe.py sspks_dependencies.py sspks_steps.py sspks_toolchain.py sspks_script_tools.py sspks_auto_dependencies.py sspks_maven.py sspks_tools.sh sspks_transport.py sspks_sources.py sspks_workspace.py sspks_images.py sspks_inputs.sh sspks_containers.sh sspks_outputs.sh build-spk.sh build-application.sh package-spk.py)
-worker_files+=(sspks_app_probe.py sspks_probe_{steps,http,pg}.py)
-worker_files+=(sspks_acceptance.py sspks_accept_discovery.py sspks_accept_openapi.py sspks_accept_plan.py sspks_accept_runtime.py sspks_accept_sandbox.py sspks_accept_services.py acceptance-extensions.json)
-worker_assets=(default-package-icon-64.png default-package-icon-256.png)
+source "$source_dir/deploy/stage-worker.sh"
+stage_worker "$source_dir/worker" "$release_dir"
 deployment_files=(
     upgrade-systemd.sh
     sspks-platform.service
@@ -60,9 +58,6 @@ deployment_files=(
     verify-dsm-source.py
     import-legacy.py
 )
-for file in "${worker_files[@]}" "${worker_assets[@]}"; do
-    cp "$source_dir/worker/$file" "$release_dir/"
-done
 for file in "${deployment_files[@]}"; do
     cp "$source_dir/deploy/$file" "$release_dir/"
 done
@@ -70,8 +65,7 @@ COPYFILE_DISABLE=1 tar --no-xattrs -czf "$release_dir/web.tar.gz" -C "$source_di
 printf '%s\n' "$revision" > "$release_dir/revision"
 
 cp "$source_dir/server/src/main/resources/device/"{inventory,paths}.sh "$source_dir/server/src/main/resources/acceptance/execute.py" "$release_dir/"
-cp "$source_dir/server/src/main/resources/upgrade-contracts.json" "$source_dir/deploy/bookorbit/"{verify_schema_upgrade,native_probe}.py "$release_dir/"
-release_files=(platform.jar web.tar.gz revision inventory.sh paths.sh execute.py upgrade-contracts.json verify_schema_upgrade.py native_probe.py "${worker_files[@]}" "${worker_assets[@]}" "${deployment_files[@]}")
+release_files=(platform.jar web.tar.gz revision inventory.sh paths.sh execute.py "${worker_files[@]}" "${deployment_files[@]}")
 archive="sspks-systemd-${revision:0:12}${suffix}.tar.gz"
 (
     cd "$release_dir"

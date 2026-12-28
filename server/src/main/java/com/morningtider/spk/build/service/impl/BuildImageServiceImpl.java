@@ -151,6 +151,24 @@ public class BuildImageServiceImpl implements BuildImageService {
     }
 
     @Override
+    public int discardInvalid(boolean offlineImages,
+        String targetPlatform,
+        long now) {
+        // 每次同步处理有限数量，避免大量已停用的历史请求长时间占用队列写锁。
+        int rejected = 0;
+        while (rejected < BuildAdmission.PAGE_SIZE) {
+            BuildImageDo item = mapper.peek(offlineImages, targetPlatform, now);
+            if (item == null || allowed(item.getImage())) break;
+            String reason = archives.isImageId(item.getImage())
+                ? "ARCHIVE_MISSING"
+                : "REGISTRY_DISABLED";
+            if (mapper.rejectQueued(item.getId(), now, reason) == 0) break;
+            rejected++;
+        }
+        return rejected;
+    }
+
+    @Override
     @Transactional
     public BuildImageDto.Claim claim(boolean offlineImages,
         String worker,
@@ -160,6 +178,7 @@ public class BuildImageServiceImpl implements BuildImageService {
         if (worker.matches("wi-[0-9a-f]{20}") &&
             !workerPools.accepting(worker, now - 45000)) return null;
         mapper.expire(now);
+        discardInvalid(offlineImages, targetPlatform, now);
         BuildImageDo queued = mapper.next(offlineImages, targetPlatform);
         if (queued == null) {
             return null;

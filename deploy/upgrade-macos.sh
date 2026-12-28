@@ -58,7 +58,7 @@ prepare_pool() {
 from pathlib import Path
 import re
 import sys
-from sspks_pool import manager_credentials, owned, pool_members
+from sspks.runtime.sspks_pool import manager_credentials, owned, pool_members
 
 app, name, output = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 pool = app / name
@@ -113,6 +113,15 @@ PY
     /bin/bash -n "$1/run-worker.sh"
     /bin/bash -n "$1/run-platform.sh"
 }
+# 新受管池要收到本次启动后的心跳。常驻数为零时无需等待子进程。
+manager_ready() {
+    local manager since=$1
+    [[ -n ${SSPKS_POOL_NAME:-} && -f "$app/$SSPKS_POOL_NAME/manager-name" ]] || return 0
+    manager=$(<"$app/$SSPKS_POOL_NAME/manager-name")
+    [[ $manager =~ ^[a-z][a-z0-9-]{0,28}$ ]] || return 1
+    [[ $(sqlite3 -readonly "$app/data/platform.db" "SELECT count(*) FROM spk_worker_pools
+          WHERE pool='$manager' AND last_seen >= $since * 1000;") == 1 ]]
+}
 # 启动脚本可能包含本机凭证。临时副本只保存在安装目录，不能随发行包转移。
 launch=
 cleanup_launch() {
@@ -133,9 +142,11 @@ previous=$(mktemp -d "$app/rollback.XXXXXX")
 worker_stopped=0
 platform_stopped=0
 new_platform=0
+new_worker=0
 rollback() {
     set +e
     cleanup_launch
+    if ((new_worker)); then stop_service worker; fi
     if ((new_platform)); then stop_service platform; fi
     for part in web runtime; do
         if [[ -d "$previous/$part" ]]; then
@@ -173,7 +184,17 @@ for i in {1..45}; do
     if curl -fs --noproxy '*' --max-time 3 "$base/api/health" | grep -q '"status":"UP"' &&
        curl -fs --noproxy '*' --max-time 3 "$base/" | grep -Fq "$asset" &&
        curl -fs --noproxy '*' --max-time 5 "$base/$asset" | cmp - "$app/web/$asset"; then
+        started_at=$(date +%s)
         start_service worker
+        new_worker=1
+        for j in {1..30}; do
+            if manager_ready "$started_at"; then break; fi
+            sleep 2
+        done
+        if ! manager_ready "$started_at"; then
+            echo "No new Worker pool heartbeat; rolling back." >&2
+            exit 1
+        fi
         trap - EXIT
         echo "Ready. Previous release at $previous"
         exit 0

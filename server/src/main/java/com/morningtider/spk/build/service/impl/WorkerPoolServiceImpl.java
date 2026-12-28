@@ -1,11 +1,12 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.morningtider.spk.build.component.BuildAdmission;
-import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.component.WorkerPoolDemand;
 import com.morningtider.spk.build.component.WorkerPoolDemand.Forecast;
+import com.morningtider.spk.build.component.WorkerPoolHealth;
 import com.morningtider.spk.build.dto.WorkerPoolDto;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Member;
+import com.morningtider.spk.build.dto.WorkerPoolDto.Plan;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Policy;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Report;
 import com.morningtider.spk.build.entity.WorkerPoolDo;
@@ -13,6 +14,7 @@ import com.morningtider.spk.build.entity.WorkerPoolDo.Instance;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.WorkerPoolMapper;
+import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.service.WorkerPoolService;
 import jakarta.annotation.Resource;
 import java.security.SecureRandom;
@@ -22,7 +24,6 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -56,7 +57,10 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
     private BuildAdmission admission;
 
     @Resource
-    private BuildEnvironmentMonitor monitor;
+    private WorkerPoolHealth health;
+
+    @Resource
+    private BuildImageService images;
 
     private static Policy policy(WorkerPoolDo row) {
         return new Policy(row.getRevision(),
@@ -66,7 +70,12 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
             row.getMaximum(),
             row.getScaleUpSeconds(),
             row.getIdleSeconds(),
-            row.getCooldownSeconds());
+            row.getCooldownSeconds(),
+            row.getScaleUpCooldownSeconds(),
+            row.getStartupTimeoutSeconds(),
+            row.getStartupRetries(),
+            row.getCacheLimitMiB(),
+            row.getCacheRetentionDays());
     }
 
     @Override
@@ -85,7 +94,9 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                     .map(i ->
                         new Member(i.name(),
                             i.pid(),
-                            demand.busy(i.name(), now)))
+                            demand.busy(i.name(), now),
+                            i.failures(),
+                            i.retryAt()))
                     .toList();
                 return new WorkerPoolDto(key,
                     row.getHostId(),
@@ -97,7 +108,9 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                     members,
                     row.getReason(),
                     policy(row),
-                    mapper.events(key));
+                    mapper.events(key),
+                    health.stats(row),
+                    mapper.trend(key));
             })
             .toList();
     }
@@ -116,9 +129,16 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         row.setIdleSeconds(policy.idleSeconds());
         row.setCooldownSeconds(policy.cooldownSeconds());
         row.setScaleUpSeconds(policy.scaleUpSeconds());
+        // 旧页面只提交原策略字段，扩展策略沿用最近一次保存值。
+        if (policy.scaleUpCooldownSeconds() != null) row.setScaleUpCooldownSeconds(policy.scaleUpCooldownSeconds());
+        if (policy.startupTimeoutSeconds() != null) row.setStartupTimeoutSeconds(policy.startupTimeoutSeconds());
+        if (policy.startupRetries() != null) row.setStartupRetries(policy.startupRetries());
+        if (policy.cacheLimitMiB() != null) row.setCacheLimitMiB(policy.cacheLimitMiB());
+        if (policy.cacheRetentionDays() != null) row.setCacheRetentionDays(policy.cacheRetentionDays());
+        mapper.tune(row);
         if (mapper.save(row) != 1) throw new BuildException(BuildErrorCode.BUILD_POLICY_CONFLICT);
         long now = System.currentTimeMillis();
-        event(pool,
+        health.event(pool,
             now,
             "更新策略",
             actor +
@@ -150,12 +170,12 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         WorkerPoolDo row = bound(pool, hostId);
         if (now - row.getLastSeen() > STALE_MS ||
             demand.busy(name, now) ||
-            mapper.provision(pool, name, encoded) != 1) throw stale();
+            mapper.provision(pool, name, encoded, now) != 1) throw stale();
     }
 
     @Override
     @Transactional
-    public List<String> reconcile(String pool, Report report) {
+    public Plan reconcile(String pool, Report report) {
         if (!report.hostId().equals(report.check().resources().hostId()) ||
             report.schema() < 0 ||
             report.capacity().buildLimit() < 0 ||
@@ -164,15 +184,32 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         Map<String, Integer> pids = processes(report.processes());
         admission.lockQueue();
         long now = System.currentTimeMillis();
-        mapper.register(pool, report.hostId(), now);
+        if (mapper.register(pool, report.hostId(), now) > 0) mapper.setup(pool);
         WorkerPoolDo row = bound(pool, report.hostId());
         if (now - row.getLastSeen() > STALE_MS) row.setDemandSince(0);
         row.setLastSeen(now);
-        sync(pool, pids, now);
-        decide(row, report, now);
+        boolean replacing = health.sync(row, pids, report, now);
+        if (ceiling(row) > 0) {
+            int rejected = images.discardInvalid(report.offlineImages(),
+                report.capacity().targetPlatform(),
+                now);
+            if (rejected > 0) health.event(pool,
+                now,
+                "预热失效",
+                "已结束 " + rejected + " 个镜像来源不可用的预热请求");
+        }
+        decide(row, report, now, replacing);
         mapper.observe(row);
         samples.put(pool, report);
-        return enabled(mapper.instances(pool));
+        List<String> targets = mapper
+            .instances(pool)
+            .stream()
+            .filter(i -> !i.retiring() && i.retryAt() <= now)
+            .map(Instance::name)
+            .toList();
+        return new Plan(targets,
+            row.getCacheLimitMiB(),
+            row.getCacheRetentionDays());
     }
 
     private WorkerPoolDo bound(String pool, String host) {
@@ -194,30 +231,6 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                 result.size() > CAPACITY) throw invalid();
         }
         return result;
-    }
-
-    private void sync(String pool, Map<String, Integer> pids, long now) {
-        for (Instance i : mapper.instances(pool)) {
-            Integer pid = pids.get(i.name());
-            boolean busy = demand.busy(i.name(), now);
-            if (i.retiring() && pid == null && !busy) {
-                mapper.destroy(i.name());
-                monitor.forget(i.name());
-                event(pool,
-                    now,
-                    "已销毁",
-                    i.name() + " 已退出，身份及凭证已注销");
-            } else {
-                if (pid != null && !pid.equals(i.pid())) event(pool,
-                    now,
-                    "已启动",
-                    i.name() + " · PID " + pid);
-                if (busy || !Objects.equals(pid, i.pid())) mapper.report(i.name(),
-                    pid,
-                    busy,
-                    now);
-            }
-        }
     }
 
     private static List<String> enabled(List<Instance> members) {
@@ -247,41 +260,45 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         if (candidates.size() <= target) return;
         candidates.sort(Comparator.comparing((Instance i) ->
                 demand.busy(i.name(), now)).thenComparingLong(Instance::lastBusy));
-        for (int i = 0; i < candidates.size() - target; i++) retire(row,
+        for (int i = 0; i < candidates.size() - target; i++) health.retire(row,
             candidates.get(i),
             now,
             "策略下调");
     }
 
-    private void retire(WorkerPoolDo row, Instance i, long now, String why) {
-        mapper.retire(i.name());
-        row.setChangedAt(now);
-        row.setDemandSince(0);
-        row.setReason(why + "，等待实例退出");
-        event(row.getPool(), now, "排空", i.name() + " · " + why);
-    }
-
     private void create(WorkerPoolDo row,
         long now,
         String reason,
-        String intent) {
+        String intent,
+        boolean replacing) {
         byte[] bytes = new byte[10];
         ids.nextBytes(bytes);
         String name = "wi-" + HexFormat.of().formatHex(bytes);
         mapper.create(row.getPool(), name, now, intent);
+        // 持续性故障下即使重试次数设为零，也不能每次心跳都创建进程。
+        if (replacing) mapper.backoff(name, 0, now + 30000, true);
         row.setDemandSince(0);
         row.setChangedAt(now);
-        row.setReason(reason + "，等待进程启动");
-        event(row.getPool(), now, "创建", name + " · " + reason);
+        row.setReason(reason +
+                (replacing ? "，替代实例将在 30 秒后启动" : "，等待进程启动"));
+        health.event(row.getPool(),
+            now,
+            "创建",
+            name + " · " + row.getReason());
     }
 
-    private void decide(WorkerPoolDo row, Report report, long now) {
+    private void decide(WorkerPoolDo row,
+        Report report,
+        long now,
+        boolean replacing) {
         List<Instance> members = mapper.instances(row.getPool());
         List<String> names = enabled(members);
         boolean auto = "AUTO".equals(row.getMode());
         int floor = auto ? row.getMinimum() : ceiling(row);
-        if (members.size() != names.size()) {
-            row.setReason("等待在途任务结束及主机确认退出");
+        // 正在排空的实例只占自己的名额，剩余名额可用于恢复或扩容。
+        boolean full = members.size() >= ceiling(row);
+        if (full && names.size() < floor) {
+            row.setReason("等待主机释放实例名额");
             return;
         }
         if (names.size() < floor) {
@@ -289,55 +306,63 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                 report.check(),
                 now);
             if (block != null) row.setReason(block);
-            else create(row, now, auto ? "补足常驻实例" : "达到固定数量", null);
+            else create(row,
+                now,
+                auto ? "补足常驻实例" : "达到固定数量",
+                null,
+                replacing);
             return;
         }
         if (!auto) {
-            row.setReason(names.isEmpty() ? "已排空" : "已达到固定数量");
+            if (members.size() != names.size()) row.setReason("等待在途任务结束及主机确认退出");
+            else if (names.isEmpty()) row.setReason("已排空");
+            else if (members.stream().anyMatch(i -> i.pid() == null)) row.setReason("等待启动或重试");
+            else row.setReason("已达到固定数量");
             return;
         }
-        boolean cold = names.isEmpty();
-        boolean cooling =
-            !cold &&
+        boolean upCooling =
+            now - row.getChangedAt() < 1000L * row.getScaleUpCooldownSeconds();
+        boolean downCooling =
             now - row.getChangedAt() < 1000L * row.getCooldownSeconds();
-        Forecast forecast =
-            names.size() >= row.getMaximum()
-                ? new Forecast(null, "已达实例上限")
-                : demand.forecast(names,
-                      row.getHostId(),
-                      mapper.intents(now - STALE_MS),
-                      now,
-                      report.check(),
-                      report.capacity(),
-                      report.schema(),
-                      report.offlineImages());
+        Forecast forecast = full
+            ? new Forecast(null, "已达实例上限")
+            : demand.forecast(demand.available(members),
+                  row.getHostId(),
+                  mapper.intents(now - STALE_MS),
+                  now,
+                  report.check(),
+                  report.capacity(),
+                  report.schema(),
+                  report.offlineImages());
         row.setReason(forecast.reason());
         if (forecast.taskKey() != null) {
             if (row.getDemandSince() == 0) row.setDemandSince(now);
             // 首个实例没有现成执行端可用，无需空等扩容窗口。
-            if (cold ||
-                (!cooling &&
+            if (names.isEmpty() ||
+                (!upCooling &&
                     now - row.getDemandSince() >=
                         1000L * row.getScaleUpSeconds())) {
-                create(row, now, "发现可执行任务", forecast.taskKey());
-            } else row.setReason(cooling ? "等待伸缩冷却结束" : "队列持续有需求时扩容");
+                create(row,
+                    now,
+                    "发现可执行任务",
+                    forecast.taskKey(),
+                    replacing);
+            } else row.setReason(upCooling ? "等待扩容冷却结束" : "队列持续有需求时扩容");
             return;
         }
         row.setDemandSince(0);
-        if (!cooling && names.size() > floor) {
+        if (!downCooling && names.size() > floor) {
             members
                 .stream()
                 .filter(i ->
+                        !i.retiring() &&
+                        i.pid() != null &&
                         now - i.lastBusy() >= 1000L * row.getIdleSeconds() &&
                         !demand.busy(i.name(), now))
                 .min(Comparator.comparingLong(Instance::lastBusy))
-                .ifPresent(i -> retire(row, i, now, "连续空闲达到回收时间"));
+                .ifPresent(i ->
+                    health.retire(row, i, now, "连续空闲达到回收时间"));
         }
-    }
-
-    private void event(String pool, long now, String action, String detail) {
-        mapper.event(pool, now, action, detail);
-        mapper.trim(pool);
     }
 
     private static BuildException invalid() {

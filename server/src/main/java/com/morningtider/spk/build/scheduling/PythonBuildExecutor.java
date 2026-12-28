@@ -108,6 +108,9 @@ public class PythonBuildExecutor implements BuildExecutor {
     @Value("${platform.storage}")
     private Path storage;
 
+    @Value("${SPK_ACCEPTANCE_CONFIG:}")
+    private String configDirectory;
+
     /**
      * 创建与构建工具共用的私有状态目录。
      *
@@ -198,7 +201,10 @@ public class PythonBuildExecutor implements BuildExecutor {
             exchange.toString());
         Map<String, String> environment = command.environment();
         environment.keySet().retainAll(BUILD_ENVIRONMENT);
-        BuildUpgradeEnvironment.configure(environment, storage, datasource);
+        BuildUpgradeEnvironment.configure(environment,
+            storage,
+            datasource,
+            configDirectory);
         environment.put("TMPDIR", stateDirectory.toAbsolutePath().toString());
         command
             .redirectOutput(ProcessBuilder.Redirect.INHERIT)

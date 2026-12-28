@@ -282,11 +282,14 @@ class ScriptToolchainFlowTest {
     void localWorkerAnnouncesClientToolSupport(int schema,
         @TempDir Path root) throws Exception {
         Path database = root.resolve("db/platform data.db");
+        String config =
+            schema == 19 ? "" : root.resolve("trusted config").toString();
         Path artifacts = root.resolve("repository/spk");
         Files.writeString(root.resolve("build-worker.py"),
             """
             printf '%s' "$SPK_UPGRADE_ARTIFACTS" > "$TMPDIR/repository"
             printf '%s' "$SPK_UPGRADE_DATABASE" > "$TMPDIR/database"
+            printf '%s' "$SPK_ACCEPTANCE_CONFIG" > "$TMPDIR/config"
             """ +
                 "printf '" +
                 schema +
@@ -294,6 +297,7 @@ class ScriptToolchainFlowTest {
         PythonBuildExecutor executor = new PythonBuildExecutor();
         ReflectionTestUtils.setField(executor, "toolsDirectory", root);
         ReflectionTestUtils.setField(executor, "storage", artifacts);
+        ReflectionTestUtils.setField(executor, "configDirectory", config);
         String location =
             schema == 19
                 ? database.toString()
@@ -308,6 +312,7 @@ class ScriptToolchainFlowTest {
             new BuildEnvironmentMonitor());
         try (BuildExecutor.Session session = executor.prepare()) {
             assertEquals(schema, session.schemaVersion());
+            assertEquals(config, Files.readString(root.resolve("config")));
             assertEquals(database.toString(),
                 Files.readString(root.resolve("database")));
             assertEquals(artifacts.toString(),

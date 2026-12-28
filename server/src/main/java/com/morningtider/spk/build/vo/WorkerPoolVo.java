@@ -3,6 +3,7 @@ package com.morningtider.spk.build.vo;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.WorkerPoolDto;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Policy;
+import com.morningtider.spk.build.entity.WorkerPoolDo.Trend;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
@@ -20,9 +21,13 @@ public record WorkerPoolVo(String pool,
     List<WorkerPoolDto.Member> members,
     String reason,
     Settings policy,
-    List<Change> events) {
+    List<Change> events,
+    WorkerPoolDto.Stats stats,
+    List<Trend> trend) {
     /** 供主机对齐的目标清单，销毁的身份不会复用。 */
-    public record Plan(List<String> enabled) {}
+    public record Plan(List<String> enabled,
+        int cacheLimitMiB,
+        int cacheRetentionDays) {}
 
     /** 不含凭证的变更摘要。 */
     public record Change(long at, String action, String detail) {}
@@ -35,7 +40,12 @@ public record WorkerPoolVo(String pool,
         @Min(1) @Max(16) int maximum,
         @Min(5) @Max(3600) int scaleUpSeconds,
         @Min(30) @Max(86400) int idleSeconds,
-        @Min(5) @Max(3600) int cooldownSeconds) {
+        @Min(5) @Max(3600) int cooldownSeconds,
+        @Min(5) @Max(3600) Integer scaleUpCooldownSeconds,
+        @Min(10) @Max(3600) Integer startupTimeoutSeconds,
+        @Min(0) @Max(10) Integer startupRetries,
+        @Min(256) @Max(1048576) Integer cacheLimitMiB,
+        @Min(1) @Max(365) Integer cacheRetentionDays) {
         /** 转换管理员输入。 */
         public Policy dto() {
             return new Policy(revision,
@@ -45,7 +55,12 @@ public record WorkerPoolVo(String pool,
                 maximum,
                 scaleUpSeconds,
                 idleSeconds,
-                cooldownSeconds);
+                cooldownSeconds,
+                scaleUpCooldownSeconds,
+                startupTimeoutSeconds,
+                startupRetries,
+                cacheLimitMiB,
+                cacheRetentionDays);
         }
 
         /** 回传平台已保存的修订。 */
@@ -57,7 +72,12 @@ public record WorkerPoolVo(String pool,
                 p.maximum(),
                 p.scaleUpSeconds(),
                 p.idleSeconds(),
-                p.cooldownSeconds());
+                p.cooldownSeconds(),
+                p.scaleUpCooldownSeconds(),
+                p.startupTimeoutSeconds(),
+                p.startupRetries(),
+                p.cacheLimitMiB(),
+                p.cacheRetentionDays());
         }
     }
 
@@ -77,6 +97,8 @@ public record WorkerPoolVo(String pool,
                 .events()
                 .stream()
                 .map(e -> new Change(e.at(), e.action(), e.detail()))
-                .toList());
+                .toList(),
+            dto.stats(),
+            dto.trend());
     }
 }

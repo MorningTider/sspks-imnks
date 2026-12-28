@@ -295,6 +295,7 @@ public final class OfflineMvcDrill {
     @EnableWebSecurity
     @MapperScan({
         "com.morningtider.spk.auth.mapper",
+        "com.morningtider.spk.build.mapper",
         "com.morningtider.spk.artifact.mapper",
         "com.morningtider.spk.channel.mapper",
         "com.morningtider.spk.device.mapper",

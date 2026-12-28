@@ -2,9 +2,9 @@
 set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-source "$script_dir/sspks_inputs.sh"
-source "$script_dir/sspks_containers.sh"
-source "$script_dir/sspks_outputs.sh"
+source "$script_dir/sspks/build/sspks_inputs.sh"
+source "$script_dir/sspks/build/sspks_containers.sh"
+source "$script_dir/sspks/build/sspks_outputs.sh"
 target_platform=${SPK_WORKER_TARGET_PLATFORM:-linux/amd64}
 if [[ "$target_platform" != linux/amd64 && "$target_platform" != linux/arm64 ]]; then
     echo "Unsupported Worker target platform." >&2

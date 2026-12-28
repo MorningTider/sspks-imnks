@@ -11,9 +11,9 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "worker"))
 
-from sspks_core import host_architecture, worker_target_platform
-from sspks_images import inspect_cached_image
-from sspks_package import assemble_spk, prepare_package_metadata, validate_spk
+from sspks.runtime.sspks_core import host_architecture, worker_target_platform
+from sspks.sources.sspks_images import inspect_cached_image
+from sspks.packaging.sspks_package import assemble_spk, prepare_package_metadata, validate_spk
 
 
 def probe(image):

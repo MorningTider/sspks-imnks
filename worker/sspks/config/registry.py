@@ -1,0 +1,135 @@
+"""Load the distribution and optional operator-only verification declarations."""
+import json
+import os
+import re
+from pathlib import Path
+
+CONTRACTS = "upgrade-contracts.json"
+EXTENSIONS = "acceptance-extensions.json"
+BUNDLED = Path(__file__).resolve().parent
+
+
+def _unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate verification key")
+    return result
+
+
+def _read(directory, name):
+    path = directory / name
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > 4 << 20:
+        raise ValueError("Missing trusted verification file")
+    value = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+    if not isinstance(value, dict):
+        raise ValueError("Invalid verification declarations")
+    return value
+
+
+def _add(target, extra):
+    if not isinstance(extra, dict):
+        raise ValueError("Invalid verification group")
+    for name, value in extra.items():
+        if name in target and target[name] != value:
+            raise ValueError("Existing verification rules cannot be replaced")
+        target[name] = value
+
+
+FAMILIES = _read(BUNDLED, "architectures.json")
+
+
+def architecture(value):
+    targets = set(value.lower().split())
+    matches = [name for name, chips in FAMILIES.items() if targets and targets.issubset(chips)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def load_config():
+    """Allow new bindings only. The source tree, SPK and job environment cannot select these files."""
+    contracts = _read(BUNDLED, CONTRACTS)
+    extensions = _read(BUNDLED, EXTENSIONS)
+    configured = os.environ.get("SPK_ACCEPTANCE_CONFIG")
+    if configured:
+        directory = Path(configured)
+        if not directory.is_absolute() or directory.resolve() != directory or not directory.is_dir():
+            raise ValueError("Invalid trusted verification directory")
+        _add(contracts, _read(directory, CONTRACTS))
+        additions = _read(directory, EXTENSIONS)
+        if additions.keys() - extensions.keys():
+            raise ValueError("Unknown verification group")
+        for section, extra in additions.items():
+            _add(extensions[section], extra)
+    try:
+        _validate(contracts, extensions)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Incomplete verification declarations") from exc
+    return contracts, extensions
+
+
+def _path(value):
+    if (not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_./-]*", value)
+            or any(part in ("", ".", "..") for part in value.split("/"))):
+        raise ValueError("Invalid verification path")
+    return value
+
+
+def _migration(profile):
+    major = profile["postgresMajor"]
+    if type(major) is not int or not 0 < major < 2 ** 31:
+        raise ValueError("Invalid database version")
+    if profile["sourceChecks"]["platform"] not in ("linux/amd64", "linux/arm64"):
+        raise ValueError("Invalid verification architecture")
+    for key in ("sourceArchive", "sourceRecord", "sourceTools", "sourceHooks", "sourceMigrations",
+                "program", "controller", "storage", "workingDirectory", "migration", "launch"):
+        if key in profile:
+            _path(profile[key])
+    for key in ("tools", "requiredFiles"):
+        if key in profile:
+            if not isinstance(profile[key], list):
+                raise ValueError("Invalid verification file list")
+            for file in profile[key]:
+                _path(file)
+    journal = profile["journal"]
+    columns = [journal[key] for key in ("name", "time", "index")]
+    if (len(journal) != 6 or len(set(columns)) != len(columns)
+            or not all(re.fullmatch(r"[A-Za-z_]\w*", value, re.ASCII) for value in columns + [journal["entries"]])
+            or not re.fullmatch(r"\.[a-zA-Z0-9]+", journal["suffix"])
+            or _path(journal["path"]).endswith(journal["suffix"])):
+        raise ValueError("Invalid migration journal layout")
+
+
+def _validate(contracts, extensions):
+    if set(extensions) != {"bindings", "profiles", "migrations"}:
+        raise ValueError("Unknown verification group")
+    for name, profile in extensions["profiles"].items():
+        if not name.strip() or not isinstance(profile, dict) or not profile:
+            raise ValueError("Invalid exercise profile")
+    for package, name in extensions["bindings"].items():
+        if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", package)
+                or package in contracts or name not in extensions["profiles"]):
+            raise ValueError("Ambiguous or missing verification binding")
+    for name, profile in extensions["migrations"].items():
+        if not re.fullmatch(r"[a-z0-9_-]{1,80}", name):
+            raise ValueError("Invalid migration profile")
+        _migration(profile)
+    file_fields = ("migrations", "metadata", "policy", "receipt", "inventory")
+    for package, contract in contracts.items():
+        if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", package)
+                or set(contract) != {*file_fields, "verifier", "requirements", "checks", "kind", "dependency"}):
+            raise ValueError("Invalid migration contract")
+        profile = extensions["migrations"][contract["verifier"]]
+        requirements = contract["requirements"]
+        if ("postgresMajor" not in requirements
+                or requirements.keys() - {"postgresMajor", "runnerImage", "databaseImage", "sourceChecks"}
+                or any(
+                value is None or type(profile[key]) is not type(value) or profile[key] != value
+                for key, value in requirements.items())):
+            raise ValueError("Inconsistent verification profile")
+        paths = [Path(_path(contract[key])) for key in file_fields]
+        if len(set(paths)) != len(paths) or any(parent in paths for path in paths for parent in path.parents):
+            raise ValueError("Overlapping verification paths")
+        checks = contract["checks"]
+        if (not isinstance(checks, list) or not checks or len(set(checks)) != len(checks)
+                or not all(isinstance(item, str) and item.strip()
+                           for item in (*checks, contract["kind"], contract["dependency"]))):
+            raise ValueError("Invalid verification requirements")

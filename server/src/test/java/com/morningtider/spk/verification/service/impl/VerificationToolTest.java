@@ -100,6 +100,42 @@ class VerificationToolTest {
     }
 
     @Test
+    void projectPolicyCannotSelectAcceptanceConfig() throws IOException {
+        Files.writeString(script,
+            WRITER +
+                """
+                expected = Path(__file__).parent / "trusted config"
+                assert Path(os.environ["SPK_ACCEPTANCE_CONFIG"]) == expected
+                """);
+        ReflectionTestUtils.setField(upgrade,
+            "configDirectory",
+            root.resolve("trusted config").toString());
+        assertEquals("PASSED",
+            upgrade
+                .invoke(mapper
+                        .createObjectNode()
+                        .put("SPK_ACCEPTANCE_CONFIG", "/project/path"),
+                    verified,
+                    false)
+                .status());
+        ReflectionTestUtils.setField(upgrade, "configDirectory", "");
+        Files.writeString(script,
+            WRITER +
+                """
+                assert "SPK_ACCEPTANCE_CONFIG" not in os.environ
+                """);
+        assertEquals("PASSED",
+            upgrade
+                .invoke(mapper
+                        .createObjectNode()
+                        .put("SPK_ACCEPTANCE_CONFIG", "/project/path"),
+                    verified,
+                    false)
+                .status());
+        assertCleaned();
+    }
+
+    @Test
     void blocksMissingToolTamperedReportsAndUnsuccessfulExit() throws IOException {
         assertThrows(VerificationException.class, this::verifyFailure);
         for (String scriptBody : List.of("print('private')",

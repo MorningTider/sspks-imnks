@@ -1,5 +1,6 @@
 import type {
     BuildEnvironmentState,
+    PoolSample,
     WorkerPool,
     WorkerStatus,
 } from "../api/buildEnvironment";
@@ -133,4 +134,43 @@ export function metrics(worker: WorkerStatus) {
             load: pressure(stats?.dockerUsedBytes, stats?.dockerMemoryBytes),
         },
     ];
+}
+
+/** 没有尝试时不显示成功率，未上报与测得的零值分开处理。 */
+export function poolRate(success: Measurement, failure: Measurement) {
+    if (success == null || failure == null) return "未上报";
+    if (success + failure === 0) return "暂无样本";
+    return percent(pressure(success, success + failure));
+}
+
+export function poolTrend(
+    samples: PoolSample[],
+    metric: Exclude<keyof PoolSample, "at">,
+    selected: number,
+) {
+    const values = samples.flatMap((sample) =>
+        sample[metric] == null ? [] : [sample[metric]],
+    );
+    if (!values.length) return null;
+    const start = samples[0].at;
+    const span = samples[samples.length - 1].at - start;
+    const peak = Math.max(...values);
+    const ceiling = metric === "cpuPercent" ? Math.max(100, peak) : peak || 1;
+    // 横轴按真实采样时间定位。缺测或断联超过两分钟时断开线段。
+    let path = "";
+    let marker;
+    for (let i = 0; i < samples.length; i++) {
+        const point = samples[i];
+        const previous = samples[i - 1];
+        const value = point[metric];
+        if (value == null) continue;
+        const x = span ? 3 + ((point.at - start) * 234) / span : 120;
+        const y = 45 - (value * 42) / ceiling;
+        const line =
+            previous?.[metric] != null && point.at - previous.at <= 120000;
+        path += (line ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(1);
+        if (!line) path += "h0.01"; // 单点使用圆头线帽，缺口不连线。
+        if (point.at === selected) marker = { x, y };
+    }
+    return { path, marker, peak };
 }

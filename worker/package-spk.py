@@ -82,7 +82,7 @@ def package_spk(payload, metadata, destination):
             for name in PACKAGE_ENTRIES:
                 entry = metadata / name
                 if name in DEFAULT_ICONS and not entry.exists():
-                    entry = Path(__file__).resolve().with_name(DEFAULT_ICONS[name])
+                    entry = Path(__file__).resolve().parent / "sspks/assets" / DEFAULT_ICONS[name]
                 if entry.exists() or name in DEFAULT_ICONS:
                     package.add(entry, arcname=name, filter=normalize_entry)
             for name in missing_hooks:

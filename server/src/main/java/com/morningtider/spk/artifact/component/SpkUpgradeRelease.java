@@ -1,6 +1,5 @@
 package com.morningtider.spk.artifact.component;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
@@ -24,9 +23,8 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.apache.commons.codec.digest.DigestUtils;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
@@ -41,6 +39,9 @@ public class SpkUpgradeRelease {
     @Resource
     private SpkSourceMapper sources;
 
+    @Value("${SPK_ACCEPTANCE_CONFIG:}")
+    private String configDirectory;
+
     private Map<String, Contract> contracts;
     private final LinkedHashMap<Identity, Evidence> verified =
         new LinkedHashMap<>();
@@ -50,21 +51,7 @@ public class SpkUpgradeRelease {
      */
     @PostConstruct
     public void load() {
-        try (InputStream input = new ClassPathResource("upgrade-contracts.json").getInputStream()) {
-            contracts = Map.copyOf(UpgradeArchive.JSON.readValue(input,
-                    new TypeReference<Map<String, Contract>>() {}));
-            for (Map.Entry<String, Contract> entry : contracts.entrySet()) {
-                if (!entry.getKey().matches("[A-Za-z0-9_.-]{1,128}") ||
-                    !entry.getValue().valid()) {
-                    throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID);
-                }
-            }
-        } catch (IOException
-            | IllegalArgumentException
-            | NullPointerException invalid) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID,
-                invalid);
-        }
+        contracts = UpgradeDeclarations.load(configDirectory);
     }
 
     /**
@@ -260,27 +247,17 @@ public class SpkUpgradeRelease {
         String kind,
         List<String> checks,
         Map<String, JsonNode> requirements,
-        String dependency) {
-        private boolean valid() {
-            Set<String> paths = Set.of(migrations,
-                metadata,
-                policy,
-                receipt,
-                inventory);
-            return (verifier.matches("[a-z0-9_-]{1,80}") &&
-                paths
-                    .stream()
-                    .allMatch(path ->
-                            path.matches("[A-Za-z0-9_-][A-Za-z0-9_./-]*") &&
-                            path.equals(Path.of(path).normalize().toString())) &&
-                !kind.isBlank() &&
-                !checks.isEmpty() &&
-                Set.copyOf(checks).size() == checks.size() &&
-                checks.stream().noneMatch(String::isBlank) &&
-                requirements != null &&
-                !dependency.isBlank());
-        }
-    }
+        String dependency,
+        String platform,
+        Journal journal) {}
+
+    /** 受信迁移日志的相对路径、条目数组字段、各列键及迁移脚本扩展名。 */
+    record Journal(String path,
+        String entries,
+        String name,
+        String time,
+        String index,
+        String suffix) {}
 
     record Identity(String packageId,
         String version,

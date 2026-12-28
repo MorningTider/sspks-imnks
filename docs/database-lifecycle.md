@@ -71,4 +71,4 @@ password=<设备本地配置>
 /usr/bin/python3 -IB ./sspks-upgrade '<套件ID>' '<当前版本>' 0 backup-database
 ```
 
-本地回归可在 worker 目录执行 `python3 -B -m unittest test_database test_upgrade`。额外的 `SSPKS_DATABASE_TESTS=postgresql,mysql python3 -B -m unittest test_database_clients` 需要本地 PostgreSQL 工具及已有的 mysql:8.0 镜像，使用临时 PostgreSQL 集群和断网 MySQL 容器，测试后关闭。
+本地回归可在 worker 目录执行 `python3 -B -m unittest tests.test_database tests.test_upgrade`。额外的 `SSPKS_DATABASE_TESTS=postgresql,mysql python3 -B -m unittest tests.test_database_clients` 需要本地 PostgreSQL 工具及已有的 mysql:8.0 镜像，使用临时 PostgreSQL 集群和断网 MySQL 容器，测试后关闭。

@@ -16,3 +16,9 @@
 !deploy/
 !deploy/Dockerfile
 !deploy/sspks_backup.py
+
+!worker/
+!worker/sspks/
+!worker/sspks/config/
+!worker/sspks/config/*.json
+!deploy/sspks_agent.py

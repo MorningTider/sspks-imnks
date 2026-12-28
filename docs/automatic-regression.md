@@ -46,12 +46,12 @@ python3.12 -B worker/tests/legacy_policy_smoke.py "$HOME/policies/"*.json
 ```sh
 (
   cd worker &&
-  python3.12 -B -m unittest test_upgrade test_worker_architecture \
+  python3.12 -B -m unittest tests.test_upgrade tests.test_worker_architecture \
     test_auto_dependencies.AutoDependenciesTest.test_npm_uses_pinned_tree_and_rechecks_cache \
     test_auto_dependencies.AutoDependenciesTest.test_cache_is_isolated_by_project_and_target \
     test_auto_dependencies.AutoDependenciesTest.test_pnpm_metadata_and_yarn_mirror
 )
-(cd deploy && python3.12 -B -m unittest test_sspks_lifecycle_migration)
+(cd deploy && python3.12 -B -m unittest tests.test_sspks_lifecycle_migration)
 ```
 
 ## 实机与完整构建验收

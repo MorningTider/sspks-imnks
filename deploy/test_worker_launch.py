@@ -1,6 +1,7 @@
 """Check pool installation without touching system services or an existing account."""
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,24 @@ class WorkerLaunchTest(unittest.TestCase):
         command = "set -eu; app=$1; stage=$1; SSPKS_POOL_NAME=$3\n" + setup + '\nprepare_pool "$2"\n'
         return subprocess.run(["bash", "-c", command, "prepare", app, folder, name],
                               env={"PATH": os.environ["PATH"]}, capture_output=True, text=True)
+
+    def test_managed_pool_needs_fresh_heartbeat_from_the_selected_manager(self):
+        script = (ROOT / "deploy/upgrade-macos.sh").read_text()
+        check = script[script.index("manager_ready() {"):script.index("# 启动脚本可能")]
+        with tempfile.TemporaryDirectory() as root:
+            app = Path(root)
+            (app / "data").mkdir()
+            (app / "pool").mkdir()
+            with sqlite3.connect(app / "data/platform.db") as db:
+                db.execute("CREATE TABLE spk_worker_pools(pool TEXT,last_seen INTEGER)")
+                db.executemany("INSERT INTO spk_worker_pools VALUES (?,?)", [("old", 1900), ("fresh", 2200)])
+            db.close()
+            for name, expected in [(None, 0), ("unknown", 1), ("old", 1), ("fresh", 0), ("invalid'", 1)]:
+                if name:
+                    (app / "pool/manager-name").write_text(name + "\n")
+                command = 'set -eu; app=$1; SSPKS_POOL_NAME=pool\n' + check + 'manager_ready 2'
+                result = subprocess.run(["bash", "-c", command, "probe", root])
+                self.assertEqual(expected, result.returncode, name)
 
     def test_macos_launchers_preserve_other_workers_and_reject_credential_drift(self):
         with tempfile.TemporaryDirectory(prefix="Worker test ") as directory:

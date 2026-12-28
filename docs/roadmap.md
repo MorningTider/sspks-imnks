@@ -172,10 +172,10 @@ P1 包括 D01–D05 和 D07，P2 包括 D06、D08 和 D09。设备与终端的�
 
 | 编号 | 变更与验证证据 | 部署和实机状态 |
 | --- | --- | --- |
-| 准备 | 已核对[包的入库和发布](../server/src/main/java/com/morningtider/spk/artifact/service/impl/PackageStoreImpl.java)、[实机记录](../server/src/main/java/com/morningtider/spk/artifact/controller/SpkRuntimeCheckController.java)、[验收源](../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java)和[升级脚本](../worker/sspks_upgrade.py)，写入四阶段清单 | 仅规划，不计入功能完成数 |
+| 准备 | 已核对[包的入库和发布](../server/src/main/java/com/morningtider/spk/artifact/service/impl/PackageStoreImpl.java)、[实机记录](../server/src/main/java/com/morningtider/spk/artifact/controller/SpkRuntimeCheckController.java)、[验收源](../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java)和[升级脚本](../worker/sspks/upgrade/sspks_upgrade.py)，写入四阶段清单 | 仅规划，不计入功能完成数 |
 | B07 | [流水线实机验收](acceptance-workflow.md)。AcceptanceFlowTest、NasAcceptanceExecutorTest 和 test_nas_execution.py 覆盖逐台授权、设备锁、预检阻断、取消、断线与服务重启后的只读复核 | 临时数据库、模拟 SSH 和套件执行器通过。真实 NAS 另记 B08、B09 |
 | B10 | [验收与放行](acceptance-workflow.md)。WorkflowAcceptanceTest、SpkSourcePolicyTest、AcceptanceFlowTest 和 acceptance.test.mjs 覆盖审批、发布、私有渠道、摘要与策略变化、证据过期、手工旁路和任务页面 | SQLite 完整流程通过，设备动作使用测试替身，人工登记与任务证据分开 |
-| C00 | [升级脚本测试](../worker/test_upgrade.py)、[服务端策略校验](../server/src/test/java/com/morningtider/spk/build/BuildUpgradePolicyTest.java)、[表单导入测试](../web/tests/upgradePolicy.test.mjs)。后端 302 项、前端 108 项、Worker 100 项全部通过。五份策略逐一导入并分别以原 ID 和新 ID 用临时样例组包，检查写入的策略与脚本，10 组通过 | 本地完成，未部署，未更改 NAS |
+| C00 | [升级脚本测试](../worker/tests/test_upgrade.py)、[服务端策略校验](../server/src/test/java/com/morningtider/spk/build/BuildUpgradePolicyTest.java)、[表单导入测试](../web/tests/upgradePolicy.test.mjs)。后端 302 项、前端 108 项、Worker 100 项全部通过。五份策略逐一导入并分别以原 ID 和新 ID 用临时样例组包，检查写入的策略与脚本，10 组通过 | 本地完成，未部署，未更改 NAS |
 | A01 | [安装包来源证据](source-policy.md)。SpkSourcePolicyTest 覆盖首次入库、相同文件重复提交、历史数据和手动或调度触发 | 本地 SQLite 和临时 SPK 通过 |
 | A02 | [流水线来源限制](source-policy.md)。验证审批、回退、重复上传限制、修订并发保存、默认只允许流水线的管理接口 | 本地完成，未更改线上策略 |
 | A03 | [设备预检](device-preflight.md)。PreflightChecksTest 和 TerminalFlowTest 验证同名 ID 隔离、端口、最低版本、路径、容量、不同架构以及未知状态 | 固定样本和临时制品通过。未在真实 DSM 安装 |

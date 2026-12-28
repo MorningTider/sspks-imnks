@@ -6,6 +6,7 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.entity.BuildImageDo;
 import com.morningtider.spk.build.entity.BuildReservationDo.Usage;
 import com.morningtider.spk.build.entity.BuildTaskDo;
+import com.morningtider.spk.build.entity.WorkerPoolDo.Instance;
 import com.morningtider.spk.build.mapper.BuildImageMapper;
 import com.morningtider.spk.build.mapper.BuildReservationMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
@@ -98,6 +99,24 @@ public class WorkerPoolDemand {
             check != null &&
             check.resources() != null &&
             hostId.equals(check.resources().hostId()));
+    }
+
+    /**
+     * 失败退避身份保留其物理名额，但不代表可以接单的空闲容量。
+     * 未启用资源调度的主机仍然禁止多实例自动扩容。
+     *
+     * @param members 包含排空和恢复中成员的当前主机清单
+     * @return 按当前策略可纳入扩容预测的身份
+     */
+    public List<String> available(List<Instance> members) {
+        boolean multiple = policies.automation().resourceScheduling();
+        return members
+            .stream()
+            .filter(i ->
+                    !i.retiring() &&
+                    (!multiple || i.pid() != null || i.retryAt() == 0))
+            .map(Instance::name)
+            .toList();
     }
 
     /**

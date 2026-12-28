@@ -15,11 +15,11 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "worker"))
 
-import sspks_compose as compose
-import sspks_native as native
-import sspks_recipe as recipe
-from sspks_package import prepare_package_metadata, validate_spk, configure_compose_project
-from test_container_recipes import elf_fixture
+from sspks.packaging import sspks_compose as compose
+from sspks.packaging import sspks_native as native
+from sspks.packaging import sspks_recipe as recipe
+from sspks.packaging.sspks_package import prepare_package_metadata, validate_spk, configure_compose_project
+from tests.test_container_recipes import elf_fixture
 
 
 def check_recipe(folder, use_compose):

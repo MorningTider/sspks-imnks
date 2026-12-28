@@ -11,10 +11,12 @@ import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Contract;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Evidence;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Identity;
+import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Journal;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Migration;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Run;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
+import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -117,7 +119,11 @@ final class UpgradeArchive {
         Map<String, String> info = SpkInspector.inspectInfo(content);
         check(key.packageId().equals(info.get("package")) &&
                 key.version().equals(info.get("version")) &&
-                key.arch().equals(info.get("arch")));
+                key.arch().equals(info.get("arch")) &&
+                !SpkArchitecture.accepts(key.arch(), "noarch") &&
+                contract
+                    .platform()
+                    .equals(SpkArchitecture.buildPlatform(key.arch())));
         if (!key.baseline()) {
             check(contract
                     .dependency()
@@ -192,7 +198,9 @@ final class UpgradeArchive {
                     inventoryDigest = readInventory(tar);
                 } else {
                     String digest;
-                    if (name.equals(contract.migrations() + "/meta/_journal.json")) {
+                    if (name.equals(contract.migrations() +
+                                "/" +
+                                contract.journal().path())) {
                         byte[] bytes = small(tar, member);
                         journal = JSON.readTree(bytes);
                         digest = DigestUtils.sha256Hex(bytes);
@@ -331,17 +339,18 @@ final class UpgradeArchive {
     }
 
     private List<Migration> ledger() throws IOException {
+        Journal columns = contract.journal();
         check(journal != null &&
-                journal.path("entries").isArray() &&
-                !journal.path("entries").isEmpty());
+                journal.path(columns.entries()).isArray() &&
+                !journal.path(columns.entries()).isEmpty());
         List<Migration> rows = new ArrayList<>();
         Set<String> tags = new HashSet<>();
         long previousIndex = -1;
         long previousTime = -1;
-        for (JsonNode row : journal.path("entries")) {
-            String tag = row.path("tag").textValue();
-            JsonNode when = row.path("when");
-            JsonNode index = row.path("idx");
+        for (JsonNode row : journal.path(columns.entries())) {
+            String tag = row.path(columns.name()).textValue();
+            JsonNode when = row.path(columns.time());
+            JsonNode index = row.path(columns.index());
             check(tag != null &&
                     tag.matches("[A-Za-z0-9_-]{1,240}") &&
                     tags.add(tag) &&
@@ -351,7 +360,7 @@ final class UpgradeArchive {
                     index.isIntegralNumber() &&
                     index.canConvertToLong() &&
                     index.longValue() > previousIndex);
-            String hash = migrations.get(contract.migrations() + "/" + tag + ".sql");
+            String hash = migrations.get(contract.migrations() + "/" + tag + columns.suffix());
             check(hash != null);
             previousIndex = index.longValue();
             previousTime = when.longValue();
@@ -360,7 +369,7 @@ final class UpgradeArchive {
         check(migrations
                 .keySet()
                 .stream()
-                .filter(path -> path.endsWith(".sql"))
+                .filter(path -> path.endsWith(columns.suffix()))
                 .count() == rows.size());
         return List.copyOf(rows);
     }

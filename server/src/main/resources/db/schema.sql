@@ -2766,7 +2766,7 @@ CREATE TABLE IF NOT EXISTS spk_worker_pools (
     fixed INTEGER NOT NULL DEFAULT 1,
     minimum INTEGER NOT NULL DEFAULT 0,
     maximum INTEGER NOT NULL DEFAULT 2,
-    scale_up_seconds INTEGER NOT NULL DEFAULT 30,
+    scale_up_seconds INTEGER NOT NULL DEFAULT 15,
     idle_seconds INTEGER NOT NULL DEFAULT 600,
     cooldown_seconds INTEGER NOT NULL DEFAULT 180,
     demand_since INTEGER NOT NULL DEFAULT 0,
@@ -2804,7 +2804,7 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_worker_pools', 'maximum', '自动模式的实例上限'),
     ('spk_worker_pools', 'scale_up_seconds', '增加实例前的持续需求秒数'),
     ('spk_worker_pools', 'idle_seconds', '多余实例连续空闲的回收时间秒数'),
-    ('spk_worker_pools', 'cooldown_seconds', '两次伸缩之间的冷却秒数'),
+    ('spk_worker_pools', 'cooldown_seconds', '缩容冷却秒数'),
     ('spk_worker_pools', 'demand_since', '连续发现可执行任务的起始毫秒时间'),
     ('spk_worker_pools', 'changed_at', '上次实例目标变更的毫秒时间'),
     ('spk_worker_pools', 'reason', '最近调度决策说明'),
@@ -2823,3 +2823,89 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_worker_pool_events', 'at', '事件发生的毫秒时间'),
     ('spk_worker_pool_events', 'action', '调度或管理动作'),
     ('spk_worker_pool_events', 'detail', '调度依据和执行结果');
+
+-- 扩展表与原调度主表同生存期，已有实例池安装升级时保留身份、模式和原有修订。
+CREATE TABLE IF NOT EXISTS spk_worker_pool_runtime (
+    pool TEXT PRIMARY KEY REFERENCES spk_worker_pools(pool) ON DELETE CASCADE,
+    scale_up_cooldown_seconds INTEGER NOT NULL DEFAULT 30,
+    startup_timeout_seconds INTEGER NOT NULL DEFAULT 60,
+    startup_retries INTEGER NOT NULL DEFAULT 3,
+    cache_limit_mib INTEGER NOT NULL DEFAULT 4096,
+    cache_retention_days INTEGER NOT NULL DEFAULT 7,
+    starts INTEGER NOT NULL DEFAULT 0,
+    startup_failures INTEGER NOT NULL DEFAULT 0,
+    startup_millis INTEGER NOT NULL DEFAULT 0,
+    recoveries INTEGER NOT NULL DEFAULT 0,
+    destroyed INTEGER NOT NULL DEFAULT 0,
+    queue_count INTEGER NOT NULL DEFAULT 0,
+    queue_millis INTEGER NOT NULL DEFAULT 0,
+    cleanup_pending INTEGER,
+    containers_removed INTEGER,
+    directories_removed INTEGER,
+    cache_bytes_removed INTEGER,
+    cache_hits INTEGER,
+    cache_misses INTEGER,
+    cleanup_errors INTEGER
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_worker_pool_runtime', '', '主机扩展策略、跨重启统计及最近一次清理报告'),
+    ('spk_worker_pool_runtime', 'pool', '归属的主机管理名称'),
+    ('spk_worker_pool_runtime', 'scale_up_cooldown_seconds', '扩容冷却秒数'),
+    ('spk_worker_pool_runtime', 'startup_timeout_seconds', '创建后等待启动确认的最长秒数'),
+    ('spk_worker_pool_runtime', 'startup_retries', '单个执行身份允许的追加启动次数'),
+    ('spk_worker_pool_runtime', 'cache_limit_mib', '共享资源缓存上限，单位 MiB'),
+    ('spk_worker_pool_runtime', 'cache_retention_days', '共享缓存保留天数'),
+    ('spk_worker_pool_runtime', 'starts', '已确认启动的次数'),
+    ('spk_worker_pool_runtime', 'startup_failures', '启动失败或超时次数'),
+    ('spk_worker_pool_runtime', 'startup_millis', '已成功启动的累计耗时毫秒'),
+    ('spk_worker_pool_runtime', 'recoveries', '已在失败后重新启动或由替代身份恢复的次数'),
+    ('spk_worker_pool_runtime', 'destroyed', '已确认销毁的身份数'),
+    ('spk_worker_pool_runtime', 'queue_count', '已领取构建次数，不含独立镜像预热'),
+    ('spk_worker_pool_runtime', 'queue_millis', '已领取构建的累计排队时间毫秒'),
+    ('spk_worker_pool_runtime', 'cleanup_pending', '当前待清理资源数'),
+    ('spk_worker_pool_runtime', 'containers_removed', '本次管理进程累计清理容器数'),
+    ('spk_worker_pool_runtime', 'directories_removed', '本次管理进程累计回收目录数'),
+    ('spk_worker_pool_runtime', 'cache_bytes_removed', '本次管理进程累计回收缓存字节数'),
+    ('spk_worker_pool_runtime', 'cache_hits', '本次管理进程累计缓存命中次数'),
+    ('spk_worker_pool_runtime', 'cache_misses', '本次管理进程累计缓存未命中次数'),
+    ('spk_worker_pool_runtime', 'cleanup_errors', '本次管理进程累计清理失败次数');
+INSERT OR IGNORE INTO spk_worker_pool_runtime(pool) SELECT pool FROM spk_worker_pools;
+CREATE TABLE IF NOT EXISTS spk_worker_instance_health (
+    name TEXT PRIMARY KEY REFERENCES spk_worker_instances(name) ON DELETE CASCADE,
+    failures INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0,
+    started_at INTEGER NOT NULL DEFAULT 0,
+    retiring_at INTEGER NOT NULL DEFAULT 0,
+    warned INTEGER NOT NULL DEFAULT 0,
+    replacement INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_worker_instance_health', '', '当前执行身份的重试和排空状态'),
+    ('spk_worker_instance_health', 'name', '动态执行身份'),
+    ('spk_worker_instance_health', 'failures', '近期连续失败次数'),
+    ('spk_worker_instance_health', 'retry_at', '下次允许启动的毫秒时间'),
+    ('spk_worker_instance_health', 'started_at', '最近确认进程启动的毫秒时间'),
+    ('spk_worker_instance_health', 'retiring_at', '开始排空的毫秒时间'),
+    ('spk_worker_instance_health', 'warned', '是否已记录排空告警'),
+    ('spk_worker_instance_health', 'replacement', '是否为失败后待启动的替代身份');
+CREATE TABLE IF NOT EXISTS spk_worker_pool_trend (
+    pool TEXT NOT NULL REFERENCES spk_worker_pools(pool) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    cpu_percent INTEGER,
+    available_bytes INTEGER,
+    free_bytes INTEGER,
+    docker_used_bytes INTEGER,
+    running INTEGER NOT NULL,
+    busy INTEGER NOT NULL,
+    PRIMARY KEY(pool, at)
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_worker_pool_trend', '', '主机资源与进程负载最近六十个分钟样本'),
+    ('spk_worker_pool_trend', 'pool', '归属主机管理名称'),
+    ('spk_worker_pool_trend', 'at', '采样时刻，毫秒'),
+    ('spk_worker_pool_trend', 'cpu_percent', '主机处理器使用百分比'),
+    ('spk_worker_pool_trend', 'available_bytes', '主机可用内存字节'),
+    ('spk_worker_pool_trend', 'free_bytes', '工作目录可用字节'),
+    ('spk_worker_pool_trend', 'docker_used_bytes', '容器内存使用字节'),
+    ('spk_worker_pool_trend', 'running', '在运行的执行进程数'),
+    ('spk_worker_pool_trend', 'busy', '有在途任务的执行进程数');

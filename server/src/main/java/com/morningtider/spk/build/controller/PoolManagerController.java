@@ -4,7 +4,9 @@ import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
+import com.morningtider.spk.build.dto.WorkerPoolDto;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Report;
+import com.morningtider.spk.build.dto.WorkerPoolMetrics;
 import com.morningtider.spk.build.service.WorkerPoolService;
 import com.morningtider.spk.build.vo.WorkerPoolVo.Plan;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -40,6 +42,7 @@ public class PoolManagerController {
         @RequestParam int builderGiB,
         @RequestParam int pipelineSchemaVersion,
         @RequestParam boolean offlineImages,
+        @RequestParam(required = false) String metrics,
         Principal principal) {
         Check check = new Check(state,
             freeBytes,
@@ -56,13 +59,17 @@ public class PoolManagerController {
             false,
             hostArchitecture,
             targetPlatform);
-        return ResultUtils.success(new Plan(pools.reconcile(principal.getName(),
-                    new Report(hostId,
-                        processes,
-                        check,
-                        capacity,
-                        pipelineSchemaVersion,
-                        offlineImages))));
+        WorkerPoolDto.Plan plan = pools.reconcile(principal.getName(),
+            new Report(hostId,
+                processes,
+                check,
+                capacity,
+                pipelineSchemaVersion,
+                offlineImages,
+                WorkerPoolMetrics.parse(metrics)));
+        return ResultUtils.success(new Plan(plan.enabled(),
+                plan.cacheLimitMiB(),
+                plan.cacheRetentionDays()));
     }
 
     /** 只能为当前主机已获准启动的身份注册，不回传明文或摘要。 */

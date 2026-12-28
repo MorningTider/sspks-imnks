@@ -21,8 +21,8 @@ cp deploy/{sspks_agent.py,sspks_test_plan.py,verify_dsm_menu.mjs,channel-*-mtls.
 cp deploy/upgrade-macos.sh deploy/Upgrade.command "$stage/"
 chmod 700 "$stage/Upgrade.command"
 cp -R web/dist/. "$stage/web/"
-cp worker/{build-worker.py,acceptance-extensions.json,sspks_*.py,sspks_*.sh,build-spk.sh,build-application.sh,package-spk.py,default-package-icon-*.png} "$stage/runtime/"
-cp server/src/main/resources/upgrade-contracts.json deploy/bookorbit/{verify_schema_upgrade,native_probe}.py "$stage/runtime/"
+source deploy/stage-worker.sh
+stage_worker worker "$stage/runtime"
 chmod 700 "$stage/runtime/"*.sh "$stage/runtime/package-spk.py"
 git rev-parse HEAD > "$stage/runtime/revision"
 cd "$stage"
@@ -30,7 +30,7 @@ python3 -B runtime/sspks_upgrade_contract.py --check-runtime
 python3 -B runtime/build-worker.py --help >/dev/null
 bash -n upgrade-macos.sh
 bash -n Upgrade.command
-for module in runtime/sspks_*.sh runtime/build-spk.sh; do bash -n "$module"; done
+for module in runtime/sspks/build/*.sh runtime/build-spk.sh; do bash -n "$module"; done
 bash runtime/build-spk.sh --check-runtime
 bash -n runtime/build-application.sh
 # 修订文件标识基线，清单标识实际文件，包括工作区尚未提交的改动。

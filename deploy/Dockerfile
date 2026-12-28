@@ -9,6 +9,8 @@ FROM maven:3.9-eclipse-temurin-21 AS server
 WORKDIR /build
 COPY server/pom.xml ./
 COPY server/src ./src
+COPY worker/sspks/config/*.json /worker/sspks/config/
+COPY deploy/sspks_agent.py /deploy/sspks_agent.py
 COPY --from=web /build/dist ./src/main/resources/static
 RUN mvn --batch-mode -DskipTests package
 

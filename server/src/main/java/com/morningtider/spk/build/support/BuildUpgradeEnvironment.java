@@ -20,10 +20,18 @@ public final class BuildUpgradeEnvironment {
      * @param environment 已按白名单过滤的本机进程环境
      * @param storage 安装包存储目录
      * @param datasource 平台数据源连接地址
+     * @param configDirectory 与审批服务相同的部署配置，仅从受信设置注入
      */
     public static void configure(Map<String, String> environment,
         Path storage,
-        String datasource) {
+        String datasource,
+        String configDirectory) {
+        // 验收配置属于平台工具，禁止从项目脚本、参数或任务载荷中读取。
+        if (configDirectory == null || configDirectory.isEmpty()) {
+            environment.remove("SPK_ACCEPTANCE_CONFIG");
+        } else {
+            environment.put("SPK_ACCEPTANCE_CONFIG", configDirectory);
+        }
         if (System.getProperty("os.name").startsWith("Mac")) {
             configureDocker(environment,
                 Path.of("/var/run/docker.sock"),

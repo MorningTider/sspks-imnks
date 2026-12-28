@@ -52,6 +52,10 @@
     <select id="peek" resultType="com.morningtider.spk.build.entity.BuildImageDo">
         <include refid="nextCompatible"/>
     </select>
+    <update id="rejectQueued">
+        UPDATE spk_build_image_preparations SET state='FAILED', failure=#{failure}, updated_at=#{now}
+        WHERE id=#{id} AND state='QUEUED'
+    </update>
     <update id="claim">
         UPDATE spk_build_image_preparations
         SET state='RUNNING', lease_id=#{lease}, lease_until=#{until}, updated_at=#{now}

@@ -34,7 +34,7 @@
 
 ```sh
 cd worker
-SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest test_accept_openapi test_acceptance
+SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest tests.test_accept_openapi tests.test_acceptance
 ```
 
 集成测试使用两份未登记套件名称的 SPK 和临时目录中的旧版记录，不会操作生产套件源。正例不传手写计划，在旧版写入 SQLite，升级、重启和恢复后核对同一条记录。反例让新版返回错误的标题，验证校验失败并隐藏响应内容。

@@ -11,6 +11,8 @@ import {
     isStale,
     metrics,
     percent,
+    poolRate,
+    poolTrend,
 } from "../src/utils/workerResources.ts";
 
 const now = Date.now();
@@ -399,4 +401,158 @@ test("其他管理员修改策略时保留未提交草稿，禁止覆盖服务�
     state.reset();
     assert.equal(state.draft.value.fixed, 4);
     assert.equal(state.dirty.value, false);
+});
+
+function managedPool() {
+    const pool = dynamicPool();
+    Object.assign(pool.policy, {
+        mode: "AUTO",
+        scaleUpCooldownSeconds: 30,
+        startupTimeoutSeconds: 60,
+        startupRetries: 3,
+        cacheLimitMiB: 4096,
+        cacheRetentionDays: 7,
+    });
+    pool.members.push({
+        name: pool.enabled[1],
+        busy: false,
+        pid: null,
+        failures: 2,
+        retryAt: now + 30000,
+    });
+    pool.events.push({ at: now, action: "启动失败", detail: "准备重试" });
+    pool.stats = {
+        starts: 9,
+        startupFailures: 1,
+        averageStartupMillis: 950,
+        averageQueueMillis: 13000,
+        recoveries: 2,
+        destroyed: 7,
+        cleanupPending: 3,
+        containersRemoved: 6,
+        directoriesRemoved: 5,
+        cacheBytesRemoved: GiB,
+        cacheHits: 3,
+        cacheMisses: 1,
+        cleanupErrors: 0,
+    };
+    pool.trend = [0, 1, 2].map((i) => ({
+        at: now - (2 - i) * 60000,
+        cpuPercent: [25, null, 0][i],
+        availableBytes: GiB * (i + 1),
+        freeBytes: 50 * GiB,
+        dockerUsedBytes: null,
+        running: 2,
+        busy: i,
+    }));
+    return pool;
+}
+
+test("启动和缓存统计区分无样本、缺测、零命中，趋势按时间断开未上报的区段", () => {
+    assert.equal(poolRate(0, 0), "暂无样本");
+    assert.equal(poolRate(null, 0), "未上报");
+    assert.equal(poolRate(0, 3), "0%");
+    const { trend } = managedPool();
+    assert.equal(poolTrend(trend, "dockerUsedBytes", now), null);
+    const cpu = poolTrend(trend, "cpuPercent", now);
+    assert.equal(cpu.peak, 25);
+    assert.equal(cpu.marker.y, 45);
+    assert.equal(cpu.path.includes("L"), false);
+    assert.equal(poolTrend(trend, "cpuPercent", now - 60000).marker, undefined);
+    trend[2].at += 300000;
+    const mem = poolTrend(trend, "availableBytes", now);
+    assert.equal(mem.path.match(/M/g).length, 2);
+    assert.equal(mem.path.match(/L/g).length, 1);
+});
+
+test("实例池显示重试时间、伸缩告警与累计统计，切换采样点不混淆当前状态和历史", async () => {
+    const pool = managedPool();
+    const { render } = await mount("WorkerPoolPanel", { pool, now });
+    const html = await render();
+    assert.match(html, /繁忙实例\s*<strong[^>]*>1</);
+    assert.match(html, /等待重试.*已失败 2 次.*下次重试.*北京时间/s);
+    assert.match(html, /1 条需关注/);
+    assert.match(html, /启动成功率.*90%.*950 毫秒.*13 秒/s);
+    assert.match(html, /缓存命中率.*75%.*1 GiB/s);
+    assert.match(html, /3 个实例待清理/);
+    const stale = await mount("WorkerPoolPanel", { pool, now: now + 45001 });
+    assert.doesNotMatch(await stale.render(), /下次重试|3 个实例待清理/);
+    const metrics = await mount("WorkerPoolMetrics", {
+        stats: pool.stats,
+        samples: pool.trend,
+        stale: false,
+    });
+    assert.match(await metrics.render(), /主机 CPU趋势，选中值 0%，峰值 25%/);
+    metrics.state.selectTime({ target: { value: pool.trend[1].at } });
+    assert.match(
+        await metrics.render(),
+        /主机 CPU趋势，选中值 未上报，峰值 25%/,
+    );
+    const empty = await mount("WorkerPoolMetrics", {
+        stats: pool.stats,
+        samples: [],
+        stale: false,
+    });
+    assert.match(await empty.render(), /暂无资源采样/);
+});
+
+test("扩容冷却、缩容冷却、启动和缓存预算分别校验；排空时不误保存隐藏中的草稿", async (t) => {
+    const pool = managedPool();
+    const submissions = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url.endsWith("/csrf"))
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        const body = JSON.parse(options.body);
+        submissions.push(body);
+        return Response.json({
+            data: { ...body, revision: body.revision + 1 },
+        });
+    });
+    const { state, render } = await mount("WorkerPoolPanel", { pool, now });
+    assert.match(
+        await render(),
+        /扩容冷却.*缩容冷却.*启动超时.*启动重试次数.*缓存上限.*缓存保留/s,
+    );
+    for (const [name, bad] of [
+        ["scaleUpCooldownSeconds", 4],
+        ["cooldownSeconds", 3601],
+        ["startupTimeoutSeconds", 9],
+        ["startupRetries", 11],
+        ["cacheLimitMiB", 255],
+        ["cacheRetentionDays", 366],
+    ]) {
+        state.draft.value[name] = bad;
+        await state.save();
+        assert.ok(state.invalid.value);
+        state.reset();
+    }
+    assert.equal(submissions.length, 0);
+    Object.assign(state.draft.value, {
+        scaleUpCooldownSeconds: 15,
+        cooldownSeconds: 240,
+        startupRetries: 0,
+        cacheLimitMiB: 1024,
+    });
+    await state.save();
+    assert.deepEqual(submissions[0], {
+        ...pool.policy,
+        scaleUpCooldownSeconds: 15,
+        cooldownSeconds: 240,
+        startupRetries: 0,
+        cacheLimitMiB: 1024,
+    });
+    Object.assign(state.draft.value, {
+        mode: "DRAIN",
+        startupRetries: 5,
+        cacheRetentionDays: 14,
+        scaleUpCooldownSeconds: 30,
+    });
+    await state.save();
+    assert.deepEqual(submissions[1], {
+        ...submissions[0],
+        mode: "DRAIN",
+        revision: 2,
+    });
 });

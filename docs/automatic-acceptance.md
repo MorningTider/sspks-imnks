@@ -146,7 +146,7 @@ AI 默认关闭。启用后使用项目允许的供应商，只发送能力名�
 
 ```sh
 cd worker
-SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest test_acceptance test_accept_runtime test_accept_services
+SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest tests.test_acceptance tests.test_accept_runtime tests.test_accept_services
 ```
 
 测试使用没有登记过包名的应用，包含旧版写入、新版读写、重启、还原，以及错误断言阻止放行的反例。应用存在未声明的专有协议、特定硬件、外部授权或无法推断的业务规则时，报告应说明缺少的证据。

@@ -2,13 +2,19 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.WorkerPoolMapper">
     <insert id="register">
-        INSERT INTO spk_worker_pools(pool,host_id,last_seen) VALUES(#{pool},#{host},#{now}) ON CONFLICT DO NOTHING
+        INSERT INTO spk_worker_pools(pool,host_id,last_seen,scale_up_seconds) VALUES(#{pool},#{host},#{now},15) ON CONFLICT DO NOTHING
     </insert>
+    <insert id="setup">
+        INSERT INTO spk_worker_pool_runtime(pool) VALUES(#{pool})
+    </insert>
+    <sql id="pools">
+        SELECT * FROM spk_worker_pools JOIN spk_worker_pool_runtime USING(pool)
+    </sql>
     <select id="find" resultType="com.morningtider.spk.build.entity.WorkerPoolDo">
-        SELECT * FROM spk_worker_pools WHERE pool=#{pool}
+        <include refid="pools"/> WHERE pool=#{pool}
     </select>
     <select id="all" resultType="com.morningtider.spk.build.entity.WorkerPoolDo">
-        SELECT * FROM spk_worker_pools ORDER BY pool
+        <include refid="pools"/> ORDER BY pool
     </select>
     <update id="save">
         UPDATE spk_worker_pools SET revision=revision+1, mode=#{mode}, fixed=#{fixed}, minimum=#{minimum},
@@ -20,8 +26,54 @@
         UPDATE spk_worker_pools SET last_seen=#{lastSeen},reason=#{reason},
             changed_at=#{changedAt},demand_since=#{demandSince} WHERE pool=#{pool}
     </update>
+    <update id="tune">
+        UPDATE spk_worker_pool_runtime SET scale_up_cooldown_seconds=#{scaleUpCooldownSeconds},
+            startup_timeout_seconds=#{startupTimeoutSeconds},
+            startup_retries=#{startupRetries},
+            cache_limit_mib=#{cacheLimitMiB},
+            cache_retention_days=#{cacheRetentionDays}
+        WHERE pool=#{pool}
+    </update>
+    <update id="counters">
+        UPDATE spk_worker_pool_runtime SET starts=#{starts},
+            startup_failures=#{startupFailures},
+            startup_millis=#{startupMillis},
+            recoveries=#{recoveries},
+            destroyed=#{destroyed},
+            cleanup_pending=#{cleanupPending},
+            containers_removed=#{containersRemoved},
+            directories_removed=#{directoriesRemoved},
+            cache_bytes_removed=#{cacheBytesRemoved},
+            cache_hits=#{cacheHits},
+            cache_misses=#{cacheMisses},
+            cleanup_errors=#{cleanupErrors}
+        WHERE pool=#{pool}
+    </update>
+    <update id="queueTime">
+        UPDATE spk_worker_pool_runtime SET queue_count=queue_count+1,
+            queue_millis=queue_millis+(SELECT queue_millis FROM spk_build_attempt_claims WHERE attempt_id=#{attempt})
+        WHERE pool=(SELECT pool FROM spk_worker_instances WHERE name=#{name})
+    </update>
+    <insert id="sample">
+        INSERT INTO spk_worker_pool_trend(pool, at, cpu_percent, available_bytes, free_bytes, docker_used_bytes, running, busy)
+        SELECT #{pool}, #{point.at}, #{point.cpuPercent}, #{point.availableBytes}, #{point.freeBytes}, #{point.dockerUsedBytes},
+               #{point.running}, #{point.busy}
+        WHERE NOT EXISTS (SELECT 1 FROM spk_worker_pool_trend WHERE pool=#{pool} AND at &gt; #{point.at}-60000)
+    </insert>
+    <delete id="trimTrend">
+        DELETE FROM spk_worker_pool_trend WHERE pool=#{pool}
+          AND at &lt; (SELECT at FROM spk_worker_pool_trend WHERE pool=#{pool} ORDER BY at DESC LIMIT 1 OFFSET 59)
+    </delete>
+    <select id="trend" resultType="com.morningtider.spk.build.entity.WorkerPoolDo$Trend">
+        SELECT at,cpu_percent,available_bytes,free_bytes,docker_used_bytes,running,busy
+        FROM spk_worker_pool_trend WHERE pool=#{pool} ORDER BY at
+    </select>
     <select id="instances" resultType="com.morningtider.spk.build.entity.WorkerPoolDo$Instance">
-        SELECT name, pid, retiring, last_busy FROM spk_worker_instances WHERE pool=#{pool} ORDER BY created_at,name
+        SELECT name, pid, retiring, last_busy, created_at,
+               coalesce(failures,0) AS failures, coalesce(retry_at,0) AS retry_at, coalesce(started_at,0) AS started_at,
+               coalesce(retiring_at,0) AS retiring_at, coalesce(warned,0) AS warned, coalesce(replacement,0) AS replacement
+        FROM spk_worker_instances LEFT JOIN spk_worker_instance_health USING(name)
+        WHERE pool=#{pool} ORDER BY created_at,name
     </select>
     <select id="credential" resultType="com.morningtider.spk.build.entity.WorkerPoolDo$Credential">
         SELECT pool, password_hash FROM spk_worker_instances WHERE name=#{name} AND password_hash IS NOT NULL
@@ -29,6 +81,7 @@
     <update id="provision">
         UPDATE spk_worker_instances SET password_hash=#{hash}
         WHERE name=#{name} AND pool=#{pool} AND retiring=0 AND pid IS NULL
+          AND NOT EXISTS (SELECT 1 FROM spk_worker_instance_health WHERE name=#{name} AND retry_at &gt; #{now})
     </update>
     <select id="accepting" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM spk_worker_instances i JOIN spk_worker_pools p ON p.pool=i.pool
@@ -40,6 +93,31 @@
     <insert id="create">
         INSERT INTO spk_worker_instances(pool,name,created_at,last_busy,intent) VALUES(#{pool},#{name},#{now},#{now},#{intent})
     </insert>
+    <insert id="backoff">
+        INSERT INTO spk_worker_instance_health(name,failures,retry_at,replacement)
+        VALUES(#{name},#{failures},#{retryAt},#{replacement})
+        ON CONFLICT(name) DO UPDATE SET failures=excluded.failures, retry_at=excluded.retry_at,
+            started_at=0, replacement=excluded.replacement
+    </insert>
+    <update id="invalidate">
+        UPDATE spk_worker_instances SET password_hash=NULL,intent=NULL,pid=NULL WHERE name=#{name}
+    </update>
+    <insert id="started">
+        INSERT INTO spk_worker_instance_health(name,started_at)
+        VALUES(#{name},#{now})
+        ON CONFLICT(name) DO UPDATE SET started_at=excluded.started_at, retry_at=0, replacement=0
+    </insert>
+    <update id="stable">
+        UPDATE spk_worker_instance_health SET failures=0 WHERE name=#{name}
+    </update>
+    <insert id="draining">
+        INSERT INTO spk_worker_instance_health(name,retiring_at)
+        VALUES(#{name},#{now})
+        ON CONFLICT(name) DO UPDATE SET retiring_at=excluded.retiring_at
+    </insert>
+    <update id="warn">
+        UPDATE spk_worker_instance_health SET warned=1 WHERE name=#{name}
+    </update>
     <update id="report">
         UPDATE spk_worker_instances SET pid=#{pid},
             last_busy=CASE WHEN #{busy} THEN #{now} ELSE last_busy END,

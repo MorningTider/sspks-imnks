@@ -42,9 +42,9 @@ flowchart LR
 
 ## Worker 模块
 
-- [build-worker.py](../worker/build-worker.py)组织预检、领取与执行。[传输](../worker/sspks_transport.py)和[工作区](../worker/sspks_workspace.py)负责通信及临时资源。
-- [取源](../worker/sspks_sources.py)、[依赖](../worker/sspks_dependencies.py)、[镜像](../worker/sspks_images.py)分别处理输入。[配方](../worker/sspks_recipe.py)与[步骤](../worker/sspks_steps.py)协调执行。
-- [build-application.sh](../worker/build-application.sh)输出应用归档，[package-spk.py](../worker/package-spk.py)处理组包入口。[套件元数据和菜单](../worker/sspks_package.py)、[升级钩子](../worker/sspks_upgrade.py)、[原生运行](../worker/sspks_native.py)和 [Compose](../worker/sspks_compose.py)对应不同的套件行为。
+- [build-worker.py](../worker/build-worker.py)组织预检、领取与执行。[传输](../worker/sspks/runtime/sspks_transport.py)和[工作区](../worker/sspks/runtime/sspks_workspace.py)负责通信及临时资源。
+- [取源](../worker/sspks/sources/sspks_sources.py)、[依赖](../worker/sspks/build/sspks_dependencies.py)、[镜像](../worker/sspks/sources/sspks_images.py)分别处理输入。[配方](../worker/sspks/packaging/sspks_recipe.py)与[步骤](../worker/sspks/build/sspks_steps.py)协调执行。
+- [build-application.sh](../worker/build-application.sh)输出应用归档，[package-spk.py](../worker/package-spk.py)处理组包入口。[套件元数据和菜单](../worker/sspks/packaging/sspks_package.py)、[升级钩子](../worker/sspks/upgrade/sspks_upgrade.py)、[原生运行](../worker/sspks/packaging/sspks_native.py)和 [Compose](../worker/sspks/packaging/sspks_compose.py)对应不同的套件行为。
 - 变更 Worker 文件或协议时，同步检查 [macOS 交付目录](../deploy/stage-macos.sh)、[systemd 打包清单](../deploy/package-systemd.sh)和[升级脚本](../deploy/upgrade-systemd.sh)。平台升级不会改写已经发行的 SPK。
 
 ## 数据和配置

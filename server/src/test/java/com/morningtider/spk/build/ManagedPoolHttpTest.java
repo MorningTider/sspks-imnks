@@ -39,6 +39,7 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
         "platform.local-build.enabled=false",
         "platform.upstream.workflow-runner.enabled=false",
         "platform.upstream.check-cron=-",
+        "SPK_BUILD_IMAGE_REGISTRIES=registry.example",
         "SPK_WORKER_PASSWORD=",
         "SPK_WORKER_REGISTRATIONS=",
     })
@@ -81,6 +82,7 @@ class ManagedPoolHttpTest {
         jdbc.update("DELETE FROM spk_worker_pool_events");
         jdbc.update("DELETE FROM spk_worker_pools");
         jdbc.update("DELETE FROM spk_build_tasks");
+        jdbc.update("DELETE FROM spk_build_image_preparations");
         ObjectNode cfg = json.valueToTree(policies.automation());
         cfg.put("resourceScheduling", true)
             .put("maxConcurrentBuilds", 2)
@@ -167,6 +169,10 @@ class ManagedPoolHttpTest {
             .put("idleSeconds", 30)
             .put("scaleUpSeconds", 5)
             .put("cooldownSeconds", 5);
+        return save(cfg);
+    }
+
+    private ResultActions save(ObjectNode cfg) throws Exception {
         return mvc.perform(put(ADMIN + "/first")
                 .with(user("admin").roles("ADMIN"))
                 .with(csrf())
@@ -220,6 +226,14 @@ class ManagedPoolHttpTest {
                     .param("builderLimit", "8")
                     .param("clientLimit", "3")));
         assertTrue(lease.hasNonNull("leaseId"));
+        assertEquals(jdbc
+                .queryForObject("SELECT queue_millis FROM spk_build_attempt_claims WHERE task_id IN (SELECT id FROM spk_build_tasks WHERE state='RUNNING')",
+                    Long.class)
+                .longValue(),
+            overview()
+                .required("stats")
+                .required("averageQueueMillis")
+                .longValue());
         // 已有一个繁忙实例。等待窗口未满足前禁止创建，满足后只增加一个。
         enqueue();
         assertEquals(1, sync(worker + ":2323").size());
@@ -236,6 +250,196 @@ class ManagedPoolHttpTest {
         mvc.perform(post(API + "/claim").with(httpBasic(worker, SECRET))).andExpect(status().isUnauthorized());
         save("AUTO", 1, 2, 1).andExpect(status().isOk());
         assertNotEquals(worker, sync("").required(0).asText());
+    }
+
+    @Test
+    void rejectsDisabledPrewarmWithoutStartingAnExecutorAndAdvancesToNextImage() throws Exception {
+        jdbc.update("INSERT INTO spk_build_image_preparations(id,image,state,updated_at) VALUES('bad',?,'QUEUED',1)",
+            "disabled.example/test@sha256:" + "d".repeat(64));
+        jdbc.update("INSERT INTO spk_build_image_preparations(id,image,state,updated_at) VALUES('next',?,'QUEUED',2)",
+            "registry.example/test@sha256:" + "a".repeat(64));
+        assertEquals(1, sync("").size());
+        assertEquals("REGISTRY_DISABLED",
+            jdbc.queryForObject("SELECT failure FROM spk_build_image_preparations WHERE id='bad'",
+                String.class));
+        assertEquals("image:next",
+            jdbc.queryForObject("SELECT intent FROM spk_worker_instances",
+                String.class));
+        assertEquals("QUEUED",
+            jdbc.queryForObject("SELECT state FROM spk_build_image_preparations WHERE id='next'",
+                String.class));
+    }
+
+    private String startupFailure(String first) {
+        ObjectNode failure = json.createObjectNode();
+        failure.putArray("failed").add(first);
+        return failure
+            .put("cleanupPending", 0)
+            .put("containersRemoved", 0)
+            .put("directoriesRemoved", 0)
+            .put("cacheBytesRemoved", 0)
+            .put("cacheHits", 0)
+            .put("cacheMisses", 0)
+            .put("cleanupErrors", 0)
+            .toString();
+    }
+
+    @Test
+    void aBackedOffMemberDoesNotLookIdleToAutomaticScaling() throws Exception {
+        enqueue();
+        String first = sync("").required(0).asText();
+        assertTrue(data(mvc.perform(report(HOST, "", 10).param("metrics", startupFailure(first))))
+                .required("enabled")
+                .isEmpty());
+        jdbc.update("UPDATE spk_worker_pools SET demand_since=1, changed_at=1");
+        jdbc.update("UPDATE spk_worker_instance_health SET retry_at=?",
+            System.currentTimeMillis() + 60000);
+        JsonNode second = sync("");
+        assertEquals(1, second.size());
+        assertNotEquals(first, second.required(0).asText());
+        assertEquals(2, overview().required("members").size());
+    }
+
+    @Test
+    void backoffAppliesOnlyToFailedMemberAndRetryIsAudited() throws Exception {
+        sync("");
+        save("AUTO", 2, 2, 0).andExpect(status().isOk());
+        String first = sync("").required(0).asText();
+        mvc.perform(provision(first)).andExpect(status().isOk());
+        String metrics = startupFailure(first);
+        JsonNode next = data(mvc.perform(report(HOST, "", 10).param("metrics", metrics))).required("enabled");
+        assertEquals(1, next.size());
+        String second = next.required(0).asText();
+        assertNotEquals(first, second);
+        mvc.perform(provision(first)).andExpect(status().isConflict());
+        mvc.perform(post(API + "/claim").with(httpBasic(first, SECRET))).andExpect(status().isUnauthorized());
+        assertEquals(1,
+            overview()
+                .required("members")
+                .required(0)
+                .required("failures")
+                .intValue());
+        assertTrue(overview()
+                .required("members")
+                .required(0)
+                .required("retryAt")
+                .longValue() > 0);
+        jdbc.update("UPDATE spk_worker_instance_health SET retry_at=? WHERE name=?",
+            System.currentTimeMillis() - 1,
+            first);
+        assertEquals(2, sync(second + ":302").size());
+        mvc.perform(provision(first)).andExpect(status().isOk());
+        assertEquals(2, sync(first + ":123," + second + ":302").size());
+        JsonNode stats = overview().required("stats");
+        assertEquals(1, stats.required("startupFailures").intValue());
+        assertEquals(2, stats.required("starts").intValue());
+        assertEquals(1, stats.required("recoveries").intValue());
+    }
+
+    @Test
+    void replacesTimedOutIdentityAndPreservesExtendedPolicyOnLegacySave() throws Exception {
+        JsonNode initial = data(mvc.perform(report(HOST, "", 10)));
+        assertEquals(4096, initial.required("cacheLimitMiB").intValue());
+        ObjectNode policy = (ObjectNode) overview().required("policy");
+        assertEquals(30, policy.required("scaleUpCooldownSeconds").intValue());
+        assertEquals(15, policy.required("scaleUpSeconds").intValue());
+        assertEquals(180, policy.required("cooldownSeconds").intValue());
+        save(policy.put("cacheRetentionDays", 366)).andExpect(status().isBadRequest());
+        save(policy
+                .put("cacheRetentionDays", 15)
+                .put("cacheLimitMiB", 512)
+                .put("startupRetries", 0)
+                .put("startupTimeoutSeconds", 11)
+                .put("minimum", 1)).andExpect(status().isOk());
+        save("AUTO", 1, 2, 1).andExpect(status().isOk());
+        JsonNode result = data(mvc.perform(report(HOST, "", 10)));
+        assertEquals(15, result.required("cacheRetentionDays").intValue());
+        assertEquals(512, result.required("cacheLimitMiB").intValue());
+        String original = result.required("enabled").required(0).asText();
+        jdbc.update("UPDATE spk_worker_instances SET created_at=1");
+        assertTrue(sync("").isEmpty());
+        JsonNode view = overview();
+        assertEquals(1,
+            view.required("stats").required("destroyed").intValue());
+        assertEquals(1,
+            view.required("stats").required("startupFailures").intValue());
+        String replacement = view.required("enabled").required(0).asText();
+        assertNotEquals(original, replacement);
+        assertTrue(view.required("events").toString().contains("自动替换"));
+        mvc.perform(provision(original)).andExpect(status().isConflict());
+        jdbc.update("UPDATE spk_worker_instance_health SET retry_at=?",
+            System.currentTimeMillis() - 1);
+        assertEquals(replacement, sync("").required(0).asText());
+        sync(replacement + ":112");
+        assertEquals(1,
+            overview().required("stats").required("recoveries").intValue());
+    }
+
+    @Test
+    void resumeCanUseAFreeSlotWithoutCancellingDrainingProcesses() throws Exception {
+        sync("");
+        save("AUTO", 2, 2, 0).andExpect(status().isOk());
+        String first = sync("").required(0).asText();
+        String second = sync(first + ":11")
+            .required(1)
+            .asText();
+        sync(first + ":11," + second + ":22");
+        save("DRAIN", 0, 2, 1).andExpect(status().isOk());
+        save("AUTO", 1, 2, 2).andExpect(status().isOk());
+        assertTrue(sync(first + ":11," + second + ":22").isEmpty());
+        jdbc.update("UPDATE spk_worker_instance_health SET retiring_at=1 WHERE name=?",
+            first);
+        jdbc.update("UPDATE spk_worker_instances SET last_busy=1 WHERE name=?",
+            first);
+        String third = sync(first + ":11")
+            .required(0)
+            .asText();
+        assertNotEquals(first, third);
+        assertNotEquals(second, third);
+        assertEquals(2, overview().required("members").size());
+        sync(first + ":11," + third + ":33");
+        assertEquals(1,
+            jdbc.queryForObject("SELECT count(*) FROM spk_worker_pool_events WHERE action='排空超时'",
+                Integer.class));
+        assertEquals(third,
+            sync(third + ":33")
+                .required(0)
+                .asText());
+    }
+
+    @Test
+    void validatesAndPersistsReclamationReportWithoutDuplicatingEvents() throws Exception {
+        ObjectNode metrics = json.createObjectNode();
+        metrics.putArray("failed");
+        metrics
+            .put("cleanupPending", 2)
+            .put("cleanupErrors", 1)
+            .put("cacheHits", 8)
+            .put("cacheMisses", 2)
+            .put("containersRemoved", 3)
+            .put("directoriesRemoved", 5)
+            .put("cacheBytesRemoved", 4096L);
+        for (int index = 0; index < 2; index++) {
+            mvc.perform(report(HOST, "", 10).param("metrics", metrics.toString())).andExpect(status().isOk());
+        }
+        JsonNode view = overview();
+        assertEquals(2,
+            view.required("stats").required("cleanupPending").intValue());
+        assertEquals(4096,
+            view.required("stats").required("cacheBytesRemoved").intValue());
+        assertEquals(8,
+            view.required("stats").required("cacheHits").intValue());
+        assertEquals(2, view.required("events").size());
+        assertEquals(1, view.required("trend").size());
+        assertEquals(40L << 30,
+            view.required("trend").required(0).required("freeBytes").longValue());
+        assertEquals(10,
+            view.required("trend").required(0).required("cpuPercent").intValue());
+        mvc.perform(report(HOST, "", 10).param("metrics",
+                metrics.put("cleanupPending", -1).toString())).andExpect(status().isBadRequest());
+        mvc.perform(report(HOST, "", 10).param("metrics", "{\"failed\":[\"x\"]}")).andExpect(status().isBadRequest());
+        assertEquals(2,
+            overview().required("stats").required("cleanupPending").intValue());
     }
 
     @Test

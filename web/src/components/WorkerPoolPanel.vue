@@ -1,17 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import {
-    saveWorkerPool,
-    type WorkerPool,
-    type WorkerPoolPolicy,
-    type PoolMember,
-} from "../api/buildEnvironment";
+import { computed, toRef } from "vue";
+import { useWorkerPoolPolicy } from "../utils/useWorkerPoolPolicy";
+import { type WorkerPool, type PoolMember } from "../api/buildEnvironment";
 import {
     capacity,
     percent,
     poolOffline,
     shortWorkerName,
 } from "../utils/workerResources";
+import WorkerPoolMetrics from "./WorkerPoolMetrics.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 
 const props = defineProps<{
@@ -26,6 +23,19 @@ const stale = computed(() => props.unavailable || offline.value);
 const actual = computed(
     () => props.pool.members.filter((m) => m.pid != null).length,
 );
+const busy = computed(
+    () => props.pool.members.filter((m) => m.pid != null && m.busy).length,
+);
+const warningActions = new Set([
+    "启动失败",
+    "自动替换",
+    "排空超时",
+    "清理异常",
+    "预热失效",
+]);
+const warningCount = computed(
+    () => props.pool.events.filter((e) => warningActions.has(e.action)).length,
+);
 const members = computed(() => {
     const rows = new Map(
         props.pool.members.map((member) => [member.name, member]),
@@ -37,94 +47,30 @@ const members = computed(() => {
 });
 function memberState(member: PoolMember) {
     if (stale.value) return "状态未知";
+    if (member.pid == null && member.busy) return "等待原任务租约结束";
     if (!props.pool.enabled.includes(member.name))
-        return member.pid != null || member.busy ? "正在排空" : "销毁中";
+        return member.pid != null ? "正在排空" : "销毁中";
+    if (member.pid == null && member.retryAt && member.retryAt > props.now)
+        return "等待重试";
     if (member.pid == null) return "启动中";
     return member.busy ? "执行中" : "运行中 · 空闲";
 }
 
 const modeNames = { FIXED: "固定数量", AUTO: "自动扩缩容", DRAIN: "维护排空" };
-const saved = ref(props.pool.policy);
-const draft = ref({ ...saved.value });
-const saving = ref(false);
-const message = ref("");
-const error = ref("");
-const conflict = computed(
-    () => props.pool.policy.revision > saved.value.revision,
-);
-const fields = computed(() => {
-    const capacity = props.pool.capacity;
-    if (draft.value.mode === "DRAIN") return [];
-    if (draft.value.mode === "FIXED")
-        return [["fixed", "目标实例数", 0, capacity]] as const;
-    return [
-        ["minimum", "常驻实例数", 0, capacity],
-        ["maximum", "最大实例数", 1, capacity],
-        ["scaleUpSeconds", "扩容等待（秒）", 5, 3600],
-        ["idleSeconds", "空闲回收（秒）", 30, 86400],
-        ["cooldownSeconds", "调整冷却（秒）", 5, 3600],
-    ] as const;
-});
-const dirty = computed(
-    () =>
-        draft.value.mode !== saved.value.mode ||
-        fields.value.some(([key]) => draft.value[key] !== saved.value[key]),
-);
-const invalid = computed(() => {
-    for (const [key, label, min, max] of fields.value) {
-        const value = draft.value[key];
-        if (!Number.isInteger(value) || value < min || value > max)
-            return label + "须为 " + min + " 到 " + max + " 的整数。";
-    }
-    if (
-        draft.value.mode === "AUTO" &&
-        draft.value.minimum > draft.value.maximum
-    )
-        return "常驻实例数不能超过最大实例数。";
-    return "";
-});
-function clearFeedback() {
-    message.value = "";
-    error.value = "";
-}
-function reset() {
-    if (conflict.value) saved.value = props.pool.policy;
-    draft.value = { ...saved.value };
-    clearFeedback();
-}
-// 刷新进程快照不改动本地草稿。修订冲突时由操作人决定何时重新载入。
-watch([conflict, dirty, saving], () => {
-    if (conflict.value && !dirty.value && !saving.value) reset();
-});
-
-async function save() {
-    if (
-        saving.value ||
-        stale.value ||
-        conflict.value ||
-        !dirty.value ||
-        invalid.value
-    )
-        return;
-    saving.value = true;
-    clearFeedback();
-    try {
-        const policy = { ...saved.value, mode: draft.value.mode };
-        for (const [key] of fields.value) policy[key] = draft.value[key];
-        const result = await saveWorkerPool(props.pool.pool, policy);
-        if (!result)
-            throw new Error("未收到已保存的实例策略。请刷新节点核对。");
-        saved.value = result;
-        reset();
-        message.value =
-            "已保存修订 " + result.revision + "，主机将在下次同步时应用。";
-        emit("saved");
-    } catch (e) {
-        error.value = e instanceof Error ? e.message : "无法保存实例策略。";
-    } finally {
-        saving.value = false;
-    }
-}
+const {
+    saved,
+    draft,
+    groups,
+    saving,
+    message,
+    error,
+    conflict,
+    dirty,
+    invalid,
+    clearFeedback,
+    reset,
+    save,
+} = useWorkerPoolPolicy(toRef(props, "pool"), stale, () => emit("saved"));
 </script>
 
 <template>
@@ -161,6 +107,9 @@ async function save() {
                     }}</strong></span
                 >
                 <span
+                    >繁忙实例 <strong>{{ stale ? "—" : busy }}</strong></span
+                >
+                <span
                     >主机上限 <strong>{{ pool.capacity }}</strong></span
                 >
                 <span class="reason" v-if="!stale">{{ pool.reason }}</span>
@@ -195,10 +144,30 @@ async function save() {
                                 :class="{
                                     warn:
                                         !pool.enabled.includes(member.name) ||
+                                        (member.pid == null &&
+                                            member.failures) ||
                                         stale,
                                 }"
                                 >{{ memberState(member) }}</span
                             >
+                            <span
+                                v-if="
+                                    !stale &&
+                                    member.pid == null &&
+                                    member.failures
+                                "
+                                class="warn"
+                            >
+                                已失败 {{ member.failures }} 次
+                                <template
+                                    v-if="
+                                        member.retryAt && member.retryAt > now
+                                    "
+                                >
+                                    · 下次重试
+                                    <PlatformDateTime :value="member.retryAt" />
+                                </template>
+                            </span>
                             <span v-if="member.pid != null" class="pid"
                                 >{{ stale ? "上次 PID" : "PID" }}
                                 {{ member.pid }}</span
@@ -211,33 +180,49 @@ async function save() {
             <p v-else-if="!stale">
                 当前没有 Worker 执行进程，管理进程仍在运行。
             </p>
+            <WorkerPoolMetrics
+                v-if="pool.stats"
+                :stats="pool.stats"
+                :samples="pool.trend ?? []"
+                :stale="stale"
+            />
             <form @submit.prevent="save" @input="clearFeedback">
-                <fieldset
-                    :disabled="saving || stale"
-                    :class="{ auto: draft.mode === 'AUTO' }"
-                >
-                    <label
-                        >实例模式
-                        <select v-model="draft.mode">
-                            <option
-                                v-for="(label, mode) in modeNames"
-                                :key="mode"
-                                :value="mode"
-                            >
-                                {{ label }}
-                            </option>
-                        </select>
-                    </label>
-                    <label v-for="[key, label, min, max] in fields" :key="key"
-                        >{{ label }}
-                        <input
-                            v-model.number="draft[key]"
-                            type="number"
-                            required
-                            :min="min"
-                            :max="max"
-                        />
-                    </label>
+                <fieldset :disabled="saving || stale">
+                    <legend>实例策略 · 修订 {{ saved.revision }}</legend>
+                    <div
+                        v-for="(group, index) in groups"
+                        :key="group.label"
+                        class="inputs"
+                        :class="{ policy: index === 0 }"
+                        role="group"
+                        :aria-label="group.label"
+                    >
+                        <label v-if="index === 0"
+                            >实例模式
+                            <select v-model="draft.mode">
+                                <option
+                                    v-for="(label, mode) in modeNames"
+                                    :key="mode"
+                                    :value="mode"
+                                >
+                                    {{ label }}
+                                </option>
+                            </select>
+                        </label>
+                        <label
+                            v-for="[key, label, min, max] in group.fields"
+                            :key="key"
+                        >
+                            {{ label }}
+                            <input
+                                v-model.number="draft[key]"
+                                type="number"
+                                required
+                                :min="min"
+                                :max="max"
+                            />
+                        </label>
+                    </div>
                     <div class="actions">
                         <button
                             type="submit"
@@ -257,9 +242,8 @@ async function save() {
                 </fieldset>
                 <p class="hint">
                     <template v-if="draft.mode === 'AUTO'"
-                        >按排队任务和主机资源增减实例，无需预注册。常驻实例数设为
-                        0
-                        时，空闲后可回收全部执行进程。并发额度单独设置。</template
+                        >常驻为 0
+                        时，有可执行任务即可启动首个实例。继续扩容需要启用资源调度、现有实例都忙、队列持续有任务，且资源与并发名额充足。</template
                     >
                     <template
                         v-else-if="draft.mode === 'DRAIN' || draft.fixed === 0"
@@ -270,7 +254,18 @@ async function save() {
                         >按目标数量启动或销毁 Worker
                         进程，无需重启平台。并发额度单独设置。</template
                     >
-                    缩容时先停止接单，等待任务结束后注销凭证、回收实例目录，保留共享缓存和产物。
+                    缩容时停止接单，等待任务结束后注销凭证、回收实例目录。
+                    <template v-if="saved.startupTimeoutSeconds != null"
+                        >排空后仍未退出的进程会按启动超时时间告警。</template
+                    >
+                </p>
+                <p
+                    v-if="saved.cacheLimitMiB != null && draft.mode !== 'DRAIN'"
+                    class="hint"
+                >
+                    缓存预算适用于本池的 Git
+                    仓库、下载文件、依赖和项目构建层。按最后访问时间清理，跳过使用中的文件。Docker
+                    镜像和手动上传的归档单独管理。
                 </p>
                 <p role="alert" class="warn" v-if="conflict">
                     策略已更新。当前编辑内容已保留，载入新修订将丢弃本地更改。
@@ -283,11 +278,19 @@ async function save() {
                 </p>
             </form>
             <details class="events">
-                <summary>最近变更 · {{ pool.events.length }}</summary>
+                <summary>
+                    最近变更 · {{ pool.events.length }}
+                    <span v-if="warningCount" class="warn">
+                        · {{ warningCount }} 条需关注</span
+                    >
+                </summary>
                 <p v-if="!pool.events.length">暂无实例变更记录。</p>
                 <div v-for="(event, index) in pool.events" :key="index">
                     <PlatformDateTime :value="event.at" />
-                    <strong>{{ event.action }}</strong>
+                    <strong
+                        :class="{ warn: warningActions.has(event.action) }"
+                        >{{ event.action }}</strong
+                    >
                     <span>{{ event.detail }}</span>
                 </div>
             </details>
@@ -309,7 +312,6 @@ async function save() {
 header,
 .stats,
 .actions,
-fieldset,
 .events div {
     display: flex;
     flex-wrap: wrap;
@@ -376,36 +378,42 @@ summary {
     color: var(--admin-accent);
     font-weight: 600;
 }
+form {
+    border-top: 1px solid var(--admin-border);
+    margin-top: 12px;
+    padding-top: 10px;
+}
 fieldset {
     min-width: 0;
-    margin: 14px 0 0;
     padding: 0;
+    margin: 0;
     border: 0;
-    gap: 10px 12px;
-    align-items: end;
 }
-fieldset.auto {
+legend {
+    font-weight: 600;
+    color: var(--admin-ink);
+    margin: 0;
+    padding: 0;
+}
+.inputs {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-}
-.auto .actions {
-    grid-column: 1 / -1;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: end;
+    gap: 10px 14px;
+    margin-top: 10px;
 }
 label {
     display: grid;
-    flex: 0 1 9rem;
     gap: 4px;
     min-width: 0;
     font-size: 14px;
-}
-label:first-child {
-    flex-basis: 11rem;
 }
 label :is(input, select) {
     line-height: 1.35;
     height: 40px;
 }
 .actions {
+    margin-top: 14px;
     gap: 8px;
 }
 .events {
@@ -421,37 +429,26 @@ label :is(input, select) {
 .events summary {
     padding-bottom: 3px;
 }
-@container (max-width:930px) {
-    fieldset.auto {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-}
-@container (max-width:620px) {
-    fieldset.auto {
+@container (max-width:760px) {
+    .inputs {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .policy label:first-child {
+        grid-column: 1/-1;
     }
     .timestamp {
         margin-left: 0;
     }
-    label,
-    label:first-child {
-        flex: 1 1 45%;
-    }
-    .actions {
-        flex-basis: 100%;
+}
+@container (max-width:300px) {
+    .inputs {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 @container (max-width:390px) {
-    fieldset.auto {
-        grid-template-columns: minmax(0, 1fr);
-    }
     .body,
     header {
         padding: 10px 12px;
-    }
-    label,
-    label:first-child {
-        flex-basis: 100%;
     }
 }
 </style>

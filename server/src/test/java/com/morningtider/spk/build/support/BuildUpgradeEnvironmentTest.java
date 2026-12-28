@@ -18,6 +18,15 @@ import org.junit.jupiter.api.io.TempDir;
 class BuildUpgradeEnvironmentTest {
 
     @Test
+    void configDirectoryComesOnlyFromTheTrustedSetting() {
+        Map<String, String> environment = new HashMap<>(Map.of("SPK_ACCEPTANCE_CONFIG", "/untrusted"));
+        BuildUpgradeEnvironment.configure(environment, null, null, "/trusted");
+        assertEquals("/trusted", environment.get("SPK_ACCEPTANCE_CONFIG"));
+        BuildUpgradeEnvironment.configure(environment, null, null, "");
+        assertFalse(environment.containsKey("SPK_ACCEPTANCE_CONFIG"));
+    }
+
+    @Test
     void discoversDesktopForLaunchdWithoutOverridingExplicitConfiguration(@TempDir Path temp) throws Exception {
         Path system = temp.resolve("system.sock");
         Path desktop = Files.createFile(temp.resolve("desktop.sock"));

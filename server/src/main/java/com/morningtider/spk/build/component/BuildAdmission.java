@@ -303,10 +303,11 @@ public class BuildAdmission {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void reserve(Decision decision, String lease, String imageId) {
+        String attempt = WorkerLease.token(lease);
         if (decision.worker().matches("wi-[0-9a-f]{20}")) {
             pools.claimed(decision.worker(), System.currentTimeMillis());
+            if (imageId == null) pools.queueTime(decision.worker(), attempt);
         }
-        String attempt = WorkerLease.token(lease);
         if (imageId == null) reservations.reserve(attempt, decision.budget());
         else reservations.reserveImage(imageId, attempt, decision.budget());
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

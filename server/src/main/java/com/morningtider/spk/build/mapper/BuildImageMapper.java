@@ -64,6 +64,18 @@ public interface BuildImageMapper extends BaseMapper<BuildImageDo> {
         @Param("now") long now);
 
     /**
+     * 将已失效但尚无执行端领取的预热请求归档。
+     *
+     * @param id 预热请求标识
+     * @param now 调度时间
+     * @param failure 归档缺失或仓库已停用
+     * @return 更新行数
+     */
+    int rejectQueued(@Param("id") String id,
+        @Param("now") long now,
+        @Param("failure") String failure);
+
+    /**
      * 为已选中的任务保存执行租约。
      *
      * @param id 任务标识

@@ -14,8 +14,8 @@ import tempfile
 # 与构建时共用同一份规则和脚本生成器，无须启动服务或访问 DSM。
 WORKER = Path(__file__).resolve().parents[1] / "worker"
 sys.path.insert(0, str(WORKER))
-from sspks_package import local_application_payload, prepare_package_metadata
-from sspks_upgrade import IDENTIFIER, install_hooks
+from sspks.packaging.sspks_package import local_application_payload, prepare_package_metadata
+from sspks.upgrade.sspks_upgrade import IDENTIFIER, install_hooks
 
 REVISION_FIELDS = {
     "id", "projectId", "template", "image", "workDirectory", "artifactPath",

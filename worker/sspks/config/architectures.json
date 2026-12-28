@@ -1,0 +1,40 @@
+{
+    "arm64": [
+        "armv8",
+        "arm64",
+        "aarch64",
+        "armada37xx",
+        "rtd1619",
+        "rtd1296",
+        "rtd1619b"
+    ],
+    "amd64": [
+        "x86_64",
+        "geminilake",
+        "apollolake",
+        "avoton",
+        "braswell",
+        "broadwell",
+        "broadwellnk",
+        "broadwellnkv2",
+        "broadwellntbap",
+        "broadwellntb",
+        "coffeelake",
+        "skylaked",
+        "bromolow",
+        "cedarview",
+        "denverton",
+        "epyc7002",
+        "epyc7003",
+        "epyc7003ntb",
+        "geminilakenk",
+        "grantley",
+        "icelaked",
+        "kvmx64",
+        "purley",
+        "r1000",
+        "r1000nk",
+        "v1000",
+        "v1000nk"
+    ]
+}

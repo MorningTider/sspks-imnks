@@ -12,9 +12,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sspks_package import assemble_spk, prepare_package_metadata
-from sspks_steps import run_pipeline_steps
-from sspks_dependencies import stage_dependency_directory
+from sspks.packaging.sspks_package import assemble_spk, prepare_package_metadata
+from sspks.build.sspks_steps import run_pipeline_steps
+from sspks.build.sspks_dependencies import stage_dependency_directory
 
 
 def check_load(archive, spec):

@@ -65,6 +65,16 @@ public interface BuildImageService {
     boolean hasQueued();
 
     /**
+     * 在已锁定的队列事务内清除失效的队首预热请求，无需先启动执行实例。
+     *
+     * @param offlineImages 是否支持离线镜像
+     * @param targetPlatform 主机目标架构
+     * @param now 调度时间
+     * @return 已失效的请求数
+     */
+    int discardInvalid(boolean offlineImages, String targetPlatform, long now);
+
+    /**
      * 领取待执行的镜像缓存任务。
      *
      * @param offlineImages 执行端是否支持读取离线归档

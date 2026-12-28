@@ -14,9 +14,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "deploy"))
 from sspks_lifecycle_migration import draft_for, read_json, render_hooks, require, select_revision
-import sspks_upgrade as upgrade
-from test_build_worker import worker, write_entry
-from test_container_recipes import elf_fixture
+from sspks.upgrade import sspks_upgrade as upgrade
+from tests.test_build_worker import worker, write_entry
+from tests.test_container_recipes import elf_fixture
 
 
 PACKAGE = "offline-fixture"

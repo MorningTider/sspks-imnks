@@ -1,6 +1,10 @@
 package com.morningtider.spk.artifact.support;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -10,40 +14,27 @@ import java.util.stream.Collectors;
  */
 public final class SpkArchitecture {
 
-    private static final Set<String> ARM = Set.of("armv8",
-        "arm64",
-        "aarch64",
-        "armada37xx",
-        "rtd1619",
-        "rtd1296",
-        "rtd1619b");
-    private static final Set<String> X86 = Set.of("x86_64",
-        "geminilake",
-        "apollolake",
-        "avoton",
-        "braswell",
-        "broadwell",
-        "broadwellnk",
-        "broadwellnkv2",
-        "broadwellntbap",
-        "broadwellntb",
-        "coffeelake",
-        "skylaked",
-        "bromolow",
-        "cedarview",
-        "denverton",
-        "epyc7002",
-        "epyc7003",
-        "epyc7003ntb",
-        "geminilakenk",
-        "grantley",
-        "icelaked",
-        "kvmx64",
-        "purley",
-        "r1000",
-        "r1000nk",
-        "v1000",
-        "v1000nk");
+    private record Families(Set<String> arm64, Set<String> amd64) {}
+
+    private static final Families FAMILIES = loadFamilies();
+    private static final Set<String> ARM = FAMILIES.arm64();
+    private static final Set<String> X86 = FAMILIES.amd64();
+
+    /** 与执行端共用发行包中的架构映射，未知或跨架构目标不能自动选择运行镜像。 */
+    private static Families loadFamilies() {
+        try (InputStream input = SpkArchitecture.class.getResourceAsStream("/architectures.json")) {
+            Families families = new ObjectMapper().readValue(input,
+                Families.class);
+            if (!families.amd64().contains("x86_64") ||
+                !families.arm64().contains("armv8") ||
+                !Collections.disjoint(families.amd64(), families.arm64())) {
+                throw new IllegalStateException("套件架构映射无效");
+            }
+            return families;
+        } catch (IOException invalid) {
+            throw new IllegalStateException("无法读取套件架构映射", invalid);
+        }
+    }
 
     private SpkArchitecture() {}
 

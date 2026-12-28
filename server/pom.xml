@@ -23,6 +23,11 @@
  </dependencies>
  <build>
  <resources>
+ <resource>
+ <directory>${project.basedir}/../worker/sspks/config</directory>
+ <filtering>false</filtering>
+ <includes><include>architectures.json</include><include>upgrade-contracts.json</include><include>acceptance-extensions.json</include></includes>
+ </resource>
  <resource><directory>src/main/resources</directory><filtering>false</filtering></resource>
  <resource>
  <directory>${project.basedir}/../deploy</directory>

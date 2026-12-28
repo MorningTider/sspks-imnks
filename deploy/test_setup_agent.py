@@ -111,10 +111,12 @@ class Platform(BaseHTTPRequestHandler):
             allowed = True
         elif operation == "report" and token.startswith("agent_") and digest(token) == service.digest:
             allowed = not service.reject_report
+        payload = b'{"code":"0"}' if allowed else b'{"msg":"private-test-detail"}'
         self.send_response(200 if allowed else 403)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(b'{"code":"0"}' if allowed else b'{"msg":"private-test-detail"}')
+        self.wfile.write(payload)
 
 
 class SetupAgentTest(unittest.TestCase):
@@ -220,6 +222,12 @@ with socket.socket(fileno=0) as client, socket.create_connection(("127.0.0.1", {
         for side in ready:
             block = side.recv(65536)
             if not block:
+                # Preserve the return path for the client's TLS close after upstream EOF.
+                if side is upstream:
+                    client.shutdown(socket.SHUT_WR)
+                    client.settimeout(2)
+                    while client.recv(65536):
+                        pass
                 raise SystemExit(0)
             (upstream if side is client else client).sendall(block)
 """)
