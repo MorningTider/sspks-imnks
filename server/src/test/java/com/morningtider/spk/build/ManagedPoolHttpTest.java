@@ -253,6 +253,71 @@ class ManagedPoolHttpTest {
     }
 
     @Test
+    void managedWorkerCanOnlyReserveOnItsAssignedHost() throws Exception {
+        enqueue();
+        String worker = sync("").required(0).asText();
+        mvc.perform(provision(worker)).andExpect(status().isOk());
+        sync(worker + ":4242");
+        jdbc.update("INSERT INTO spk_build_image_preparations(id,image,state,updated_at) VALUES('pending',?,'QUEUED',1)",
+            "registry.example/test@sha256:" + "b".repeat(64));
+        mvc.perform(post(API + "/preflight")
+                .with(httpBasic(worker, SECRET))
+                .param("state", "READY")
+                .param("freeBytes", Long.toString(40L << 30))
+                .param("minimumFreeBytes", Long.toString(2L << 30))
+                .param("resources", resources("b".repeat(64), 5))).andExpect(status().isOk());
+        assertTrue(data(mvc.perform(post(API + "/image-preparations/claim").with(httpBasic(worker, SECRET)))).isNull());
+        assertTrue(data(mvc.perform(post(API + "/claim")
+                        .with(httpBasic(worker, SECRET))
+                        .param("httpsGit", "true")
+                        .param("heartbeat", "true")
+                        .param("executionVersion", "1")
+                        .param("buildLimit", "3600")
+                        .param("builderLimit", "8")
+                        .param("clientLimit", "3"))).isNull());
+        assertEquals("QUEUED",
+            jdbc.queryForObject("SELECT state FROM spk_build_tasks",
+                String.class));
+        assertEquals("QUEUED",
+            jdbc.queryForObject("SELECT state FROM spk_build_image_preparations",
+                String.class));
+        mvc.perform(post(API + "/preflight")
+                .with(httpBasic(worker, SECRET))
+                .param("state", "READY")
+                .param("freeBytes", Long.toString(40L << 30))
+                .param("minimumFreeBytes", Long.toString(2L << 30))
+                .param("resources", resources(HOST, 5))).andExpect(status().isOk());
+        assertTrue(data(mvc.perform(post(API + "/image-preparations/claim").with(httpBasic(worker, SECRET)))).hasNonNull("leaseId"));
+    }
+
+    @Test
+    void resourcePressurePausesPendingStartsWithoutChargingRetryOrIdleTime() throws Exception {
+        sync("");
+        save("AUTO", 0, 1, 0).andExpect(status().isOk());
+        enqueue();
+        String worker = sync("").required(0).asText();
+        jdbc.update("UPDATE spk_worker_instances SET created_at=1,last_busy=1");
+        jdbc.update("UPDATE spk_worker_pools SET changed_at=1");
+        assertTrue(data(mvc.perform(report(HOST, "", 99)))
+                .required("enabled")
+                .isEmpty());
+        assertEquals(0,
+            overview().required("stats").required("startupFailures").longValue());
+        assertEquals(worker, sync("").required(0).asText());
+        assertEquals(worker,
+            sync(worker + ":123")
+                .required(0)
+                .asText());
+        assertEquals(worker,
+            data(mvc.perform(report(HOST, worker + ":123", 99)))
+                .required("enabled")
+                .required(0)
+                .asText());
+        assertEquals(1,
+            overview().required("stats").required("starts").longValue());
+    }
+
+    @Test
     void rejectsDisabledPrewarmWithoutStartingAnExecutorAndAdvancesToNextImage() throws Exception {
         jdbc.update("INSERT INTO spk_build_image_preparations(id,image,state,updated_at) VALUES('bad',?,'QUEUED',1)",
             "disabled.example/test@sha256:" + "d".repeat(64));

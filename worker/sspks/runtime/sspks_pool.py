@@ -21,6 +21,7 @@ from sspks.runtime.sspks_monitor import host_id
 from sspks.runtime.sspks_reclamation import Reclaimer, INSTANCE
 from sspks.sources.sspks_resources import private_directory
 from sspks.runtime.sspks_transport import WorkerApiError, request
+from sspks.runtime.sspks_workspace import PreflightFailure
 
 
 PREFIX = r"[a-z](?:[a-z0-9-]{0,27}[a-z0-9])?"
@@ -234,7 +235,13 @@ def managed_member(parent, descriptor, poll):
 
     signal.signal(signal.SIGUSR1, drain)
     while active():
-        poll(active)
+        try:
+            poll(active)
+        except PreflightFailure as error:
+            # The health report has already blocked admission. Resource pressure
+            # is not a broken identity and must not trigger a replacement loop.
+            if error.check["state"] not in ("DISK_LOW", "MEMORY_LOW", "MEMORY_UNAVAILABLE", "DOCKER_UNAVAILABLE"):
+                raise
         until = time.monotonic() + POLL_SECONDS
         while active() and time.monotonic() < until:
             time.sleep(.25)
@@ -345,18 +352,22 @@ class ManagedPool:
                 or any(not isinstance(n, str) or not INSTANCE.fullmatch(n) for n in names)
                 or len(names) != len(set(names))):
             raise ValueError("Invalid Worker process policy")
-        for field, key, maximum, fallback in (
-            ("cacheLimitMiB", "SPK_CACHE_LIMIT_MIB", 1048576, 4096),
-            ("cacheRetentionDays", "SPK_CACHE_RETENTION_DAYS", 365, 7),
+        policy = {}
+        for field, key, minimum, maximum, fallback in (
+            ("cacheLimitMiB", "SPK_CACHE_LIMIT_MIB", 256, 1048576, 4096),
+            ("cacheRetentionDays", "SPK_CACHE_RETENTION_DAYS", 1, 365, 7),
         ):
             value = result.get(field, fallback)
-            if type(value) is not int or not 1 <= value <= maximum:
+            if type(value) is not int or not minimum <= value <= maximum:
                 raise ValueError("Invalid cache policy")
-            if str(value) != os.environ.get(key):
-                os.environ[key] = str(value)
-                self.next_maintenance = 0
+            policy[key] = str(value)
+        if any(os.environ.get(key) != value for key, value in policy.items()):
+            os.environ.update(policy)
+            self.next_maintenance = 0
         self.failed.clear()
         self.retire(set(names))
+        if values.get("state") != "READY":
+            return
         for name in names:
             if self.stopping or self.draining:
                 break

@@ -84,7 +84,7 @@ from sspks.runtime.sspks_transport import (
     send_heartbeats,
 )
 from sspks.runtime.sspks_pool import init_manager, init_pool, managed_member, run_pool
-from sspks.runtime.sspks_monitor import LiveResources, preflight
+from sspks.runtime.sspks_monitor import LiveResources, host_id, preflight, system_name
 from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
 from sspks.sources.sspks_sources import (
     fetch_pinned_source,
@@ -510,7 +510,10 @@ def pool_capacity():
     schema = worker_schema_version() if state == "READY" else 0
     capacity = worker_capacity(schema)
     report = preflight({"state": state})
-    return {"state": state, "resources": report["resources"], "freeBytes": free,
+    # A failed sampler must still allow the host to drain and revoke retired identities.
+    # The scheduler will not cold-start a member from a partial resource sample.
+    resources = report.get("resources") or {"hostId": host_id(), "os": system_name()}
+    return {"state": state, "resources": resources, "freeBytes": free,
             "minimumFreeBytes": minimum, "targetPlatform": capacity["targetPlatform"],
             "hostArchitecture": capacity["hostArchitecture"], "pipelineSchemaVersion": schema,
             "buildSeconds": capacity["buildLimit"], "clientGiB": capacity["clientLimit"],

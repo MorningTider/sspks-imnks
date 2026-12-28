@@ -85,7 +85,8 @@
     </update>
     <select id="accepting" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM spk_worker_instances i JOIN spk_worker_pools p ON p.pool=i.pool
-            WHERE i.name=#{name} AND i.retiring=0 AND p.mode!='DRAIN' AND p.last_seen &gt;= #{since})
+            WHERE i.name=#{name} AND i.password_hash IS NOT NULL AND i.retiring=0 AND p.host_id=#{host}
+              AND p.mode!='DRAIN' AND p.last_seen &gt;= #{since})
     </select>
     <select id="intents" resultType="string">
         SELECT intent FROM spk_worker_instances WHERE retiring=0 AND intent IS NOT NULL AND created_at &gt; #{since}
@@ -120,7 +121,7 @@
     </update>
     <update id="report">
         UPDATE spk_worker_instances SET pid=#{pid},
-            last_busy=CASE WHEN #{busy} THEN #{now} ELSE last_busy END,
+            last_busy=CASE WHEN #{busy} OR (#{pid} IS NOT NULL AND pid IS NOT #{pid}) THEN #{now} ELSE last_busy END,
             intent=CASE WHEN #{busy} THEN NULL ELSE intent END WHERE name=#{name}
     </update>
     <update id="claimed">

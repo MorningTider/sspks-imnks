@@ -4,7 +4,7 @@ services:
   platform:
     build:
       context: .
-      dockerfile: deploy/Dockerfile
+      dockerfile: deploy/compose/Dockerfile
     restart: unless-stopped
     ports:
       - "${SPK_BIND_ADDRESS:-127.0.0.1}:${SPK_PORT:-8090}:8090"

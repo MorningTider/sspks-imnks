@@ -9,7 +9,6 @@ import com.morningtider.spk.build.entity.BuildImageDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildImageMapper;
-import com.morningtider.spk.build.mapper.WorkerPoolMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
@@ -66,9 +65,6 @@ public class BuildImageServiceImpl implements BuildImageService {
 
     @Resource
     private BuildAdmission admission;
-
-    @Resource
-    private WorkerPoolMapper workerPools;
 
     @Resource
     private TransactionTemplate transaction;
@@ -175,8 +171,6 @@ public class BuildImageServiceImpl implements BuildImageService {
         String targetPlatform) {
         admission.lockQueue();
         long now = Instant.now().toEpochMilli();
-        if (worker.matches("wi-[0-9a-f]{20}") &&
-            !workerPools.accepting(worker, now - 45000)) return null;
         mapper.expire(now);
         discardInvalid(offlineImages, targetPlatform, now);
         BuildImageDo queued = mapper.next(offlineImages, targetPlatform);

@@ -1,0 +1,3 @@
+services:
+  platform:
+    image: "${SSPKS_RELEASE_IMAGE:?Choose a local image tag}"

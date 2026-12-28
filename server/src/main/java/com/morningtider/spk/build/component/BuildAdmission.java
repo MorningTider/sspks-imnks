@@ -97,6 +97,11 @@ public class BuildAdmission {
         Check check = monitor.freshCheck(worker);
         Resources host = check == null ? null : check.resources();
         String hostId = host == null ? null : host.hostId();
+        // 实例凭证属于签发它的主机。用实际计入预算的同一份采样核对，防止主机变更后错算额度。
+        if (worker.matches("wi-[0-9a-f]{20}") &&
+            (hostId == null ||
+                check.state() != State.READY ||
+                !pools.accepting(worker, hostId, now - 45000))) return null;
         Usage usage = reservations.usage(hostId, worker, now);
         String pause = pressure(settings,
             check,

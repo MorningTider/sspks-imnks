@@ -15,7 +15,7 @@
 
 ## 初版交付基线
 
-初版以腾讯云已部署的 `cda78e3468f8` 为准。部署包为 `sspks-systemd-cda78e3468f8.tar.gz`，SHA-256 为 `deaae586c64e043d68025fe911bb0abdffc41ed151aa0db5b2d83d1749e1f2ca`，内含 JAR、管理台静态文件、Worker、升级脚本和套件源校验脚本。可用该历史提交中的打包脚本重建发布包。当前版本的打包入口见 [部署手册](../operations.md#已有-systemd-实例升级)。
+初版以腾讯云已部署的 `cda78e3468f8` 为准。部署包为 `sspks-systemd-cda78e3468f8.tar.gz`，SHA-256 为 `deaae586c64e043d68025fe911bb0abdffc41ed151aa0db5b2d83d1749e1f2ca`，内含 JAR、管理台静态文件、Worker、升级脚本和套件源校验脚本。可用该历史提交中的打包脚本重建发布包。当前版本的打包入口见 [部署手册](../operations/operations.md#已有-systemd-实例升级)。
 
 - 正式源已经通过 DS920+ 参数验证，实机曾通过隔离验收源安装和升级 `SpkPlatformAcceptance`，从 1.0-1 更新至 1.0-2。正式源下载另行核对 MD5、SHA-256、ETag 和 HTTP 206。
 - 初版可用管理台上传与审核 SPK、查看来源与历史版本、发布或下架、配置 HTTPS Git 仓库和审批构建。腾讯云已走通 npm、Python 与 Maven 的固定提交构建和草稿回传，Python 和 Maven 使用隔离实例。
@@ -25,7 +25,7 @@
 
 使用同一版发布程序启动独立实例。Compose 使用 `docker compose --project-name sspks-acceptance --env-file .env.acceptance up -d`。验收环境配置回环端口 `SPK_PORT=8091`、独立的首次注册令牌，以及指向验收路径的 `SPK_PUBLIC_BASE_URL`，例如 `https://packages.example.com/spk-acceptance`。Compose 项目名隔离 SQLite 和安装包数据卷。
 
-在 HTTPS 站点引入 [验收源 Nginx 配置](../../deploy/nginx-acceptance-source.conf)。配置默认只接受回环请求。将 DS920+ 经受信网络访问 Nginx 时的客户端地址加到两处允许列表，管理端继续通过 SSH 转发访问。验收实例只包含需要实机验证的套件和版本。
+在 HTTPS 站点引入 [验收源 Nginx 配置](../../deploy/nginx/nginx-acceptance-source.conf)。配置默认只接受回环请求。将 DS920+ 经受信网络访问 Nginx 时的客户端地址加到两处允许列表，管理端继续通过 SSH 转发访问。验收实例只包含需要实机验证的套件和版本。
 
 从验收源安装上一版，通过验收实例的后台发布候选版后刷新 DS920+，验证更新提示、下载、安装、启停和数据保留。记录候选 SPK 的 SHA-256，将同一文件交给正式实例发布。验证正式套件源的目录、完整下载和 HTTP 206，再从验收环境撤下候选版。
 
@@ -723,7 +723,7 @@
 ### 临时套件源撤下后的下载复核
 
 - 用正式发布包 `02f79ebc869e`、隔离 SQLite、独立 Nginx 和两版 Serve 实物 SPK 复验。`14.2.8-3` 完整校验后保存路径、大小、摘要和目标参数。模拟 DSM 发送 HEAD、前 128 字节分段请求和完整下载。撤下 `14.2.8-3`，确认该下载地址返回 HTTP 404，停止 Nginx 后仍能从保存的记录和访问日志验证 716,800 字节的完整传输。错误摘要和错误升级前版本均拒绝。
-- 更新的脚本在腾讯云读取既有实机日志，识别 12 月 5 日北京时间 01:40:25 的首装和 01:55:06 的升级，均为 HTTP 200 和 81,920 字节。Serve 的人工探针仍被排除。临时工具的 SHA-256 为 `254d5fad3cd7e3e9c8b267f4ec5f461185003502ea324f751823814806abce9e`，正式应用继续运行 `02f79ebc869e`。 [操作说明](../operations.md#java-21-与-systemd-部署)
+- 更新的脚本在腾讯云读取既有实机日志，识别 12 月 5 日北京时间 01:40:25 的首装和 01:55:06 的升级，均为 HTTP 200 和 81,920 字节。Serve 的人工探针仍被排除。临时工具的 SHA-256 为 `254d5fad3cd7e3e9c8b267f4ec5f461185003502ea324f751823814806abce9e`，正式应用继续运行 `02f79ebc869e`。 [操作说明](../operations/operations.md#java-21-与-systemd-部署)
 - DS920+ 上现有 Serve 的局域网首页返回 HTTP 200，438 字节，SHA-256 为 `7597a483bca048c6439e5cc9398883ca2e2878a4c6175dbb21a9f31b9dffb9a5`，与 `14.2.8-2` 安装包中的默认首页一致。实际在线升级验收时需另核对一份只存在于持久目录中的文件或状态，才能证明升级后的数据保留。
 
 ### 正式 SQLite 表结构与中文说明复核

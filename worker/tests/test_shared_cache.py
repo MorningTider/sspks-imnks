@@ -125,6 +125,17 @@ class SharedCacheTest(unittest.TestCase):
             self.assertEqual(download.call_count, 2)
         self.assertEqual(cache.maintain(), {"cacheHits": 2, "cacheMisses": 2, "cacheBytesRemoved": 0})
 
+    def test_policy_write_failure_preserves_previous_live_budget(self):
+        cache.maintain()
+        with patch.dict(os.environ, SPK_CACHE_LIMIT_MIB="256", SPK_CACHE_RETENTION_DAYS="2"):
+            with patch.object(cache.os, "replace", side_effect=OSError("volume full")), self.assertRaises(OSError):
+                cache.maintain()
+            with patch.dict(os.environ, SPK_WORKER_INSTANCE_ROOT=str(self.home / "running")):
+                self.assertEqual(cache.byte_limit(8192 * cache.MIB), 4096 * cache.MIB)
+                self.assertEqual(cache.ttl(), 7 * 86400)
+            cache.maintain()
+            self.assertFalse((self.root / ".cache-policy.new").exists())
+
     def test_running_members_pick_up_new_budgets_without_restart(self):
         cache.maintain()
         with patch.dict(os.environ, SPK_CACHE_LIMIT_MIB="256", SPK_CACHE_RETENTION_DAYS="2"):

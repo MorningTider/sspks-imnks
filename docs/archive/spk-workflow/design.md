@@ -4,7 +4,7 @@
 
 本轮实施以[通用 SPK 平台重构计划与执行台账](refactoring-plan.md)为准。P0 的 [Worker 重构设计](worker-design.md) 记录模块划分、兼容协议与验收步骤。
 
-本文描述目标界面和验收要求。当前上线能力见[实现方案](implementation.md#当前可复用的能力)，现有操作和改版后的操作分别见[使用说明](../../spk-workflow/usage.md)。[配置方案](../../spk-workflow/configuration.md)提供来源和节点示例。
+本文描述目标界面和验收要求。当前上线能力见[实现方案](implementation.md#当前可复用的能力)，现有操作和改版后的操作分别见[使用说明](../../projects/usage.md)。[配置方案](../../projects/configuration.md)提供来源和节点示例。
 
 ## 目标效果
 

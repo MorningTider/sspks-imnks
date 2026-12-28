@@ -16,8 +16,8 @@
 
 1. 在项目和流水线中配置版本来源、构建节点、权限、依赖、生命周期和验收策略。源码与产物只提供待验证的输入。
 2. 复用受信协议时，可以在运维目录中增补两份声明。将该目录的真实绝对路径通过 `SPK_ACCEPTANCE_CONFIG` 分发给平台和所有 Worker。只允许运维人员写入，不能使用项目目录、软链接或任务传来的路径。两个文件都必须存在，没有新增内容的文件写 `{}`。在测试环境校验后同步更新，并重新加载相关进程。
-3. [应用验收](../docs/upgrade-risk-review.md)通过 `acceptance-extensions.json` 的 `bindings` 关联 `profiles`。例如，已有队列服务协议兼容时可追加 `{"bindings":{"example-client":"queue"}}`。要验证不同接口，另建 profile 并声明请求、样本和断言。
-4. [结构迁移验收](../docs/spk-workflow/schema-verification.md)通过 `upgrade-contracts.json` 的 `verifier` 关联 `migrations`。该协议目前面向带迁移日志的 PostgreSQL 应用。同一 ID 只能选一种附加验收入口。基础验收仍按项目策略执行。
+3. [应用验收](../docs/verification/upgrade-risk-review.md)通过 `acceptance-extensions.json` 的 `bindings` 关联 `profiles`。例如，已有队列服务协议兼容时可追加 `{"bindings":{"example-client":"queue"}}`。要验证不同接口，另建 profile 并声明请求、样本和断言。
+4. [结构迁移验收](../docs/verification/schema-verification.md)通过 `upgrade-contracts.json` 的 `verifier` 关联 `migrations`。该协议目前面向带迁移日志的 PostgreSQL 应用。同一 ID 只能选一种附加验收入口。基础验收仍按项目策略执行。
 5. 不覆盖内置规则，不根据套件名、仓库地址或业务字段选择代码路径。新协议须有明确的参数、证据及拒绝条件。参见[工程规范](../AGENTS.md)。
 
 ## 验证与发行
@@ -32,3 +32,34 @@ python3 -B -m unittest discover -s deploy -p test_upgrade_distribution.py
 ```
 
 新增运行文件时，同步更新按路径排序的 [runtime.list](runtime.list)。macOS 和 systemd 发行脚本按清单复制整个目录结构。服务端从同一目录打包规则和架构映射。安装后在平台 JAR 同级目录运行 `python3 -B sspks_upgrade_contract.py --check-runtime` 核对文件并逐条加载声明。切换前排空任务，回滚时使用同一批次的 JAR、Worker、配置和前端文件。
+
+## 进程和配置归属
+
+[运行手册](../docs/operations/worker.md)列出工具、依赖与镜像要求。[资源与实例池](../docs/operations/resources.md)说明如何注册主机、设置常驻数量和最大实例数，以及观察排空。
+
+| 入口 | 用途 | 应核对的结果 |
+| --- | --- | --- |
+| [build-worker.py](build-worker.py) | 领取任务或管理本机进程池 | 主机心跳、实例身份、租约和工作目录 |
+| [build-spk.sh](build-spk.sh)、[build-application.sh](build-application.sh) | 准备输入并在指定构建环境执行步骤 | 固定提交、依赖摘要、工具链、退出码 |
+| [package-spk.py](package-spk.py) | 将应用载荷及受审元数据组包 | INFO、脚本、图标及载荷目录 |
+| [sspks_acceptance.py](sspks_acceptance.py) | 执行验收或验证策略 | 报告与制品摘要一致、必选检查全部有证据 |
+| [sspks_upgrade_contract.py](sspks_upgrade_contract.py) | 在已暂存的发行目录校验安装契约 | 同目录应有 platform.jar，声明和验收器必须一致 |
+
+固定池在部署时准备多个身份。受管池只需预先登记主机管理器。管理器根据平台返回的期望数创建执行进程，回收前先停止领取并等待执行结束。常驻数为零时，管理器仍需在线接收调度。销毁执行进程会释放对应进程资源，持久缓存、Docker 镜像、制品和审计记录按各自保留策略管理。实例数上限、全局并发上限和实际资源许可共同决定可领取数。
+
+## 排查与变更验证
+
+1. 查看工作台中主机心跳、资源采样时间、期望数和实际数。没有任务时零实例可以是正常状态。若有任务却没有领取，核对架构、配额、排空标志和资源保护原因。
+2. 在运行监控中选中正确的构建尝试，按阶段区分源码、依赖、镜像、构建、组包和验收错误。先看最后的失败命令与退出码，再定位上文的具体原因。
+3. 修改池管理时，至少验证无任务、从零扩容、并发领取、资源紧张、失联、取消、缩容和再次唤醒。观察进程和实例身份变化，检查在途任务没有被提前终止。
+4. 在仓库根目录执行 `bash tools/check.sh worker deploy`。发布时核对两个原生发行包的运行清单与摘要。原生包内的运行入口支持 Python 隔离模式，能在无仓库路径、无 PYTHONPATH 的环境中加载同目录模块。
+
+### 什么时候单独运行冒烟检查
+
+| 文件 | 使用条件和判断依据 |
+| --- | --- |
+| [recipe_smoke.py](tests/recipe_smoke.py) | 从仓库根目录运行 `python3 -B worker/tests/recipe_smoke.py`。需要 Docker Buildx。使用临时输入验证原生与 Compose 组包路径，两类输出均应为 PASS |
+| [legacy_policy_smoke.py](tests/legacy_policy_smoke.py) | 迁移旧备份策略前，传入已脱敏的策略副本。逐份输出序号和 PASS 或 FAIL，失败时禁止切换原策略 |
+| [compose_smoke.py](tests/compose_smoke.py) | 仅在隔离 Docker 测试机使用。先通过 SPK_BUILDKIT_IMAGE 和 SPK_TEST_CLIENT_IMAGE 固定本地镜像，按需启用 SPK_TEST_IMAGE_LOAD。检查组包后的镜像与卷声明，避免在生产节点加载测试镜像 |
+
+这些脚本不进入部署包。常规回归通过 `unittest` 自动发现，只有需要额外输入或独立环境的检查才单独运行。

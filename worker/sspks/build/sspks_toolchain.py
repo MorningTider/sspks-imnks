@@ -84,12 +84,12 @@ def prepare_script_tools(pipeline, workspace, commit, environment, deadline, log
 def validate_pin(step):
     template = step.get("autoToolchain")
     check(template in CATALOG, "Unsupported automatic toolchain.")
-    repo, required, optional = CATALOG[template]
+    tool_image, required, optional = CATALOG[template]
     executor = template if template in ("npm", "pnpm", "python", "maven") else "shell"
     check(step.get("executor") == executor and not step.get("dependencyArchiveSha256")
           and not step.get("dependencyInput"), "Automatic tools cannot override an executor or a fixed archive.")
     image = step.get("image") or ""
-    repository = repo if "/" in repo else "docker.io/library/" + repo
+    repository = tool_image if "/" in tool_image else "docker.io/library/" + tool_image
     check(re.fullmatch(re.escape(repository) + r"@sha256:[0-9a-f]{64}", image),
           "An automatic image must be pinned to its official repository.")
     versions = parse_lock(step)
@@ -103,7 +103,7 @@ def validate_pin(step):
     if template in ("composer", "cmake", "dotnet"):
         check(all(re.fullmatch(r"[0-9]{1,8}(?:[.][0-9]{1,8}){2}", version) for version in versions.values()),
               "Lock the full compiler and tool release numbers.")
-    check(bool(checksum) == (repo == "node" and template in versions), "Node package manager digest mismatch.")
+    check(bool(checksum) == ("node" in required and template in versions), "Node package manager digest mismatch.")
     return versions, checksum
 
 

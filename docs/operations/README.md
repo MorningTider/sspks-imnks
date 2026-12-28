@@ -1,0 +1,29 @@
+# 部署、运维与排障
+
+[手册首页](../README.md) · [部署和升级命令](operations.md) · [按症状排查](troubleshooting.md)
+
+## 安装或升级
+
+- 第一次开发试用按[快速开始](../getting-started/quickstart.md)。正式部署先确认对外 URL、数据卷、初始化方式和反向代理，再选择 [Compose](operations.md#docker-compose-部署) 或 [Linux systemd](operations.md#java-21-与-systemd-部署)。
+- [已有 macOS 实例升级](operations.md#升级已安装的-macos-实例)沿用已有安装目录和 LaunchDaemon。升级包暂存、目标机预检、正式切换是三个独立操作。
+- 更新前排空在途任务、保留旧程序并完成[平台备份与隔离恢复演练](platform-backup.md)。切换后核对健康状态、管理员登录、Worker 心跳、目录查询和下载。数据库和制品的恢复需单独验证。
+
+## 管理执行资源
+
+| 需求 | 手册与判断依据 |
+| --- | --- |
+| 注册第一台执行机 | [Worker 运行方式](worker.md)说明凭证、镜像与租约。先核对预检，再试跑一个任务 |
+| 同一主机开多个实例 | [接入受管实例池](resources.md#接入受管实例池)后在「构建配置 → Worker 与队列」设固定数或常驻数、最大数。核对进程号与回收记录 |
+| 主机资源足够却不扩容 | 查看[调度条件](resources.md#按资源调度)、[架构匹配](worker-architecture.md)以及实际排队任务 |
+| 源码或固定依赖下载失败 | 区分[版本检查和取源](resources.md#什么时候下载)、[离线依赖准备](automatic-dependencies.md)和构建脚本内联网 |
+| 统计占用或清理空间 | 从[存储与清理预览](storage.md)核对制品、缓存和日志。缩容释放实例，池缓存按预算单独清理 |
+
+## 按现象定位
+
+- [定时检查跳过或长时间排队](troubleshooting.md#调度检查和运行分开看)
+- [GitHub 额度、凭证与网络](troubleshooting.md#github-版本检查失败)
+- [源码成功，但脚本、构建或组包失败](troubleshooting.md#取源构建和组包)
+- [目录为空、下载慢或续传失败](troubleshooting.md#目录为空或下载停滞)
+- [启动、升级与清理](troubleshooting.md#启动升级与清理)
+
+交接时保留版本、修订、运行 ID、节点、尝试编号、Worker 实例、失败前后的日志和时间范围。脱敏后再共享日志，避免附上令牌、私钥和生产数据。

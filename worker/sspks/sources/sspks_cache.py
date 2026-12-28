@@ -31,9 +31,11 @@ def _policy():
     days = int(os.getenv("SPK_CACHE_RETENTION_DAYS", "7"))
     if os.getenv("SPK_WORKER_INSTANCE_ROOT"):
         # Already-running members cannot inherit changes in their parent's environment.
-        with _open_private(resource_cache_root() / ".cache-policy") as stream:
-            fcntl.flock(stream, fcntl.LOCK_SH)
-            raw = stream.read(80)
+        root = resource_cache_root()
+        with _open_private(root / ".cache-policy.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            with _open_private(root / ".cache-policy") as stream:
+                raw = stream.read(80)
             if raw:
                 limit, days = json.loads(raw)
     if type(limit) is not int or type(days) is not int or not (1 <= limit <= 1048576 and 1 <= days <= 365):
@@ -208,10 +210,14 @@ def maintain():
     key = root, limit * MIB, days * 86400
     now = time.monotonic()
     if now - _LAST_SWEEP.get(key, -SWEEP_SECONDS) >= SWEEP_SECONDS:
-        with _open_private(root / ".cache-policy") as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX)
-            stream.truncate()
-            stream.write(json.dumps([limit, days]).encode("ascii"))
+        # A crash or a full volume must leave the last valid policy visible to active members.
+        with _open_private(root / ".cache-policy.lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            pending = root / ".cache-policy.new"
+            with _open_private(pending) as stream:
+                stream.truncate()
+                stream.write(json.dumps([limit, days]).encode("ascii"))
+            os.replace(pending, root / ".cache-policy")
         removed = _sweep(*key)
         account(removed=removed)
         _LAST_SWEEP.clear()

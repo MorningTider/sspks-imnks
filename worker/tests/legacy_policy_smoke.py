@@ -12,7 +12,8 @@ import tempfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "deploy"))
+sys.path.insert(0, str(ROOT / "worker"))
+sys.path.insert(0, str(ROOT / "deploy" / "tools"))
 from sspks_lifecycle_migration import draft_for, read_json, render_hooks, require, select_revision
 from sspks.upgrade import sspks_upgrade as upgrade
 from tests.test_build_worker import worker, write_entry

@@ -6,6 +6,8 @@
     "scripts": {
         "dev": "vite --host 127.0.0.1",
         "build": "vite build",
+        "typecheck": "vue-tsc --noEmit",
+        "test": "node --test tests/*.test.mjs",
         "format": "prettier --tab-width=4 --write 'src/**/*.{vue,ts,css}' '*.js' '*.json' '*.html' && node format-java.js --write",
         "format:check": "prettier --tab-width=4 --check 'src/**/*.{vue,ts,css}' '*.js' '*.json' '*.html' && node format-java.js --check"
     },

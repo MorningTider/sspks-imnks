@@ -1,14 +1,19 @@
-# 预编译二进制原生 SPK 样例
+# 用已发布的二进制文件组包
 
-[流水线入门](../../docs/spk-workflow/usage.md) · [准备离线依赖](../../docs/spk-workflow/worker.md#构建依赖缓存)
+[流水线入门](../../docs/projects/usage.md) · [准备离线依赖](../../docs/operations/worker.md#构建依赖缓存)
 
-这个样例用 Caddy 的官方 Linux amd64 发行附件生成原生 SPK。构建步骤保留原始可执行文件及许可证，并加入一个由 DSM 启停脚本调用的前台启动入口。
+适用于有可信来源、允许再分发、能直接在目标架构运行的单文件 Linux 程序。此例处理带许可证的 tar 归档。需要动态库、其他资源或多组件的程序，应另行声明运行依赖并验证目标环境。
 
-1. 在「构建与上游 → 上游资源 → Git 项目配置」配置 `https://github.com/caddyserver/caddy`，版本来源选正式 Release，部署策略选「必须原生」。本例对应 `v2.11.9`。
-2. 检测该发行版后，对 `caddy_2.11.9_linux_amd64.tar.gz` 执行「准备构建依赖」。上游附件 SHA-256 为 `5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb`。复制平台返回的**依赖归档 SHA-256** 给构建步骤。
-3. 增加 Bash 构建步骤，选用包含 Bash 和 GNU tar 的固定 `linux/amd64` 镜像。工作目录填 `.`，命令填入 [caddy-stage.sh](caddy-stage.sh) 的内容，产物路径填 `app`。
-4. 在套件配置中填写 `geminilake` 架构并启用启动。启动命令填 `./app/launch.sh`，就绪命令填 `curl --fail --silent --max-time 1 http://127.0.0.1:18091/`。保存并审批修订后提交构建。
+1. 在「构建与上游 → 上游资源 → Git 项目配置」填仓库地址和版本来源，选择目标架构和原生部署。核对发布者、附件摘要及再分发条款。
+2. 对选定附件执行「准备构建依赖」。在构建步骤使用平台返回的依赖归档 SHA-256，上游发布的文件校验值只用于核实附件。确认归档内的程序和许可证各有一个普通文件，记下其完整路径。
+3. 增加 Bash 构建步骤，使用包含 Bash 和 GNU tar 的固定镜像。工作目录填 `.`，产物路径填 `app`。把以下三行放在步骤开头，替换为实际值，随后粘贴 [stage.sh](stage.sh) 的内容。
 
-验收服务只监听回环地址。默认页在首次启动时写入持久目录 `site`。已有页面在重启和升级时继续使用。
+   ```bash
+   ARCHIVE=release-linux-amd64.tar.gz
+   PROGRAM=bin/server
+   LICENSE_FILE=LICENSE
+   ```
 
-[Caddy v2.11.9 发行版](https://github.com/caddyserver/caddy/releases/tag/v2.11.9) · [Caddy 文件服务命令](https://caddyserver.com/docs/command-line#caddy-file-server)
+4. 执行后应有 `app/program` 和 `app/LICENSE`。在套件配置中声明前台启动命令、数据目录、端口和就绪探针。例如服务无需参数时可用 `./app/program`。在隔离环境确认服务能启动、停止并保留数据后再允许发布。
+
+此例不会自动添加项目参数或推断可执行文件。附件缺失、文件为空或成员路径错误时，构建步骤直接失败。使用其他布局时修改项目步骤即可。

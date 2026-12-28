@@ -1,0 +1,44 @@
+# 工作台前端
+
+[菜单与功能](../docs/README.md#按工作台菜单查找) · [本机启动](../docs/getting-started/quickstart.md) · [服务端](../server/README.md) · [工程规范](../AGENTS.md)
+
+## 开发环境
+
+使用 Node.js 22 和 npm。在仓库根目录执行以下命令，按锁文件安装依赖并启动本机开发服务器。
+
+```sh
+cd web
+npm ci
+npm run dev
+```
+
+打开 Vite 输出的本机地址，在地址末尾添加 `/#admin` 进入管理台。[开发代理](vite.config.js)将 `/api` 和 `/downloads` 转至回环地址的 8090 端口。连接失败时先确认后端已启动、端口一致。401 时核对当前站点的会话，403 时检查账号和项目授权。避免在浏览器存储、前端配置或错误日志中保存服务密钥。
+
+## 从页面找到实现
+
+| 位置 | 职责 | 新增功能时要同步的内容 |
+| --- | --- | --- |
+| [main.ts](src/main.ts)、[App.vue](src/App.vue) | 启动、页面入口与公共状态 | 导航、访问控制和返回路径 |
+| [pages](src/pages) | 组织业务页面 | 加载、空数据、失败、刷新和只读状态 |
+| [components](src/components) | 表单、列表、对话框、流水线编辑器 | 明确输入和事件，保留标签、焦点与键盘操作 |
+| [api](src/api)、[types](src/types) | 请求和契约 | DTO 字段、可选值、分页和错误处理 |
+| [utils](src/utils) | 可测试的转换与展示规则 | 不依赖具体套件或仓库的合成样本 |
+| [style.css](src/style.css) | 共享样式和响应式布局 | 长名称、换行、窄屏、表格滚动与按钮对齐 |
+| [tests](tests) | Node 回归测试 | 正常、失败和边界条件 |
+
+以新增调度参数为例，先确认服务端返回的类型、可选值和允许编辑的角色。再接入表单与请求，覆盖旧修订缺少该字段、非法输入、保存冲突和重新加载。项目差异通过配置返回，界面不按套件名填默认值。
+
+## 提交前检查
+
+在 `web/` 依次运行以下命令，或从仓库根目录运行 `bash tools/check.sh web`。
+
+```sh
+npm run typecheck
+npm test
+npm run format:check
+npm run build
+```
+
+类型检查覆盖所有 Vue 和 TypeScript 源文件。格式检查还覆盖 Java 源码，`npm run format` 会写入文件，执行后检查差异。生产产物位于 `web/dist/`，通过[统一部署入口](../deploy/README.md)与同一版本的服务端一起交付。
+
+涉及交互时，在桌面与窄屏分别检查菜单、表单、弹窗、长文本、按钮换行与横向滚动。涉及权限时，用有权和无权的测试账号分别操作，并确认服务端拒绝越权请求。离线测试无法替代这些操作。

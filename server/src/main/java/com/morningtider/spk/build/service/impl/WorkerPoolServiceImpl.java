@@ -177,6 +177,10 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
     @Transactional
     public Plan reconcile(String pool, Report report) {
         if (!report.hostId().equals(report.check().resources().hostId()) ||
+            (report.check().freeBytes() != null &&
+                report.check().freeBytes() < 0) ||
+            (report.check().minimumFreeBytes() != null &&
+                report.check().minimumFreeBytes() < 1) ||
             report.schema() < 0 ||
             report.capacity().buildLimit() < 0 ||
             report.capacity().clientLimit() < 0 ||
@@ -188,7 +192,14 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         WorkerPoolDo row = bound(pool, report.hostId());
         if (now - row.getLastSeen() > STALE_MS) row.setDemandSince(0);
         row.setLastSeen(now);
-        boolean replacing = health.sync(row, pids, report, now);
+        String launchBlock = demand.capacityBlock(row.getHostId(),
+            report.check(),
+            now);
+        boolean replacing = health.sync(row,
+            pids,
+            report,
+            launchBlock == null,
+            now);
         if (ceiling(row) > 0) {
             int rejected = images.discardInvalid(report.offlineImages(),
                 report.capacity().targetPlatform(),
@@ -198,13 +209,20 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                 "预热失效",
                 "已结束 " + rejected + " 个镜像来源不可用的预热请求");
         }
-        decide(row, report, now, replacing);
+        decide(row, report, now, replacing, launchBlock);
+        List<Instance> members = mapper.instances(pool);
+        if (launchBlock != null &&
+            members.stream().anyMatch(i -> !i.retiring() && i.pid() == null)) {
+            row.setReason(launchBlock);
+        }
         mapper.observe(row);
         samples.put(pool, report);
-        List<String> targets = mapper
-            .instances(pool)
+        List<String> targets = members
             .stream()
-            .filter(i -> !i.retiring() && i.retryAt() <= now)
+            .filter(i ->
+                    !i.retiring() &&
+                    i.retryAt() <= now &&
+                    (i.pid() != null || launchBlock == null))
             .map(Instance::name)
             .toList();
         return new Plan(targets,
@@ -290,7 +308,8 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
     private void decide(WorkerPoolDo row,
         Report report,
         long now,
-        boolean replacing) {
+        boolean replacing,
+        String launchBlock) {
         List<Instance> members = mapper.instances(row.getPool());
         List<String> names = enabled(members);
         boolean auto = "AUTO".equals(row.getMode());
@@ -302,10 +321,7 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
             return;
         }
         if (names.size() < floor) {
-            String block = demand.capacityBlock(row.getHostId(),
-                report.check(),
-                now);
-            if (block != null) row.setReason(block);
+            if (launchBlock != null) row.setReason(launchBlock);
             else create(row,
                 now,
                 auto ? "补足常驻实例" : "达到固定数量",

@@ -36,12 +36,14 @@ public class WorkerPoolHealth {
      * @param row 当前主机
      * @param pids 本次上报的实际进程
      * @param report 本次采样
+     * @param launchAllowed 当前主机是否允许启动新进程
      * @param now 当前时间，毫秒
      * @return 有耗尽重试次数的身份需要替换时返回真
      */
     public boolean sync(WorkerPoolDo row,
         Map<String, Integer> pids,
         Report report,
+        boolean launchAllowed,
         long now) {
         WorkerPoolMetrics metrics = report.metrics();
         List<String> failed = metrics == null ? List.of() : metrics.failed();
@@ -68,8 +70,16 @@ public class WorkerPoolHealth {
                 boolean timeout =
                     now - Math.max(member.createdAt(), member.retryAt()) >=
                     row.getStartupTimeoutSeconds() * 1000L;
-                if (lost || timeout || failed.contains(member.name())) {
+                if (lost ||
+                    failed.contains(member.name()) ||
+                    (launchAllowed && timeout)) {
                     replace |= failure(row, member, now, lost, timeout);
+                } else if (!launchAllowed) {
+                    // 主机资源不足或采样中断期间不下发启动命令，也不消耗重试次数。
+                    mapper.backoff(member.name(),
+                        member.failures(),
+                        now,
+                        member.replacement());
                 }
             }
         }

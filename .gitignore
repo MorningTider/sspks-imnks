@@ -2,6 +2,8 @@
 /*.iml
 /.codex-tmp/
 *.sqlite
+*.db-wal
+*.db-shm
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
@@ -15,9 +17,9 @@
 /RELEASE_TESTS.md
 /SECURITY_REVIEW.md
 /outputs/
-/.idea/
 
 # Local build outputs and platform data.
+/data/
 /server/target/
 /server/data/
 /examples/spring-boot/*/target/
@@ -25,3 +27,5 @@
 /web/dist/
 
 __pycache__/
+*.py[cod]
+.DS_Store

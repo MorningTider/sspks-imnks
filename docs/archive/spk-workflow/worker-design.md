@@ -125,7 +125,7 @@ Python 负责选择步骤、传递预算和核对返回证据。宿主脚本在�
 
 | 项目输入 | 可复用路径 | 首次配置需要明确的内容 |
 |---|---|---|
-| 有 Compose 服务 | [先准备再归档](../../spk-workflow/configuration.md#从-dockerfile-和-compose-生成套件)，本地构建产出预载镜像，外部镜像保留引用 | 仅允许容器的项目，核对运行权限、持久卷、发布端口与分发授权 |
+| 有 Compose 服务 | [先准备再归档](../../projects/configuration.md#从-dockerfile-和-compose-生成套件)，本地构建产出预载镜像，外部镜像保留引用 | 仅允许容器的项目，核对运行权限、持久卷、发布端口与分发授权 |
 | 有 Dockerfile | 经预检的 `buildkit-shell` 负责隔离构建，导出应用目录 | 构建上下文、目标阶段、导出目录、运行依赖。镜像本身不能直接当成原生 SPK |
 | Python | 现有 `python` 模板离线构建 wheel。只有 requirements 的应用可走批准的 Shell 步骤和依赖归档 | Python 版本、目标架构、依赖来源、启动命令与运行时。安装依赖不等于完整的 DSM 应用 |
 | npm、pnpm、Maven | 已登记的模板执行器加固定镜像及缓存 | 工作目录、构建脚本、输出位置、测试和启动方式 |
@@ -261,8 +261,8 @@ sequenceDiagram
 
 ## 升级与回滚
 
-- Linux 的 [package-systemd.sh](../../../deploy/package-systemd.sh) 和 [upgrade-systemd.sh](../../../deploy/upgrade-systemd.sh) 需共用交付清单，包含原有入口、图标、组包工具、本次迁出的 Python 模块和宿主辅助脚本。发布包记录逐文件摘要，升级时先验证新版本必需文件，再切换。回滚只恢复上一版清单，不将新模块强加给旧版。
-- MacBook 继续使用现有启动器和虚拟环境。在实际部署目录验证导入、权限与工作目录，确保切换不会混用新旧文件。仅运行平台的 [Dockerfile](../../../deploy/Dockerfile) 无需附带 Worker。
+- Linux 的 [package-systemd.sh](../../../deploy/systemd/package-systemd.sh) 和 [upgrade-systemd.sh](../../../deploy/systemd/upgrade-systemd.sh) 需共用交付清单，包含原有入口、图标、组包工具、本次迁出的 Python 模块和宿主辅助脚本。发布包记录逐文件摘要，升级时先验证新版本必需文件，再切换。回滚只恢复上一版清单，不将新模块强加给旧版。
+- MacBook 继续使用现有启动器和虚拟环境。在实际部署目录验证导入、权限与工作目录，确保切换不会混用新旧文件。仅运行平台的 [Dockerfile](../../../deploy/compose/Dockerfile) 无需附带 Worker。
 - 在干净目录从其他工作目录启动已交付的入口，检查所有模块可导入。对每个交付的 Shell 文件单独运行 `bash -n`，再调用入口验证辅助脚本可加载。分别移走一个必需的 Python 模块和一个宿主辅助脚本，确认两种协议在领取前都能发现缺件。仅执行 `--help` 或语法检查不足以证明跨文件调用可用。
 
 单机升级先检查活动任务并等待空闲，准备同批次入口、模块、Shell 脚本、图标和版本清单。先部署向下兼容的服务，再更新 Worker。确认预检、能力上报和旧修订可读取。若失败，先停止领取，恢复原文件集合和原启动参数。不得手改任务状态、复用过期租约或删除历史制品。仅部署套件源时不要求安装构建工具。

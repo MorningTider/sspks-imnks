@@ -9,9 +9,10 @@ from pathlib import Path
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sspks.runtime import sspks_pool as pool
 from sspks.runtime import sspks_transport as transport
@@ -105,6 +106,63 @@ class ManagedPoolTest(unittest.TestCase):
             start.assert_not_called()
         self.assertEqual(list(self.manager.root.iterdir()), [])
         self.assertEqual(self.manager.failed, {ONE})
+
+    def test_sample_failure_preserves_host_identity_and_degraded_managers_still_drain(self):
+        with patch.object(worker, "check_build_environment"), patch.object(worker, "check_memory_capacity"), \
+                patch.object(worker, "worker_schema_version", return_value=20), \
+                patch.object(worker, "preflight", return_value={"state": "READY"}):
+            capacity = worker.pool_capacity()
+        self.assertEqual(capacity["resources"], {"hostId": pool.host_id(), "os": worker.system_name()})
+        self.manager.capacity = lambda: {"resources": {}, "state": "DISK_LOW"}
+        with patch.object(self.manager, "start") as start, patch.object(self.manager, "retire") as retire:
+            self.reconcile([ONE])
+            start.assert_not_called()
+            retire.assert_called_once_with({ONE})
+
+    def test_managed_member_recovers_from_resource_pressure_without_replacement(self):
+        poll = Mock(side_effect=[worker.PreflightFailure("MEMORY_LOW", "low memory"), None])
+        with patch.object(pool.os, "set_inheritable"), patch.object(pool.signal, "signal"), \
+                patch.object(pool, "POLL_SECONDS", 0), \
+                patch.object(pool.os, "getppid", side_effect=lambda: 123 if poll.call_count < 2 else -1):
+            pool.managed_member(123, 0, poll)
+            self.assertEqual(poll.call_count, 2)
+            poll.reset_mock()
+            poll.side_effect = worker.PreflightFailure("INVALID_CONFIGURATION", "bad config")
+            with self.assertRaises(worker.PreflightFailure):
+                pool.managed_member(123, 0, poll)
+
+    def test_invalid_cache_settings_are_rejected_as_a_unit(self):
+        with patch.dict(os.environ, SPK_CACHE_LIMIT_MIB="4096", SPK_CACHE_RETENTION_DAYS="7"):
+            for limit, days in [(512, 366), (255, 7)]:
+                result = {"enabled": [ONE], "cacheLimitMiB": limit, "cacheRetentionDays": days}
+                with patch.object(pool, "request", return_value=result), self.assertRaises(ValueError):
+                    self.reconcile([ONE])
+                self.assertEqual(os.getenv("SPK_CACHE_LIMIT_MIB"), "4096")
+                self.assertEqual(os.getenv("SPK_CACHE_RETENTION_DAYS"), "7")
+                self.assertFalse(self.manager.children)
+
+    def test_malformed_renewal_expires_instead_of_killing_heartbeat_thread(self):
+        shutdown = Mock()
+        shutdown.wait.return_value = False
+        cancelled = threading.Event()
+        response = subprocess.CompletedProcess([], 0, '{"code":"0"}\n200', "")
+        with patch.object(transport.subprocess, "run", return_value=response) as send, \
+                patch.object(transport.time, "monotonic", side_effect=[0, 2, 72]):
+            transport.send_heartbeats("pw", "fixture", "lease", shutdown, cancelled, ["claimed", b""])
+        self.assertTrue(cancelled.is_set())
+        send.assert_called_once()
+
+    def test_legacy_heartbeat_fallback_cannot_run_past_lease_budget(self):
+        shutdown = Mock()
+        shutdown.wait.return_value = False
+        cancelled = threading.Event()
+        monitor = Mock()
+        monitor.latest.return_value = {"hostId": "host"}
+        with patch.object(transport, "request", side_effect=transport.WorkerApiError(400, "fixture")) as send, \
+                patch.object(transport.time, "monotonic", side_effect=[0, 69, 75]):
+            transport.send_heartbeats("pw", "fixture", "lease", shutdown, cancelled, ["build", b""], monitor)
+        self.assertTrue(cancelled.is_set())
+        send.assert_called_once()
 
     def test_independent_start_and_report_after_outage(self):
         with patch.object(self.manager, "start", side_effect=[OSError(), None]) as start:

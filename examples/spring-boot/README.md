@@ -1,6 +1,6 @@
 # Spring Boot 原生 SPK 构建样例
 
-[流水线入门](../../docs/spk-workflow/usage.md) · [准备离线依赖](../../docs/spk-workflow/worker.md#构建依赖缓存)
+[流水线入门](../../docs/projects/usage.md) · [准备离线依赖](../../docs/operations/worker.md#构建依赖缓存)
 
 两个 Maven 项目共用一个 Web 应用，通过 `/health/ready` 返回实际 Spring Boot 版本和 Java 主版本。父 POM 固定框架、Maven 插件及受管理的依赖版本。两版均用 JDK 21 编译。
 

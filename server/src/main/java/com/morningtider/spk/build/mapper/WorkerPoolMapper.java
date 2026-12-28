@@ -49,8 +49,10 @@ public interface WorkerPoolMapper {
         @Param("name") String name,
         @Param("hash") String hash,
         @Param("now") long now);
-    /** 已排空、失联或被移除的动态账号不可获取新任务。 */
-    boolean accepting(@Param("name") String name, @Param("since") long since);
+    /** 仅已签发的动态账号可在绑定的在线主机上领取新任务。 */
+    boolean accepting(@Param("name") String name,
+        @Param("host") String host,
+        @Param("since") long since);
     /** 已由其他主机申请，等待实例启动领取的短期任务标识。 */
     Set<String> intents(long since);
     /** 创建无凭证的实例申请。 */

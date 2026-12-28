@@ -81,7 +81,7 @@ def request(password, route, fields=(), timeout=90, *, name=None, instance_passw
         f"{origin}/api/worker/builds{route}",
     ]
     for field in fields:
-        command.extend(("--form-string" if field.startswith("resources=") else "--form", field))
+        command.extend(("--form-string" if field.startswith(("resources=", "metrics=")) else "--form", field))
     response = subprocess.run(
         command,
         input=config,
@@ -101,6 +101,10 @@ def request(password, route, fields=(), timeout=90, *, name=None, instance_passw
         raise ValueError("Unexpected Worker API response")
     if not 200 <= status < 300 or result.get("code") != "0":
         raise WorkerApiError(status, result.get("errorCode"))
+    if "data" not in result:
+        # Treat incomplete successes as failed renewals. A KeyError would kill
+        # the heartbeat thread without ever asking the active build to stop.
+        raise ValueError("Missing Worker API response data")
     return result["data"]
 
 
@@ -138,6 +142,9 @@ def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress, mon
                     if error.status not in (400, 415, 422) or not fields[-1].startswith("resources="):
                         raise
                     # Older deployments may reject the optional metric payload.
+                    if time.monotonic() - renewed >= 70:
+                        cancelled.set()
+                        return
                     monitor = None
                     request(password, f"/{task_id}/heartbeat", fields[:-1], timeout=8)
             previous = current
