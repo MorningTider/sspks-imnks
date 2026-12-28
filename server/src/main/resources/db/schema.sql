@@ -2755,3 +2755,71 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_image_reservations', 'memory_bytes', '预留内存字节'),
     ('spk_image_reservations', 'cpu_millis', '预留 CPU 毫核'),
     ('spk_image_reservations', 'disk_bytes', '预留缓存空间字节');
+
+-- 仅主机管理身份在部署时配置。执行实例由调度器创建，排空后删除。
+CREATE TABLE IF NOT EXISTS spk_worker_pools (
+    pool TEXT PRIMARY KEY,
+    host_id TEXT NOT NULL UNIQUE,
+    last_seen INTEGER NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    mode TEXT NOT NULL DEFAULT 'AUTO',
+    fixed INTEGER NOT NULL DEFAULT 1,
+    minimum INTEGER NOT NULL DEFAULT 0,
+    maximum INTEGER NOT NULL DEFAULT 2,
+    scale_up_seconds INTEGER NOT NULL DEFAULT 30,
+    idle_seconds INTEGER NOT NULL DEFAULT 600,
+    cooldown_seconds INTEGER NOT NULL DEFAULT 180,
+    demand_since INTEGER NOT NULL DEFAULT 0,
+    changed_at INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS spk_worker_instances (
+    name TEXT PRIMARY KEY,
+    pool TEXT NOT NULL REFERENCES spk_worker_pools(pool),
+    password_hash TEXT,
+    pid INTEGER,
+    retiring INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    last_busy INTEGER NOT NULL,
+    intent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_worker_pool_instances ON spk_worker_instances(pool,created_at);
+CREATE TABLE IF NOT EXISTS spk_worker_pool_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pool TEXT NOT NULL REFERENCES spk_worker_pools(pool),
+    at INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_worker_pool_events ON spk_worker_pool_events(pool,id);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_worker_pools', '', '已接入的平台调度主机与在线伸缩策略'),
+    ('spk_worker_pools', 'pool', '主机管理身份名称'),
+    ('spk_worker_pools', 'host_id', '唯一的宿主标识摘要'),
+    ('spk_worker_pools', 'last_seen', '服务端最近接收管理进程心跳的毫秒时间'),
+    ('spk_worker_pools', 'revision', '管理员策略修订号'),
+    ('spk_worker_pools', 'mode', '固定数量、自动伸缩或维护排空'),
+    ('spk_worker_pools', 'fixed', '固定模式的目标实例数'),
+    ('spk_worker_pools', 'minimum', '自动模式的常驻实例数，允许为零'),
+    ('spk_worker_pools', 'maximum', '自动模式的实例上限'),
+    ('spk_worker_pools', 'scale_up_seconds', '增加实例前的持续需求秒数'),
+    ('spk_worker_pools', 'idle_seconds', '多余实例连续空闲的回收时间秒数'),
+    ('spk_worker_pools', 'cooldown_seconds', '两次伸缩之间的冷却秒数'),
+    ('spk_worker_pools', 'demand_since', '连续发现可执行任务的起始毫秒时间'),
+    ('spk_worker_pools', 'changed_at', '上次实例目标变更的毫秒时间'),
+    ('spk_worker_pools', 'reason', '最近调度决策说明'),
+    ('spk_worker_instances', '', '按需申请和存活中的执行实例，销毁后删除'),
+    ('spk_worker_instances', 'name', '每次创建随机分配的独立执行身份'),
+    ('spk_worker_instances', 'pool', '归属管理主机'),
+    ('spk_worker_instances', 'password_hash', '执行实例临时认证凭证哈希'),
+    ('spk_worker_instances', 'pid', '主机上报的操作系统执行进程编号'),
+    ('spk_worker_instances', 'retiring', '已停止派单并等待进程退出的标志'),
+    ('spk_worker_instances', 'created_at', '申请创建的毫秒时间'),
+    ('spk_worker_instances', 'last_busy', '最近忙碌或创建的毫秒时间'),
+    ('spk_worker_instances', 'intent', '防止多台主机重复启动的短期任务标识'),
+    ('spk_worker_pool_events', '', '主机策略变更和实例生命周期审计记录'),
+    ('spk_worker_pool_events', 'id', '事件序列号'),
+    ('spk_worker_pool_events', 'pool', '归属主机'),
+    ('spk_worker_pool_events', 'at', '事件发生的毫秒时间'),
+    ('spk_worker_pool_events', 'action', '调度或管理动作'),
+    ('spk_worker_pool_events', 'detail', '调度依据和执行结果');

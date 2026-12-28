@@ -2902,7 +2902,7 @@ watch(
                                         task.targetPlatform ?? 'linux/amd64',
                                     )
                                 "
-                                >暂无匹配架构的在线 Worker</small
+                                >等待匹配架构的 Worker 上线</small
                             >
                             <small
                                 v-if="

@@ -39,6 +39,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.build.mapper.WorkerPoolMapper;
 import com.morningtider.spk.build.scheduling.BuildQueueExpiry;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
 import com.morningtider.spk.build.service.BuildScriptFileService;
@@ -112,6 +113,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildAdmission admission;
+
+    @Resource
+    private WorkerPoolMapper workerPools;
 
     @Resource
     private ToolchainCatalog toolchains;
@@ -731,6 +735,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String targetPlatform) {
         admission.lockQueue();
         long now = Instant.now().toEpochMilli();
+        if (worker.matches("wi-[0-9a-f]{20}") &&
+            !workerPools.accepting(worker, now - 45000)) return null;
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
         AutomationSettings settings = platformSettings.automation();

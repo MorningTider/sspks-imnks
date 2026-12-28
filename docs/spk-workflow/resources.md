@@ -51,9 +51,61 @@ unzip "$SPK_RESOURCES/linux-amd64.zip" -d dist
 
 ## 多主机、多实例 Worker
 
-每台 macOS 或 Linux 主机可运行一个池，每池 1–16 个实例。全平台最多同时运行 16 个任务，可以登记更多实例。每个实例有独立的身份、凭证、工作目录、容器标签和租约。同一池共享系统账号及下载缓存。需要隔离不同信任域时请使用不同机器。
+每台 macOS 或 Linux 构建机可接入一个受管实例池。只需在部署时登记主机管理器，无需提前创建或注册任何执行实例。管理器持续上报资源和进程，平台按策略决定创建或回收实例。每池可运行 0–16 个 Worker，缩到 0 时只保留管理进程。执行实例各有独立的账号、凭证、工作目录、容器标签和租约，同机共享系统账号、Docker 和下载缓存。不同信任域请使用不同机器。
 
-### 建立实例池
+**实例数和并发上限分别设置。** 每个实例一次领取一个任务。全局并发默认 1，最高 16。即使创建了两个实例，全局上限仍为 1 时，也只有一个实例能同时执行构建或镜像预热。
+
+### 接入受管实例池
+
+平台和 Worker 需同时升级至支持管理器的版本，使用独立 HTTP Worker。每台机器选用唯一的管理器名称、主机标识和私有目录。下例的目录名为 `host-control`，登记名为 `east`，两者可不同。目录必须尚不存在，初始化后长期保留，后续升级不重复初始化。管理器凭证只用于主机管理和发放新实例凭证，执行进程不继承平台注册变量。
+
+#### macOS
+
+在已安装标准 LaunchDaemon 的 Mac 上，以原安装账号进入新发行包根目录。先初始化管理器并预检。
+
+```sh
+app="${SSPKS_HOME:-$HOME/Library/Application Support/SSPKS Platform}"
+"$app/venv/bin/python" -B runtime/build-worker.py --init-manager "$app/host-control" --prefix east
+SSPKS_POOL_NAME=host-control CHECK_ONLY=1 bash upgrade-macos.sh .
+```
+
+预检通过、数据库已备份且没有在途任务后，在相同目录运行 `SSPKS_POOL_NAME=host-control bash upgrade-macos.sh .`。升级程序核对 `manager-name`、`manager-password` 与 `registrations.env` 的权限和内容，在平台启动脚本中合并 `SPK_POOL_MANAGERS`，将 Worker 切换为 `SPK_WORKER_POOL_MODE=managed`。原静态池的启动片段会被替换，其他主机的注册项和网络配置仍保留。原池目录保留供回退使用。后续普通程序升级可省略 `SSPKS_POOL_NAME`。
+
+#### Linux 与 systemd
+
+1. 升级到配套的服务端与 Worker。停止 `sspks-build-worker.timer`，等待原任务完成。旧常驻池可用 `systemctl reload sspks-build-worker.service` 排空，确认服务已退出后再切换。
+2. 使用 Worker 的系统账号创建管理器。下面假设已安装配套的 systemd 单元及状态目录。
+
+   ```sh
+   sudo -u sspks-worker python3 -B /opt/sspks-platform/build-worker.py \
+       --init-manager /var/lib/sspks-build-worker/host-control --prefix east
+   ```
+
+3. 将新目录中 `registrations.env` 的 `SPK_POOL_MANAGERS` 赋值安全合并到平台主机的 `/etc/sspks-platform.env`。systemd 环境文件不要写 `export`。多台主机的 `名称=凭证` 用逗号隔开，保留已有主机。凭证文件仅授权部署账号读取，不打印或提交明文。
+4. 将发行包的 `sspks-worker-pool.conf` 安装到 `/etc/systemd/system/sspks-build-worker.service.d/sspks-worker-pool.conf`。在 `/etc/sspks-worker.env` 中设置以下两项，覆盖静态池的默认目录。若平台部署在另一台机器，另设 `SPK_WORKER_API_URL` 指向经证书校验、可转发 Worker 接口的 HTTPS 地址。
+
+   ```ini
+   SPK_WORKER_POOL=/var/lib/sspks-build-worker/host-control
+   SPK_WORKER_POOL_MODE=managed
+   ```
+
+5. 在 Worker 主机执行 `systemctl daemon-reload`。在平台主机重启 `sspks-platform.service` 加载管理器注册信息。平台健康检查通过后，在 Worker 主机执行 `systemctl enable --now sspks-build-worker.timer` 和 `systemctl start sspks-build-worker.service`。远程部署沿用该主机原有的服务依赖设置。
+
+### 上线核验与日常调整
+
+进入「构建配置 → Worker 与队列」，核对实例池名称、最近同步时间、架构和资源采样。新池默认自动扩缩容，常驻 0，最多 2。队列空时管理器在线、执行实例为 0 属于正常状态。保存以下策略后，管理器在下次同步时应用，通常约 5 秒，无需重启服务。
+
+| 模式 | 行为 |
+| --- | --- |
+| 固定数量 | 设置目标 0–16。通过宿主与 Docker 预检后逐个启动。目标下调时优先回收空闲实例。 |
+| 自动扩缩容 | 有匹配任务且资源充足时，可从 0 启动首个实例。继续扩容需要启用资源调度、所有现有实例均忙、仍有匹配的排队任务及可用并发额度。默认持续等待 30 秒，调整冷却 180 秒，连续空闲 600 秒后向常驻数回收。 |
+| 维护排空 | 停止领取新任务，等待在途任务完成，进程退出后注销执行身份。恢复时切回固定或自动模式。 |
+
+启用双实例并发时，先检查 CPU、Docker 内存和工作区磁盘，再开启资源调度，将全局和本机并发上限都调至至少 2。通过两项可独立执行的构建，核对不同的执行账号、进程号和租约。若实例没有增加，先查看池中的调度原因和事件。平台按目标架构、脚本协议、镜像来源和资源预留筛选任务，多个池会短期预订启动名额，避免为同一任务重复创建执行实例。
+
+### 保留原有静态池
+
+原有单实例和静态池可继续使用。静态池固定注册 1–16 个执行账号，使用 `SPK_WORKER_POOL_MODE=fixed`。在管理台调整进程数需要先按上面的步骤切换到受管池。
 
 在安装目录以 Worker 的系统账号执行。池目录必须尚不存在。下面的例子创建 east-1 至 east-3，其他主机改用不同的前缀。默认前缀是 worker。
 

@@ -52,6 +52,18 @@ public interface BuildImageMapper extends BaseMapper<BuildImageDo> {
         @Param("platform") String platform);
 
     /**
+     * 不修改已过期的租约，按当前时间预估单个镜像预热槽位的可用性。
+     *
+     * @param offlineImages 节点能否读取离线镜像
+     * @param platform 目标架构
+     * @param now 当前 Unix 毫秒
+     * @return 当前可领取的镜像，没有时为空
+     */
+    BuildImageDo peek(@Param("offlineImages") boolean offlineImages,
+        @Param("platform") String platform,
+        @Param("now") long now);
+
+    /**
      * 为已选中的任务保存执行租约。
      *
      * @param id 任务标识

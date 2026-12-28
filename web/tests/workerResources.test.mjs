@@ -230,3 +230,173 @@ test("旧版策略载入后保留关闭状态，保存调度阈值不改变其�
     assert.deepEqual(submitted.services, settings.services);
     assert.deepEqual(submitted.protectedIds, settings.protectedIds);
 });
+
+function dynamicPool() {
+    const active = "wi-" + "a".repeat(20);
+    const retiring = "wi-" + "b".repeat(20);
+    return {
+        pool: "mac-prod",
+        hostId: host,
+        resources: worker("probe").check.resources,
+        targetPlatform: "linux/arm64",
+        lastSeen: now,
+        capacity: 16,
+        enabled: [active, "wi-" + "c".repeat(20)],
+        members: [
+            { name: active, pid: 123, busy: false },
+            { name: retiring, pid: 456, busy: true },
+        ],
+        events: [
+            { at: now - 1000, action: "扩容", detail: "等待时间达到阈值" },
+        ],
+        reason: "等待新进程启动",
+        policy: {
+            mode: "FIXED",
+            revision: 1,
+            fixed: 2,
+            minimum: 1,
+            maximum: 4,
+            scaleUpSeconds: 30,
+            idleSeconds: 600,
+            cooldownSeconds: 180,
+        },
+    };
+}
+
+test("按进程报告显示启动中、执行、排空和销毁状态，离线不报告实际数量", async () => {
+    const pool = dynamicPool();
+    pool.members.push({ name: "wi-" + "d".repeat(20), pid: null, busy: false });
+    const panel = await mount("WorkerPoolPanel", { pool, now });
+    const html = await panel.render();
+    assert.match(html, /实际进程\s*<strong[^>]*>2</);
+    assert.match(html, /目标实例\s*<strong[^>]*>2</);
+    assert.match(html, /主机上限\s*<strong[^>]*>16</);
+    assert.match(
+        html,
+        /wi-aaaaaaaa<.*运行中 · 空闲.*PID 123.*wi-aaaaaaaaaaaaaaaaaaaa/s,
+    );
+    assert.match(html, /正在排空.*PID 456/s);
+    assert.match(html, /启动中/);
+    assert.match(html, /销毁中/);
+    assert.match(html, /等待时间达到阈值/);
+    const stale = await mount("WorkerPoolPanel", { pool, now: now + 45001 });
+    const last = await stale.render();
+    assert.match(
+        last,
+        /管理进程离线.*实际进程\s*<strong[^>]*>—<.*上次 PID 123/s,
+    );
+    assert.doesNotMatch(last, /运行中 · 空闲/);
+    assert.match(last, /<fieldset[^>]*disabled/);
+});
+
+test("管理页清空全部实例后仍保留管理入口，刷新失败标记离线，旧版无池接口不显示", async (t) => {
+    const pool = { ...dynamicPool(), members: [], enabled: [] };
+    pool.policy.mode = "AUTO";
+    pool.policy.minimum = 0;
+    let status = 200;
+    t.mock.method(globalThis, "fetch", async (url) => {
+        if (url.endsWith("/worker-pools"))
+            return Response.json({ data: [pool] }, { status });
+        if (url.endsWith("/environment"))
+            return Response.json({ data: { executor: "HTTP_WORKER" } });
+        return Response.json({ data: [] });
+    });
+    const panel = await mount("BuildEnvironmentStatus", { management: true });
+    await panel.state.refresh();
+    const page = await panel.render();
+    assert.match(page, /当前没有 Worker 执行进程/);
+    assert.match(page, /目标 linux\/arm64.*内存可用 10 GiB \/ 16 GiB/s);
+    assert.match(page, /常驻实例数.*最大实例数/s);
+    assert.doesNotMatch(page, /暂无 Worker 上报|尚未收到预检报告/);
+    const compact = await mount("BuildEnvironmentStatus", {
+        management: false,
+    });
+    await compact.state.refresh();
+    const summary = await compact.render();
+    assert.match(summary, /空闲待命，按需启动/);
+    assert.doesNotMatch(
+        summary,
+        /保存实例策略|暂无 Worker 上报|尚未收到预检报告/,
+    );
+    status = 503;
+    await panel.state.refresh();
+    assert.match(await panel.render(), /刷新失败.*状态。下方为上次同步的记录/s);
+    status = 404;
+    await panel.state.refresh();
+    const legacy = await panel.render();
+    assert.doesNotMatch(legacy, /实例池|暂时无法读取/);
+    assert.match(legacy, /暂无 Worker 上报/);
+});
+
+test("模式切换仅提交当前模式字段，固定数量可为零，自动模式和修订均受校验", async (t) => {
+    const pool = dynamicPool();
+    const submissions = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url.endsWith("/csrf"))
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        assert.equal(url, "/api/admin/builds/worker-pools/mac-prod");
+        assert.equal(options.method, "PUT");
+        assert.equal(options.headers.get("X-CSRF"), "test");
+        const body = JSON.parse(options.body);
+        submissions.push(body);
+        return Response.json({
+            data: { ...body, revision: body.revision + 1 },
+        });
+    });
+    const { state, render } = await mount("WorkerPoolPanel", { pool, now });
+    const change = async (values) => {
+        Object.assign(state.draft.value, values);
+        await state.save();
+    };
+    await change({ fixed: 17 });
+    await change({ fixed: "" });
+    await change({ mode: "AUTO", minimum: 5, maximum: 4 });
+    assert.match(await render(), /常驻实例数不能超过最大实例数/);
+    await change({ minimum: -1 });
+    await change({ minimum: 1, idleSeconds: 29 });
+    await change({ idleSeconds: 600, scaleUpSeconds: 4 });
+    await change({ scaleUpSeconds: 30, cooldownSeconds: 3601 });
+    assert.equal(submissions.length, 0);
+    await change({ cooldownSeconds: 180, minimum: 0, maximum: 8 });
+    assert.deepEqual(submissions[0], {
+        ...pool.policy,
+        mode: "AUTO",
+        minimum: 0,
+        maximum: 8,
+    });
+    await change({ mode: "DRAIN" });
+    assert.deepEqual(submissions[1], {
+        ...submissions[0],
+        revision: 2,
+        mode: "DRAIN",
+    });
+    await change({ mode: "FIXED", fixed: 0 });
+    assert.deepEqual(submissions[2], {
+        ...submissions[1],
+        revision: 3,
+        mode: "FIXED",
+        fixed: 0,
+    });
+    assert.equal(state.dirty.value, false);
+});
+
+test("其他管理员修改策略时保留未提交草稿，禁止覆盖服务器修订", async (t) => {
+    const { reactive, nextTick } = await import("vue");
+    const pool = reactive(dynamicPool());
+    const { state, render } = await mount("WorkerPoolPanel", { pool, now });
+    state.draft.value.fixed = 3;
+    pool.policy = { ...pool.policy, revision: 2, fixed: 4 };
+    await nextTick();
+    assert.match(await render(), /当前编辑内容已保留/);
+    assert.equal(state.draft.value.fixed, 3);
+    const fetch = t.mock.method(globalThis, "fetch", async () =>
+        Response.json({ data: null }),
+    );
+    await state.save();
+    assert.equal(fetch.mock.callCount(), 0);
+    state.reset();
+    assert.equal(state.draft.value.fixed, 4);
+    assert.equal(state.dirty.value, false);
+});

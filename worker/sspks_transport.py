@@ -35,9 +35,10 @@ class WorkerApiError(RuntimeError):
         }
 
 
-def worker_api():
+def worker_api(name=None):
     """Resolve the registered worker and its loopback or HTTPS API origin."""
-    name = os.environ.get("SPK_WORKER_NAME", "spk-worker")
+    if name is None:
+        name = os.environ.get("SPK_WORKER_NAME", "spk-worker")
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
         raise ValueError("Invalid SPK_WORKER_NAME")
     origin = os.environ.get("SPK_WORKER_API_URL")
@@ -54,9 +55,14 @@ def worker_api():
     return name, f"http://127.0.0.1:{int(port)}"
 
 
-def request(password, route, fields=(), timeout=90):
+def request(password, route, fields=(), timeout=90, *, name=None, instance_password=None):
     """Call the worker API without exposing credentials in process arguments."""
-    name, origin = worker_api()
+    name, origin = worker_api(name)
+    config = f'user = "{name}:{password}"\n'
+    if instance_password is not None:
+        if route != "/pool/provision" or not re.fullmatch("[a-f0-9]{64}", instance_password):
+            raise ValueError("Invalid Worker instance provisioning request")
+        config += f'form-string = "password={instance_password}"\n'
     command = [
         "curl",
         "--disable",
@@ -78,7 +84,7 @@ def request(password, route, fields=(), timeout=90):
         command.extend(("--form-string" if field.startswith("resources=") else "--form", field))
     response = subprocess.run(
         command,
-        input=f'user = "{name}:{password}"\n',
+        input=config,
         capture_output=True,
         text=True,
         check=True,
@@ -91,6 +97,8 @@ def request(password, route, fields=(), timeout=90):
         if 200 <= status < 300:
             raise
         result = {}
+    if not isinstance(result, dict):
+        raise ValueError("Unexpected Worker API response")
     if not 200 <= status < 300 or result.get("code") != "0":
         raise WorkerApiError(status, result.get("errorCode"))
     return result["data"]

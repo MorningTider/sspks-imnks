@@ -51,7 +51,9 @@ def check_build_environment():
 
 def worker_state():
     """Use a private state directory and stable ownership label for this worker."""
-    base = Path(tempfile.gettempdir()).resolve()
+    # A managed identity owns its state until it drains. Shared caches and host
+    # measurements still use their normal paths outside the instance directory.
+    base = Path(os.environ.get("SPK_WORKER_INSTANCE_ROOT", tempfile.gettempdir())).resolve()
     identity = f"{os.uname().nodename}\n{os.getuid()}\n{INSTALL_DIR}\n{base}"
     # Keep the original scope for the default worker so upgrades can recover its attempts.
     account = os.environ.get("SPK_WORKER_NAME", "spk-worker")
@@ -176,7 +178,7 @@ def docker_storage(state):
     if os.environ.get("SPK_WORKER_DOCKER_USAGE") != "1":
         return {}
     try:
-        # A fresh process runs on every poll. Keep only the rate limit marker under the worker lock.
+        # Share the rate limit across polls and process restarts under the worker lock.
         marker = state / ".docker-usage"
         if not marker.is_symlink() and marker.is_file() and 0 <= time.time() - marker.stat().st_mtime < 300:
             return {"docker": {"status": "DEFERRED"}}

@@ -50,7 +50,7 @@ stop_service() {
     done
     return 1
 }
-# 可选。池须已用当前版本初始化，启动脚本保持原来的网络、工作目录和既有注册。
+# 可选。目录由 --init-manager 或 --init-pool 初始化，升级只替换受管理的启动片段。
 prepare_pool() {
     [[ -n ${SSPKS_POOL_NAME:-} ]] || return 0
     [[ $SSPKS_POOL_NAME =~ ^[a-z][a-z0-9-]{0,63}$ ]]
@@ -58,26 +58,41 @@ prepare_pool() {
 from pathlib import Path
 import re
 import sys
-from sspks_pool import owned, pool_members
+from sspks_pool import manager_credentials, owned, pool_members
 
 app, name, output = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 pool = app / name
-members = pool_members(pool)
+managed = (pool / "manager-name").exists()
+if managed:
+    manager, password = manager_credentials(pool)
+    variable = "SPK_POOL_MANAGERS"
+    entries = [manager + "=" + password]
+else:
+    members = pool_members(pool)
+    variable = "SPK_WORKER_REGISTRATIONS"
+    entries = [key + "=" + (folder / "worker-password").read_text(encoding="ascii").strip()
+               for key, folder in members.items()]
 owned(pool / "registrations.env", False)
 registration = (pool / "registrations.env").read_text(encoding="ascii").strip()
-prefix = "export SPK_WORKER_REGISTRATIONS="
-if not registration.startswith(prefix) or sorted(registration[len(prefix):].split(",")) != sorted(
-    key + "=" + (folder / "worker-password").read_text(encoding="ascii").strip()
-    for key, folder in members.items()
-):
+prefix = "export " + variable + "="
+if not registration.startswith(prefix) or sorted(registration[len(prefix):].split(",")) != sorted(entries):
     raise SystemExit("Pool registrations do not match private credentials")
 for service, lines in {
     "platform": [
         'pool_entries=$(<"$app/' + name + '/registrations.env")',
-        'export SPK_WORKER_REGISTRATIONS="${SPK_WORKER_REGISTRATIONS:+$SPK_WORKER_REGISTRATIONS,}${pool_entries#*=}"',
+        'pool_entries=${pool_entries#*=}',
+        'case ",${' + variable + ':-}," in',
+        '    *,"$pool_entries",*) ;;',
+        '    *) ' + variable + '="${' + variable + ':+$' + variable + ',}$pool_entries" ;;',
+        'esac',
+        'export ' + variable,
         'unset pool_entries',
     ],
-    "worker": ['export SPK_WORKER_POOL="$app/' + name + '"'],
+    "worker": [
+        'unset SPK_POOL_MANAGERS SPK_WORKER_REGISTRATIONS SPK_WORKER_PASSWORD',
+        'export SPK_WORKER_POOL="$app/' + name + '"',
+        'export SPK_WORKER_POOL_MODE=' + ("managed" if managed else "fixed"),
+    ],
 }.items():
     filename = "run-" + service + ".sh"
     source = (app / filename).read_text()
@@ -90,7 +105,10 @@ for service, lines in {
     with target.open("x", encoding="utf-8") as handle:
         handle.write(re.sub(r"(?m)^exec ", lambda _: block + "exec ", source))
     target.chmod(0o700)
-print("Validated Worker pool size:", len(members))
+if managed:
+    print("Validated Worker pool manager:", manager)
+else:
+    print("Validated Worker pool size:", len(members))
 PY
     /bin/bash -n "$1/run-worker.sh"
     /bin/bash -n "$1/run-platform.sh"

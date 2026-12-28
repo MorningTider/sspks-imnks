@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -15,9 +17,48 @@ import tempfile
 import time
 
 from sspks_core import INSTALL_DIR
+from sspks_monitor import host_id
+from sspks_resources import private_directory
+from sspks_transport import WorkerApiError, request
 
 
 PREFIX = r"[a-z](?:[a-z0-9-]{0,27}[a-z0-9])?"
+INSTANCE = re.compile(r"wi-[0-9a-f]{20}")
+POLL_SECONDS = 5
+CONTROL_ERRORS = (WorkerApiError, OSError, ValueError, KeyError, subprocess.SubprocessError)
+
+
+def init_manager(directory, name):
+    """Only the pool manager is registered at deployment time."""
+    if not re.fullmatch(PREFIX, name) or name == "spk-worker" or INSTANCE.fullmatch(name):
+        raise ValueError("Use a distinct 1 to 29 character lowercase pool name")
+    if not directory.is_absolute() or directory.exists() or directory.is_symlink():
+        raise ValueError("Use a new absolute directory for the pool manager")
+    temporary = Path(tempfile.mkdtemp(dir=directory.parent, prefix=".sspks-manager-"))
+    try:
+        secret = secrets.token_hex(32)
+        for filename, value in (("manager-name", name), ("manager-password", secret),
+                                ("registrations.env", f"export SPK_POOL_MANAGERS={name}={secret}")):
+            with os.fdopen(os.open(temporary / filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+                stream.write(value + "\n")
+        temporary.rename(directory)
+    except BaseException:
+        shutil.rmtree(temporary)
+        raise
+
+
+def manager_credentials(directory):
+    if not directory.is_absolute():
+        raise ValueError("Use an absolute pool manager directory")
+    owned(directory, True)
+    for filename in ("manager-name", "manager-password"):
+        owned(directory / filename, False)
+    name = (directory / "manager-name").read_text(encoding="ascii").strip()
+    password = (directory / "manager-password").read_text(encoding="ascii").strip()
+    if (not re.fullmatch(PREFIX, name) or name == "spk-worker" or INSTANCE.fullmatch(name)
+            or not re.fullmatch("[a-f0-9]{64}", password)):
+        raise ValueError("Invalid pool manager credentials")
+    return name, password
 
 
 def init_pool(directory, count, prefix="worker"):
@@ -81,23 +122,36 @@ def pool_members(directory):
     return members
 
 
-def spawn(name, directory):
+def spawn(name, directory, instance_lock=None):
     env = {**os.environ, "SPK_WORKER_NAME": name, "CREDENTIALS_DIRECTORY": str(directory)}
-    for key in ("SPK_WORKER_POOL", "SPK_WORKER_PASSWORD", "SPK_WORKER_REGISTRATIONS"):
+    for key in ("SPK_WORKER_POOL", "SPK_WORKER_PASSWORD", "SPK_WORKER_REGISTRATIONS",
+                "SPK_POOL_MANAGERS", "SPK_WORKER_POOL_MODE", "SPK_WORKER_INSTANCE_ROOT"):
         env.pop(key, None)
-    return subprocess.Popen([sys.executable, "-B", str(INSTALL_DIR / "build-worker.py")],
-                            stdin=subprocess.DEVNULL, env=env)
+    command = [sys.executable, "-B", str(INSTALL_DIR / "build-worker.py")]
+    if instance_lock is not None:
+        env["SPK_WORKER_INSTANCE_ROOT"] = str(directory)
+        command.extend(("--managed-member", str(os.getpid()), str(instance_lock)))
+    return subprocess.Popen(command, stdin=subprocess.DEVNULL, env=env,
+                            pass_fds=() if instance_lock is None else (instance_lock,))
 
 
-def run_pool(directory, once=False):
+def run_pool(directory, once=False, capacity=None):
     """A second launchd/systemd start must not create another set of pollers."""
-    members = pool_members(directory)
+    mode = os.getenv("SPK_WORKER_POOL_MODE", "fixed")
+    if mode not in ("fixed", "managed") or (mode == "managed" and once):
+        raise ValueError("Use fixed or managed pool mode. --once is limited to fixed pools")
+    if mode == "managed":
+        manager = ManagedPool(directory, capacity)
+    else:
+        members = pool_members(directory)
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
+        if mode == "managed":
+            return manager.run()
         return supervise(members, once)
     finally:
         os.close(descriptor)
@@ -145,16 +199,173 @@ def supervise(members, once):
             time.sleep(.25)
     finally:
         try:
-            for child in children.values():
-                if child.poll() is None:
-                    child.terminate()
-            for child in children.values():
-                try:
-                    child.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+            stop_children(children)
         finally:
             for sig, handler in old.items():
                 signal.signal(sig, handler)
     return int(failed and once)
+
+
+def stop_children(children):
+    """Force only during service shutdown. Never use this path for scaling down."""
+    for child in children.values():
+        if child.poll() is None:
+            child.terminate()
+    for child in children.values():
+        try:
+            child.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+
+def managed_member(parent, descriptor, poll):
+    """Wait for real work in one process. Drain without cancelling an in-flight lease."""
+    os.set_inheritable(descriptor, False)
+    retiring = False
+
+    def drain(*_):
+        nonlocal retiring
+        retiring = True
+
+    def active():
+        # A manager that died cannot authorize another poll.
+        return not retiring and os.getppid() == parent
+
+    signal.signal(signal.SIGUSR1, drain)
+    while active():
+        poll(active)
+        until = time.monotonic() + POLL_SECONDS
+        while active() and time.monotonic() < until:
+            time.sleep(.25)
+
+
+class ManagedPool:
+    """Reconcile an authenticated desired set with actual OS processes, including the empty set."""
+
+    def __init__(self, directory, capacity):
+        self.name, self.password = manager_credentials(directory)
+        self.capacity = capacity
+        key = hashlib.sha256(os.fsencode(directory.resolve())).hexdigest()[:24]
+        self.root = private_directory(Path(tempfile.gettempdir()).resolve() / f"sspks-instances-{os.getuid()}-{key}")
+        self.children = {}
+        self.retiring = set()
+        self.draining = self.stopping = False
+        self.next_warning = 0
+
+    def warn(self, error):
+        if time.monotonic() >= self.next_warning:
+            detail = f"HTTP {error.status}" if isinstance(error, WorkerApiError) else type(error).__name__
+            print(f"Worker pool reconciliation postponed ({detail})", file=sys.stderr, flush=True)
+            self.next_warning = time.monotonic() + 60
+
+    def start(self, name):
+        directory = self.root / name
+        directory.mkdir(mode=0o700)
+        lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # Keep this lock through exec. A new manager must not erase a surviving busy member.
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            secret = secrets.token_hex(32)
+            fd = os.open(directory / "worker-password", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as credential:
+                credential.write(secret + "\n")
+            request(self.password, "/pool/provision", [f"hostId={host_id()}", f"name={name}"],
+                    timeout=5, name=self.name, instance_password=secret)
+            if self.draining or self.stopping:
+                return
+            child = spawn(name, directory, lock)
+            self.children[name] = child
+            pid = os.open(directory / "pid", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(pid, "w", encoding="ascii") as marker:
+                marker.write(str(child.pid))
+        finally:
+            os.close(lock)
+            if name not in self.children:
+                shutil.rmtree(directory)
+
+    def inventory(self):
+        """Reap exited members before reporting. Never adopt or signal an unverified PID."""
+        for name, child in list(self.children.items()):
+            status = child.poll()
+            if status is not None:
+                self.children.pop(name)
+                self.retiring.discard(name)
+                if status:
+                    self.warn(ChildProcessError())
+        running = {name: child.pid for name, child in self.children.items()}
+        for directory in self.root.iterdir():
+            if not INSTANCE.fullmatch(directory.name) or directory.name in self.children:
+                continue
+            owned(directory, True)
+            lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # Orphaned member still executing after an earlier manager died.
+                    owned(directory / "pid", False)
+                    running[directory.name] = int((directory / "pid").read_text(encoding="ascii"))
+                    continue
+                shutil.rmtree(directory)
+            finally:
+                os.close(lock)
+        return running
+
+    def retire(self, wanted):
+        for name in self.children.keys() - wanted - self.retiring:
+            self.children[name].send_signal(signal.SIGUSR1)
+            self.retiring.add(name)
+
+    def reconcile(self, running):
+        values = self.capacity()
+        fields = [f"hostId={host_id()}", "processes=" + ",".join(f"{k}:{v}" for k, v in sorted(running.items()))]
+        fields.extend(f"{k}={v}" for k, v in values.items() if k != "resources")
+        fields.append("resources=" + json.dumps(values["resources"], separators=(",", ":")))
+        result = request(self.password, "/pool", fields, timeout=5, name=self.name)
+        names = result.get("enabled") if isinstance(result, dict) else None
+        if (not isinstance(names, list) or len(names) > 16
+                or any(not isinstance(n, str) or not INSTANCE.fullmatch(n) for n in names)
+                or len(names) != len(set(names))):
+            raise ValueError("Invalid Worker process policy")
+        self.retire(set(names))
+        for name in names:
+            if self.stopping or self.draining:
+                break
+            if name not in running:
+                self.start(name)
+
+    def run(self):
+        def handle_signal(number, frame):
+            if number == signal.SIGUSR1:
+                self.draining = True
+            else:
+                self.stopping = True
+
+        old = {sig: signal.signal(sig, handle_signal)
+               for sig in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT)}
+        next_check = 0
+        try:
+            while not self.stopping:
+                if self.draining:
+                    self.retire(set())
+                if self.draining or time.monotonic() >= next_check:
+                    try:
+                        running = self.inventory()
+                        if self.draining:
+                            if not running:
+                                break
+                        else:
+                            self.reconcile(running)
+                    except CONTROL_ERRORS as error:
+                        self.warn(error)
+                    next_check = time.monotonic() + POLL_SECONDS
+                time.sleep(.25)
+        finally:
+            try:
+                stop_children(self.children)
+                self.inventory()
+            finally:
+                for sig, handler in old.items():
+                    signal.signal(sig, handler)
+        return 0

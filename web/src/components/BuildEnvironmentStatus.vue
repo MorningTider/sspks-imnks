@@ -1,16 +1,21 @@
 <script setup lang="ts">
 import { request } from "../api/request";
 import WorkerFleet from "./WorkerFleet.vue";
+import WorkerPoolPanel from "./WorkerPoolPanel.vue";
 import {
     availableMemory,
     capacity,
     states,
     isStale,
+    poolOffline,
+    shortWorkerName,
 } from "../utils/workerResources";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
     listWorkers,
+    listWorkerPools,
+    type WorkerPool,
     type WorkerStatus,
     getBuildEnvironment,
     type BuildEnvironment,
@@ -47,6 +52,8 @@ const props = withDefaults(
     },
 );
 const workers = ref<WorkerStatus[]>([]);
+const pools = ref<WorkerPool[]>([]);
+const poolFailed = ref(false);
 function stale(worker: WorkerStatus) {
     return isStale(worker, now.value);
 }
@@ -78,10 +85,18 @@ async function refresh() {
     if (pending.value || !props.active) return;
     pending.value = true;
     try {
-        const [env, nodes, notices] = await Promise.allSettled([
+        const workersRequest = listWorkers();
+        const [env, nodes, notices, poolStatus] = await Promise.allSettled([
             getBuildEnvironment(),
-            listWorkers(),
+            workersRequest,
             request<Warning[]>("/api/admin/platform/settings/warnings"),
+            props.management
+                ? listWorkerPools()
+                : workersRequest.then(
+                      (items) =>
+                          items && !items.length ? listWorkerPools() : [],
+                      () => [],
+                  ),
         ]);
         const failures: string[] = [];
         environment.value =
@@ -93,6 +108,14 @@ async function refresh() {
         warnings.value =
             notices.status === "fulfilled" ? (notices.value ?? []) : [];
         if (notices.status === "rejected") failures.push("运行告警");
+        // 暂时无法刷新时保留已有表单，避免丢失正在编辑的扩缩容设置。
+        if (poolStatus.status === "fulfilled" && poolStatus.value) {
+            pools.value = poolStatus.value;
+            poolFailed.value = false;
+        } else {
+            poolFailed.value = true;
+            failures.push("Worker 实例池");
+        }
         errors.value = failures;
         now.value = Date.now();
     } finally {
@@ -137,8 +160,33 @@ onUnmounted(() => window.clearInterval(timer));
             重新读取
         </button>
     </p>
+    <template v-if="management">
+        <WorkerPoolPanel
+            v-for="pool in pools"
+            :key="pool.pool"
+            :pool="pool"
+            :now="now"
+            :unavailable="poolFailed"
+            @saved="refresh"
+        />
+    </template>
+    <template v-else-if="!workers.length && !poolFailed">
+        <p v-for="pool in pools" :key="pool.pool" class="muted">
+            实例池 {{ pool.pool }} ·
+            <template v-if="poolOffline(pool, now)">管理进程离线</template>
+            <template v-else-if="pool.enabled.length"
+                >等待执行实例上报</template
+            >
+            <template v-else-if="pool.members.length">正在排空</template>
+            <template v-else>{{
+                pool.policy.mode === "AUTO"
+                    ? "空闲待命，按需启动"
+                    : "已暂停执行"
+            }}</template>
+        </p>
+    </template>
     <p
-        v-if="environment && (!management || !workers.length)"
+        v-if="environment && !pools.length && (!management || !workers.length)"
         class="environment-status"
     >
         <span>
@@ -195,7 +243,9 @@ onUnmounted(() => window.clearInterval(timer));
         >
         <div v-for="worker in workers" :key="worker.name" class="worker">
             <div class="environment-status">
-                <strong>{{ worker.name }}</strong>
+                <strong :title="worker.name">{{
+                    shortWorkerName(worker.name)
+                }}</strong>
                 <span :class="{ late: stale(worker) }">{{
                     stale(worker) ? "超过 90 秒未上报" : worker.activity
                 }}</span>
@@ -232,6 +282,9 @@ onUnmounted(() => window.clearInterval(timer));
                 </span>
                 <details>
                     <summary>构建配置</summary>
+                    <div v-if="shortWorkerName(worker.name) !== worker.name">
+                        实例 ID <code>{{ worker.name }}</code>
+                    </div>
                     <div class="environment-status">
                         <span
                             >流水线 v{{ worker.schema }} · 执行协议 v{{
@@ -256,7 +309,10 @@ onUnmounted(() => window.clearInterval(timer));
     </section>
     <p
         v-else-if="
-            loaded && !workerFailed && environment?.executor !== 'JAVA_LOCAL'
+            loaded &&
+            !workerFailed &&
+            !pools.length &&
+            environment?.executor !== 'JAVA_LOCAL'
         "
         class="muted"
     >

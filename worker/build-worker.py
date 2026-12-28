@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 import zlib
@@ -82,7 +83,7 @@ from sspks_transport import (
     request,
     send_heartbeats,
 )
-from sspks_pool import init_pool, run_pool
+from sspks_pool import init_manager, init_pool, managed_member, run_pool
 from sspks_monitor import LiveResources, preflight
 from sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
 from sspks_sources import (
@@ -91,7 +92,11 @@ from sspks_sources import (
     restore_source_archive,
 )
 from sspks_workspace import (
+    PreflightFailure,
+    check_build_environment,
+    check_memory_capacity,
     in_worker_workspace,
+    minimum_workspace_bytes,
     remove_scoped_containers,
 )
 from sspks_images import (
@@ -423,13 +428,13 @@ def worker_schema_version():
     return SCRIPT_TOOLS_SCHEMA  # ordinary steps only; the queue excludes BuildKit schemas
 
 
-def main():
+def main(active=None):
     """Run one task and report its SPK or failure."""
     credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "worker-password"
     password = credential.read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
-    in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock),
+    in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock, active),
                         lambda check: report_http_preflight(password, preflight(check)))
 
 
@@ -490,8 +495,33 @@ def worker_capacity(schema):
     return capacity
 
 
-def run_task(password, workspace, lock_fd):
+def pool_capacity():
+    """The supervisor can advertise a host even while no member processes exist."""
+    free = shutil.disk_usage(tempfile.gettempdir()).free
+    minimum = minimum_workspace_bytes()
+    state = "READY"
+    try:
+        check_build_environment()
+        check_memory_capacity()
+        if free < minimum:
+            state = "DISK_LOW"
+    except PreflightFailure as error:
+        state = error.check["state"]
+    schema = worker_schema_version() if state == "READY" else 0
+    capacity = worker_capacity(schema)
+    report = preflight({"state": state})
+    return {"state": state, "resources": report["resources"], "freeBytes": free,
+            "minimumFreeBytes": minimum, "targetPlatform": capacity["targetPlatform"],
+            "hostArchitecture": capacity["hostArchitecture"], "pipelineSchemaVersion": schema,
+            "buildSeconds": capacity["buildLimit"], "clientGiB": capacity["clientLimit"],
+            "builderGiB": capacity["builderLimit"], "executionVersion": capacity["executionVersion"],
+            "offlineImages": str(bool(offline_image_root())).lower()}
+
+
+def run_task(password, workspace, lock_fd, active=None):
     """Claim a task only after the filesystem workspace is available."""
+    if active and not active():
+        return
     if run_image_preparation(password, workspace):
         return
     schema = worker_schema_version()
@@ -500,6 +530,8 @@ def run_task(password, workspace, lock_fd):
     if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
                              f"pipelineSchemaVersion={schema}", "composePipeline=true", "scriptTasks=true", "scriptFileTransfers=true", "scriptValueTransfers=true"))
+    if active and not active():
+        return
     claim = request(password, "/claim", capabilities)
     if claim is None:
         return
@@ -787,16 +819,28 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--local", type=Path, metavar="EXCHANGE")
     mode.add_argument("--init-pool", type=Path, metavar="DIRECTORY", help="Create new per-instance credentials")
+    mode.add_argument("--init-manager", type=Path, metavar="DIRECTORY", help="Create just a pool manager credential")
+    mode.add_argument("--managed-member", type=int, nargs=2, help=argparse.SUPPRESS)
     mode.add_argument("--pool", type=Path, metavar="DIRECTORY", help="Run registered Workers concurrently")
     parser.add_argument("--count", type=int, help="Number of new Worker identities (default 2)")
     parser.add_argument("--prefix", help="Host-specific pool name prefix (default worker)")
     parser.add_argument("--once", action="store_true", help="Poll once per pool member")
     args = parser.parse_args()
-    if (args.count is not None or args.prefix is not None) and not args.init_pool:
-        parser.error("--count and --prefix require --init-pool")
+    if args.count is not None and not args.init_pool:
+        parser.error("--count requires --init-pool")
+    if args.prefix is not None and not (args.init_pool or args.init_manager):
+        parser.error("--prefix requires --init-pool or --init-manager")
+    if args.once and os.environ.get("SPK_WORKER_POOL_MODE") == "managed":
+        parser.error("--once is limited to fixed pools")
     if args.init_pool:
         init_pool(args.init_pool, 2 if args.count is None else args.count,
                   "worker" if args.prefix is None else args.prefix)
+    elif args.init_manager:
+        if not args.prefix:
+            parser.error("--init-manager requires --prefix")
+        init_manager(args.init_manager, args.prefix)
+    elif args.managed_member:
+        managed_member(*args.managed_member, main)
     elif args.local:
         cancelled = threading.Event()
         BUILD_CANCELLED.set(cancelled)
@@ -804,6 +848,6 @@ if __name__ == "__main__":
         in_worker_workspace(lambda workspace, lock: run_local(args.local, workspace, lock),
                             lambda check: report_local_preflight(args.local, preflight(check)))
     elif args.pool or os.environ.get("SPK_WORKER_POOL"):
-        sys.exit(run_pool(args.pool or Path(os.environ["SPK_WORKER_POOL"]), args.once))
+        sys.exit(run_pool(args.pool or Path(os.environ["SPK_WORKER_POOL"]), args.once, pool_capacity))
     else:
         main()

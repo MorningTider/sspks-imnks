@@ -169,6 +169,13 @@ public class BuildEnvironmentMonitor {
                 id));
     }
 
+    /** 移除已销毁的执行身份，避免将残留心跳计为在线实例。 */
+    public void forget(String name) {
+        activities.remove(name);
+        checks.remove(name);
+        decisions.remove(name);
+    }
+
     /** 返回当前进程见过的节点，过期记录由页面单独标明。 */
     public List<Worker> workers() {
         return activities

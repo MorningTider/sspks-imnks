@@ -10,9 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WorkerLaunchTest(unittest.TestCase):
-    def test_macos_launchers_preserve_other_workers_and_reject_credential_drift(self):
+    def prepare(self, app, folder, name):
         script = (ROOT / "deploy/upgrade-macos.sh").read_text()
         setup = script[script.index("prepare_pool() {"):script.index("\nidle\nif [[ -n")]
+        folder.mkdir()
+        command = "set -eu; app=$1; stage=$1; SSPKS_POOL_NAME=$3\n" + setup + '\nprepare_pool "$2"\n'
+        return subprocess.run(["bash", "-c", command, "prepare", app, folder, name],
+                              env={"PATH": os.environ["PATH"]}, capture_output=True, text=True)
+
+    def test_macos_launchers_preserve_other_workers_and_reject_credential_drift(self):
         with tempfile.TemporaryDirectory(prefix="Worker test ") as directory:
             app = Path(directory)
             (app / "venv/bin").mkdir(parents=True)
@@ -25,15 +31,8 @@ class WorkerLaunchTest(unittest.TestCase):
                 (app / f"run-{name}.sh").write_text('#!/bin/bash\nset -eu\napp="$1"\nexec /bin/echo "$' + value + '"\n')
             env = {"PATH": os.environ["PATH"], "SPK_WORKER_REGISTRATIONS": "other=" + "a" * 64}
 
-            def stage(index):
-                folder = app / str(index)
-                folder.mkdir()
-                command = "set -eu; app=$1; stage=$1; SSPKS_POOL_NAME=pool\n" + setup + '\nprepare_pool "$2"\n'
-                return subprocess.run(["bash", "-c", command, "prepare", app, folder],
-                                      env=env, capture_output=True, text=True)
-
             for index in range(2):
-                result = stage(index)
+                result = self.prepare(app, app / str(index), pool.name)
                 self.assertEqual(0, result.returncode, result.stderr)
                 for name in ("platform", "worker"):
                     path = app / str(index) / f"run-{name}.sh"
@@ -45,7 +44,61 @@ class WorkerLaunchTest(unittest.TestCase):
                         self.assertEqual(str(pool), output)
                     path.replace(app / path.name)
             (pool / "registrations.env").write_text("export SPK_WORKER_REGISTRATIONS=bad\n")
-            self.assertNotEqual(0, stage(3).returncode)
+            self.assertNotEqual(0, self.prepare(app, app / "3", pool.name).returncode)
+
+    def test_macos_manager_replaces_static_block_and_keeps_other_hosts(self):
+        with tempfile.TemporaryDirectory(prefix="Pool manager ") as directory:
+            app = Path(directory)
+            (app / "venv/bin").mkdir(parents=True)
+            (app / "venv/bin/python").symlink_to(sys.executable)
+            (app / "runtime").symlink_to(ROOT / "worker")
+            manager = app / "host-control"
+            worker = [sys.executable, "-B", str(app / "runtime/build-worker.py")]
+            subprocess.run([*worker, "--init-manager", manager, "--prefix", "east"], check=True)
+            subprocess.run([*worker, "--init-pool", app / "old", "--count", "1"], check=True)
+            secret = (manager / "manager-password").read_text().strip()
+            prefix = '#!/bin/bash\nset -eu\napp="$1"\nexport SPK_WORKER_API_URL=https://platform.example\n'
+            (app / "run-platform.sh").write_text(prefix +
+                'exec /bin/echo "$SPK_WORKER_REGISTRATIONS" "${SPK_POOL_MANAGERS-}"\n')
+            (app / "run-worker.sh").write_text(prefix +
+                'exec /bin/echo "$SPK_WORKER_POOL" "$SPK_WORKER_POOL_MODE" "$SPK_WORKER_API_URL" '
+                '"${SPK_POOL_MANAGERS-}${SPK_WORKER_PASSWORD-}${SPK_WORKER_REGISTRATIONS-}"\n')
+            env = {"PATH": os.environ["PATH"], "SPK_WORKER_REGISTRATIONS": "other=" + "a" * 64,
+                   "SPK_POOL_MANAGERS": "west=" + "b" * 64, "SPK_WORKER_PASSWORD": "c" * 64}
+            for index, name in enumerate(["old", manager.name, manager.name, "old"]):
+                folder = app / str(index)
+                result = self.prepare(app, folder, name)
+                self.assertNotIn(secret, result.stdout + result.stderr)
+                self.assertEqual(0, result.returncode, result.stderr)
+                for service in ("platform", "worker"):
+                    path = folder / f"run-{service}.sh"
+                    source = path.read_text()
+                    self.assertNotIn(secret, source)
+                    self.assertEqual(1, source.count("# SSPKS pool begin"))
+                    self.assertEqual(0o700, path.stat().st_mode & 0o777)
+                    path.replace(app / path.name)
+                mode = "managed" if name == manager.name else "fixed"
+                output = subprocess.check_output(["bash", app / "run-worker.sh", app], env=env, text=True)
+                self.assertEqual(f"{app / name} {mode} https://platform.example", output.strip())
+                values = subprocess.check_output(["bash", app / "run-platform.sh", app], env=env, text=True)
+                workers, managers = values.split()
+                if mode == "managed":
+                    self.assertEqual(env["SPK_WORKER_REGISTRATIONS"], workers)
+                    self.assertEqual("west=" + "b" * 64 + ",east=" + secret, managers)
+                    duplicate = {**env, "SPK_POOL_MANAGERS": managers}
+                    self.assertEqual(values, subprocess.check_output(["bash", app / "run-platform.sh", app],
+                                                                     env=duplicate, text=True))
+                else:
+                    self.assertTrue(workers.startswith(env["SPK_WORKER_REGISTRATIONS"] + ",worker-1="))
+                    self.assertEqual(env["SPK_POOL_MANAGERS"], managers)
+
+            (manager / "manager-password").chmod(0o644)
+            self.assertNotEqual(0, self.prepare(app, app / "bad-mode", manager.name).returncode)
+            (manager / "manager-password").chmod(0o600)
+            (manager / "registrations.env").write_text("export SPK_POOL_MANAGERS=wrong=" + secret + "\n")
+            failed = self.prepare(app, app / "bad-credentials", manager.name)
+            self.assertNotEqual(0, failed.returncode)
+            self.assertNotIn(secret, failed.stdout + failed.stderr)
 
     def test_macos_pool_removes_private_launchers_on_preflight_error_and_rollback(self):
         script = (ROOT / "deploy/upgrade-macos.sh").read_text()

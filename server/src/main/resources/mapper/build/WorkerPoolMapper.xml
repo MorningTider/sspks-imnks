@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.WorkerPoolMapper">
+    <insert id="register">
+        INSERT INTO spk_worker_pools(pool,host_id,last_seen) VALUES(#{pool},#{host},#{now}) ON CONFLICT DO NOTHING
+    </insert>
+    <select id="find" resultType="com.morningtider.spk.build.entity.WorkerPoolDo">
+        SELECT * FROM spk_worker_pools WHERE pool=#{pool}
+    </select>
+    <select id="all" resultType="com.morningtider.spk.build.entity.WorkerPoolDo">
+        SELECT * FROM spk_worker_pools ORDER BY pool
+    </select>
+    <update id="save">
+        UPDATE spk_worker_pools SET revision=revision+1, mode=#{mode}, fixed=#{fixed}, minimum=#{minimum},
+            maximum=#{maximum}, scale_up_seconds=#{scaleUpSeconds}, idle_seconds=#{idleSeconds},
+            cooldown_seconds=#{cooldownSeconds}, demand_since=0, changed_at=0
+        WHERE pool=#{pool} AND revision=#{revision}
+    </update>
+    <update id="observe">
+        UPDATE spk_worker_pools SET last_seen=#{lastSeen},reason=#{reason},
+            changed_at=#{changedAt},demand_since=#{demandSince} WHERE pool=#{pool}
+    </update>
+    <select id="instances" resultType="com.morningtider.spk.build.entity.WorkerPoolDo$Instance">
+        SELECT name, pid, retiring, last_busy FROM spk_worker_instances WHERE pool=#{pool} ORDER BY created_at,name
+    </select>
+    <select id="credential" resultType="com.morningtider.spk.build.entity.WorkerPoolDo$Credential">
+        SELECT pool, password_hash FROM spk_worker_instances WHERE name=#{name} AND password_hash IS NOT NULL
+    </select>
+    <update id="provision">
+        UPDATE spk_worker_instances SET password_hash=#{hash}
+        WHERE name=#{name} AND pool=#{pool} AND retiring=0 AND pid IS NULL
+    </update>
+    <select id="accepting" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM spk_worker_instances i JOIN spk_worker_pools p ON p.pool=i.pool
+            WHERE i.name=#{name} AND i.retiring=0 AND p.mode!='DRAIN' AND p.last_seen &gt;= #{since})
+    </select>
+    <select id="intents" resultType="string">
+        SELECT intent FROM spk_worker_instances WHERE retiring=0 AND intent IS NOT NULL AND created_at &gt; #{since}
+    </select>
+    <insert id="create">
+        INSERT INTO spk_worker_instances(pool,name,created_at,last_busy,intent) VALUES(#{pool},#{name},#{now},#{now},#{intent})
+    </insert>
+    <update id="report">
+        UPDATE spk_worker_instances SET pid=#{pid},
+            last_busy=CASE WHEN #{busy} THEN #{now} ELSE last_busy END,
+            intent=CASE WHEN #{busy} THEN NULL ELSE intent END WHERE name=#{name}
+    </update>
+    <update id="claimed">
+        UPDATE spk_worker_instances SET last_busy=#{now},intent=NULL WHERE name=#{name}
+    </update>
+    <update id="retire">
+        UPDATE spk_worker_instances SET retiring=1 WHERE name=#{name}
+    </update>
+    <delete id="destroy">
+        DELETE FROM spk_worker_instances WHERE name=#{name} AND retiring=1
+    </delete>
+    <insert id="event">
+        INSERT INTO spk_worker_pool_events(pool,at,action,detail) VALUES(#{pool},#{at},#{action},#{detail})
+    </insert>
+    <delete id="trim">
+        DELETE FROM spk_worker_pool_events WHERE pool=#{pool} AND id &lt; (
+          SELECT id FROM spk_worker_pool_events WHERE pool=#{pool} ORDER BY id DESC LIMIT 1 OFFSET 199)
+    </delete>
+    <select id="events" resultType="com.morningtider.spk.build.entity.WorkerPoolDo$Event">
+        SELECT at,action,detail FROM spk_worker_pool_events WHERE pool=#{pool} ORDER BY id DESC LIMIT 20
+    </select>
+</mapper>

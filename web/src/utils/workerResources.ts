@@ -1,5 +1,6 @@
 import type {
     BuildEnvironmentState,
+    WorkerPool,
     WorkerStatus,
 } from "../api/buildEnvironment";
 
@@ -17,6 +18,14 @@ export const states: Record<BuildEnvironmentState, string> = {
     NO_RESPONSE: "未收到构建工具预检结果",
 };
 const freshnessMs = 90000;
+export function shortWorkerName(name: string) {
+    return /^wi-[a-f0-9]{20}$/.test(name) ? name.slice(0, 11) : name;
+}
+
+export function poolOffline(pool: WorkerPool, now: number) {
+    return !pool.lastSeen || now - pool.lastSeen > 45000;
+}
+
 export function isStale(worker: WorkerStatus, now: number) {
     return !worker.lastSeen || now - worker.lastSeen > freshnessMs;
 }

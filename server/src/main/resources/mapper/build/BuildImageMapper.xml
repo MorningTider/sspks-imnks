@@ -36,14 +36,21 @@
         SET state='FAILED', failure='TIMED_OUT', updated_at=#{now}, lease_until=NULL
         WHERE <include refid="expired"/>
     </update>
-    <select id="next" resultType="com.morningtider.spk.build.entity.BuildImageDo">
+    <sql id="nextCompatible">
         SELECT id, image FROM spk_build_image_preparations
         WHERE state='QUEUED' AND <include refid="targetPlatform"/> = #{platform}
           <if test="!offlineImages">AND image NOT LIKE 'sha256:%'</if>
           AND NOT EXISTS (
             SELECT 1 FROM spk_build_image_preparations WHERE state='RUNNING'
+            <if test="_parameter.containsKey('now')">AND lease_until &gt; #{now}</if>
         )
         ORDER BY updated_at, id LIMIT 1
+    </sql>
+    <select id="next" resultType="com.morningtider.spk.build.entity.BuildImageDo">
+        <include refid="nextCompatible"/>
+    </select>
+    <select id="peek" resultType="com.morningtider.spk.build.entity.BuildImageDo">
+        <include refid="nextCompatible"/>
     </select>
     <update id="claim">
         UPDATE spk_build_image_preparations

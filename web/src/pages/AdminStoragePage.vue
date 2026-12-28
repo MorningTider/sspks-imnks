@@ -283,7 +283,8 @@ onMounted(refresh);
             </div>
             <h3>构建节点</h3>
             <p v-if="!report.nodes.length" class="hint">
-                本次服务启动后尚无节点上报。远程工作区占用及 Docker 缓存未测量。
+                当前无执行实例的存储样本。实例池缩至 0 时，可在「Worker
+                与队列」查看主机状态。
             </p>
             <div v-else class="scroll">
                 <table>

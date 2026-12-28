@@ -17,6 +17,14 @@ public interface BuildImageService {
     Set<String> registries();
 
     /**
+     * 检查在线仓库是否启用或本地归档是否可读，供预估与实际领取共用。
+     *
+     * @param image 镜像完整引用或本地镜像 ID
+     * @return 当前允许预热该镜像时为真
+     */
+    boolean allowed(String image);
+
+    /**
      * 查询最近的缓存任务并更新过期状态。
      *
      * @return 近期缓存任务

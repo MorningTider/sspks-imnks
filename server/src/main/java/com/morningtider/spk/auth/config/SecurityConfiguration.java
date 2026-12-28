@@ -2,7 +2,10 @@ package com.morningtider.spk.auth.config;
 
 import com.morningtider.spk.auth.exception.AuthErrorCode;
 import com.morningtider.spk.auth.exception.AuthException;
+import com.morningtider.spk.build.entity.WorkerPoolDo.Credential;
+import com.morningtider.spk.build.mapper.WorkerPoolMapper;
 import com.morningtider.spk.mcp.controller.PlatformMcpController;
+import jakarta.annotation.Resource;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -46,6 +49,12 @@ public class SecurityConfiguration {
     @Value("${SPK_WORKER_REGISTRATIONS:}")
     private String workerRegistrations;
 
+    @Value("${SPK_POOL_MANAGERS:}")
+    private String poolManagers;
+
+    @Resource
+    private WorkerPoolMapper pools;
+
     /**
      * 限定独立 Worker 凭证只用于无状态的任务领取与回传。
      *
@@ -72,14 +81,15 @@ public class SecurityConfiguration {
             }
             addWorker(workers, encoder, "spk-worker", workerPassword);
         }
+        Set<String> secrets = new HashSet<>();
+        secrets.add(workerPassword);
         if (!workerRegistrations.isBlank()) {
-            Set<String> secrets = new HashSet<>();
-            secrets.add(workerPassword);
             for (String registration : workerRegistrations.split(",", -1)) {
                 String[] entry = registration.strip().split("=", -1);
                 if (entry.length != 2 ||
                     !entry[0].matches("[a-z][a-z0-9-]{0,31}") ||
                     "spk-worker".equals(entry[0]) ||
+                    entry[0].matches("wi-[0-9a-f]{20}") ||
                     workers.userExists(entry[0]) ||
                     !entry[1].matches("[0-9a-f]{64}") ||
                     !secrets.add(entry[1])) {
@@ -88,12 +98,47 @@ public class SecurityConfiguration {
                 addWorker(workers, encoder, entry[0], entry[1]);
             }
         }
-        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(workers);
+        Set<String> managers = new HashSet<>();
+        if (!poolManagers.isBlank()) {
+            for (String registration : poolManagers.split(",", -1)) {
+                String[] entry = registration.strip().split("=", -1);
+                if (entry.length != 2 ||
+                    !entry[0].matches("[a-z](?:[a-z0-9-]{0,27}[a-z0-9])?") ||
+                    entry[0].matches("wi-[0-9a-f]{20}") ||
+                    workers.userExists(entry[0]) ||
+                    !entry[1].matches("[0-9a-f]{64}") ||
+                    !secrets.add(entry[1])) {
+                    throw new AuthException(AuthErrorCode.INVALID_WORKER_REGISTRATIONS);
+                }
+                managers.add(entry[0]);
+                workers.createUser(User.withUsername(entry[0])
+                        .password(encoder.encode(entry[1]))
+                        .roles("POOL_MANAGER")
+                        .build());
+            }
+        }
+        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(name -> {
+                if (!managers.isEmpty() && name.matches("wi-[0-9a-f]{20}")) {
+                    Credential credential = pools.credential(name);
+                    if (credential != null &&
+                        managers.contains(credential.pool())) {
+                        return User.withUsername(name)
+                            .password(credential.passwordHash())
+                            .roles("WORKER")
+                            .build();
+                    }
+                }
+                return workers.loadUserByUsername(name);
+            });
         provider.setPasswordEncoder(encoder);
         return http
             .authenticationManager(new ProviderManager(provider))
             .authorizeHttpRequests(auth ->
                 auth
+                    .requestMatchers(HttpMethod.POST,
+                        "/api/worker/builds/pool",
+                        "/api/worker/builds/pool/provision")
+                    .hasRole("POOL_MANAGER")
                     .requestMatchers(HttpMethod.POST,
                         "/api/worker/builds/claim",
                         "/api/worker/builds/preflight",

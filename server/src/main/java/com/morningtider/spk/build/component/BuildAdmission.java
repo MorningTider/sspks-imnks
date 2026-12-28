@@ -12,6 +12,7 @@ import com.morningtider.spk.build.entity.BuildReservationDo.Usage;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildReservationMapper;
+import com.morningtider.spk.build.mapper.WorkerPoolMapper;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy;
@@ -40,6 +41,9 @@ public class BuildAdmission {
     private BuildReservationMapper reservations;
 
     @Resource
+    private WorkerPoolMapper pools;
+
+    @Resource
     private BuildPipelineMapper pipelines;
 
     @Resource
@@ -57,7 +61,8 @@ public class BuildAdmission {
         String worker,
         Scheduling status) {}
 
-    private record Demand(long memory, int cpu, long disk, String basis) {}
+    /** 领取与扩容预估共用同一份单任务资源需求。 */
+    record Demand(long memory, int cpu, long disk, String basis) {}
 
     /**
      * 按兼容队列的顺序尝试，允许轻任务越过当前资源不够的重任务。
@@ -93,22 +98,25 @@ public class BuildAdmission {
         Resources host = check == null ? null : check.resources();
         String hostId = host == null ? null : host.hostId();
         Usage usage = reservations.usage(hostId, worker, now);
-        String pause = pressure(settings, check, host, usage);
+        String pause = pressure(settings,
+            check,
+            host,
+            usage,
+            settings.resourceScheduling());
         if (pause != null) {
             monitor.scheduling(worker,
                 status(settings, usage, null, pause, false));
             return null;
         }
         Scheduling first = null;
+        BuildCapacity capacity = monitor.capacity(worker);
         int offset = 0;
         List<BuildTaskDo> batch;
         do {
             batch = tasks.apply(offset);
             for (int i = 0; i < (image ? 1 : batch.size()); i++) {
                 BuildTaskDo task = image ? null : batch.get(i);
-                Demand demand = image
-                    ? new Demand(512 * MIB, 500, GIB, "镜像预热")
-                    : estimate(task, worker, settings.runtime());
+                Demand demand = estimate(task, capacity, settings.runtime());
                 String reason = settings.resourceScheduling()
                     ? insufficient(settings, check, host, usage, demand)
                     : null;
@@ -159,13 +167,24 @@ public class BuildAdmission {
             task == null ? "" : task.basis());
     }
 
-    private String pressure(AutomationSettings settings,
+    /** 只读检查实例、宿主和全局的领取条件。启动新进程时始终要求实测资源足够。 */
+    String pressure(AutomationSettings settings,
+        Check check,
+        Resources host,
+        Usage usage,
+        boolean requireResources) {
+        if (usage.owned() > 0) return "当前节点已有有效租约";
+        if (usage.running() >= settings.maxConcurrentBuilds()) return "已达到全局并发上限";
+        if (!requireResources) return null;
+        if (usage.sameHost() >= settings.maxBuildsPerHost()) return "已达到本机并发上限";
+        return resourcePressure(settings, check, host, usage);
+    }
+
+    /** 常驻进程启动也要验证采样和剩余资源，但不占用构建并发名额。 */
+    String resourcePressure(AutomationSettings settings,
         Check check,
         Resources host,
         Usage usage) {
-        if (usage.owned() > 0) return "当前节点已有有效租约";
-        if (usage.running() >= settings.maxConcurrentBuilds()) return "已达到全局并发上限";
-        if (!settings.resourceScheduling()) return null;
         if (check == null ||
             check.state() != State.READY ||
             host == null ||
@@ -182,7 +201,6 @@ public class BuildAdmission {
             return "等待有效的宿主和 Docker 资源采样";
         }
         if (usage.unknown() > 0) return "等待未上报宿主的旧租约结束";
-        if (usage.sameHost() >= settings.maxBuildsPerHost()) return "已达到本机并发上限";
         if (host.cpuPercent() >= settings.cpuPressurePercent()) return "宿主 CPU 繁忙，负载下降后自动恢复";
         if (host.dockerCpuPercent() >= settings.cpuPressurePercent()) return "Docker CPU 繁忙，负载下降后自动恢复";
         if (host.availableBytes() <= settings.memoryHeadroomMiB() * MIB) return "宿主可用内存已达保留线";
@@ -191,7 +209,8 @@ public class BuildAdmission {
         return null;
     }
 
-    private String insufficient(AutomationSettings settings,
+    /** 应用当前有效预留和最新实测占用，返回阻塞原因。 */
+    String insufficient(AutomationSettings settings,
         Check check,
         Resources host,
         Usage usage,
@@ -218,9 +237,11 @@ public class BuildAdmission {
         return null;
     }
 
-    private Demand estimate(BuildTaskDo task,
-        String worker,
+    /** 与独立预热的领取约定一致，空任务代表镜像预热。 */
+    Demand estimate(BuildTaskDo task,
+        BuildCapacity capacity,
         RuntimePolicy policy) {
+        if (task == null) return new Demand(512 * MIB, 500, GIB, "镜像预热");
         List<BuildPipelineStageDto> stages =
             task.getPipelineRevisionId() == null
                 ? List.of()
@@ -235,7 +256,6 @@ public class BuildAdmission {
                 step.cpuPercent() == null ? 1000 : step.cpuPercent() * 10;
             if ("buildkit-shell".equals(step.executor())) {
                 buildkit = true;
-                BuildCapacity capacity = monitor.capacity(worker);
                 int limit =
                     policy.builderGiB() != null
                         ? policy.builderGiB()
@@ -283,6 +303,9 @@ public class BuildAdmission {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void reserve(Decision decision, String lease, String imageId) {
+        if (decision.worker().matches("wi-[0-9a-f]{20}")) {
+            pools.claimed(decision.worker(), System.currentTimeMillis());
+        }
         String attempt = WorkerLease.token(lease);
         if (imageId == null) reservations.reserve(attempt, decision.budget());
         else reservations.reserveImage(imageId, attempt, decision.budget());

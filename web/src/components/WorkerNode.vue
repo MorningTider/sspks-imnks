@@ -6,6 +6,7 @@ import {
     cpu,
     isStale,
     outdatedCheck,
+    shortWorkerName,
     states,
 } from "../utils/workerResources";
 import PlatformDateTime from "./PlatformDateTime.vue";
@@ -21,7 +22,9 @@ const currentHost = computed(() => sample.value?.hostId && !delayed.value);
 <template>
     <div class="node">
         <div class="identity">
-            <strong>{{ worker.name }}</strong>
+            <strong :title="worker.name">{{
+                shortWorkerName(worker.name)
+            }}</strong>
             <span class="activity" :class="{ late: offline }">{{
                 !worker.lastSeen
                     ? "未收到通信记录"
@@ -55,6 +58,9 @@ const currentHost = computed(() => sample.value?.hostId && !delayed.value);
             </template>
             <details>
                 <summary>构建配置</summary>
+                <div v-if="shortWorkerName(worker.name) !== worker.name">
+                    实例 ID <code>{{ worker.name }}</code>
+                </div>
                 <div>宿主 {{ worker.hostArchitecture || "未上报" }}</div>
                 <div v-if="worker.checkedAt">
                     最近上报 <PlatformDateTime :value="worker.checkedAt" />

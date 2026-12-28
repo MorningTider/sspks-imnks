@@ -84,3 +84,57 @@ export interface WorkerStatus {
 export function listWorkers() {
     return request<WorkerStatus[]>("/api/admin/builds/workers");
 }
+
+export interface WorkerPoolPolicy {
+    revision: number;
+    mode: "FIXED" | "AUTO" | "DRAIN";
+    fixed: number;
+    minimum: number;
+    maximum: number;
+    scaleUpSeconds: number;
+    idleSeconds: number;
+    cooldownSeconds: number;
+}
+
+export interface PoolMember {
+    name: string;
+    pid: number | null;
+    busy: boolean;
+}
+
+export interface WorkerPool {
+    pool: string;
+    hostId: string;
+    targetPlatform: string | null;
+    resources: WorkerResources | null;
+    lastSeen: number;
+    capacity: number;
+    enabled: string[];
+    members: PoolMember[];
+    events: { at: number; action: string; detail: string }[];
+    reason: string;
+    policy: WorkerPoolPolicy;
+}
+
+const poolsPath = "/api/admin/builds/worker-pools";
+export async function listWorkerPools() {
+    try {
+        return await request<WorkerPool[]>(poolsPath);
+    } catch (error) {
+        // 旧版工作台仅有 Worker 心跳接口。
+        if (error instanceof Error && "status" in error && error.status === 404)
+            return [];
+        throw error;
+    }
+}
+
+export function saveWorkerPool(pool: string, policy: WorkerPoolPolicy) {
+    return request<WorkerPoolPolicy>(
+        poolsPath + "/" + encodeURIComponent(pool),
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(policy),
+        },
+    );
+}

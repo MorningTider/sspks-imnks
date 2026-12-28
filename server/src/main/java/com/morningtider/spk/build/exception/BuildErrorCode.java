@@ -221,6 +221,12 @@ public enum BuildErrorCode implements ServiceCode {
     BUILD_REPLAY_REQUIRED("0040077",
         HttpStatus.CONFLICT,
         "此修复修订缺少有效的试构建证据，请检查试构建结果、原任务和 Git 凭据绑定"),
+    BUILD_POOL_INVALID("0040091",
+        HttpStatus.BAD_REQUEST,
+        "主机注册信息、进程状态或伸缩参数无效，请检查配置"),
+    BUILD_POOL_STALE("0040092",
+        HttpStatus.CONFLICT,
+        "主机绑定或实例状态已变化，请重新同步"),
     BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");
