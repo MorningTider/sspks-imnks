@@ -5,6 +5,7 @@ import {
     diagnoseLog,
     indexBuildLog,
     nextLogError,
+    preferredLogError,
     stageRange,
 } from "../utils/buildLog";
 import PlatformDateTime from "./PlatformDateTime.vue";
@@ -164,28 +165,25 @@ const failureName = computed(
 );
 // 仅把实际失败阶段内的报错作为首选。较早阶段可能已有成功的自动重试。
 const failureRange = computed(() => {
-    if (
-        query.value ||
-        !failureStage.value ||
-        (phase.value && phase.value !== failureStage.value)
-    )
+    if (query.value || (phase.value && phase.value !== failureStage.value))
         return;
-    const [start, end] = stageRange(logIndex.value.lines, failureStage.value);
-    if (start < end) return { start, end };
+    const lines = logIndex.value.lines;
+    if (failureStage.value) {
+        const [start, end] = stageRange(lines, failureStage.value);
+        if (start < end) return { start, end };
+    }
+    // 日志尾部可能已经截掉阶段标题。仅在完全没有阶段分隔时按整段定位。
+    if (
+        !phase.value &&
+        lines.length &&
+        !lines.some((line) => /^--- /.test(line))
+    )
+        return { start: 0, end: lines.length };
 });
 const diagnostic = computed(() => {
-    if (query.value || selectedStatus.value !== "FAILED") return;
+    if (selectedStatus.value !== "FAILED") return;
     const range = failureRange.value;
-    if (
-        !range &&
-        (phase.value || logIndex.value.lines.some((line) => /^--- /.test(line)))
-    )
-        return;
-    return diagnoseLog(
-        logIndex.value.lines,
-        range?.start ?? 0,
-        range?.end ?? logIndex.value.lines.length,
-    );
+    if (range) return diagnoseLog(logIndex.value.lines, range.start, range.end);
 });
 const cache = computed(() => cacheReport(logIndex.value.lines));
 function locateDiagnosis() {
@@ -194,12 +192,7 @@ function locateDiagnosis() {
 }
 const firstProblem = computed(() => {
     const range = failureRange.value;
-    if (range)
-        return errors.value.find(
-            (i) =>
-                logLines.value[i] >= range.start &&
-                logLines.value[i] < range.end,
-        );
+    if (range) return preferredLogError(logIndex.value, range);
 });
 const pageCount = computed(() =>
     Math.ceil(logLines.value.length / linesPerPage),
@@ -334,6 +327,9 @@ const previewTruncated = computed(
         !readingArchive.value &&
         preview.value?.includes("[Earlier build output omitted]"),
 );
+const lineScope = computed(() =>
+    readingArchive.value ? "归档" : previewTruncated.value ? "尾部预览" : "",
+);
 const archiveTruncated = computed(() =>
     archive.value?.includes("[Log archive reached"),
 );
@@ -374,7 +370,8 @@ watch([attempt, phase, query, archive, showContext], () => {
         if (firstProblem.value != null) return focusLine(firstProblem.value);
         if (failureRange.value)
             return focusLine(phase.value ? 0 : failureRange.value.start);
-        if (errors.value.length) return focusLine(errors.value[0]);
+        const fallback = preferredLogError(logIndex.value);
+        if (fallback != null) return focusLine(fallback);
     }
     void nextTick(() => code.value?.moveTo(following.value ? "bottom" : "top"));
 });
@@ -743,7 +740,7 @@ onUnmounted(() => {
                     @click="locateDiagnosis"
                 >
                     <strong
-                        >疑似{{ diagnostic.category }} · 第
+                        >疑似{{ diagnostic.category }} · {{ lineScope }}第
                         {{ diagnostic.line + 1 }} 行</strong
                     >
                     <span>{{ diagnostic.suggestion }}</span>
@@ -763,7 +760,8 @@ onUnmounted(() => {
                                 :title="logIndex.lines[logLines[firstProblem]]"
                                 @click="focusLine(firstProblem)"
                             >
-                                第 {{ logLines[firstProblem] + 1 }} 行 ·
+                                {{ lineScope }}第
+                                {{ logLines[firstProblem] + 1 }} 行 ·
                                 {{
                                     logIndex.lines[
                                         logLines[firstProblem]

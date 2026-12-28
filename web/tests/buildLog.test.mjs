@@ -1,12 +1,188 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
 import {
     indexBuildLog,
     nextLogError,
     combineSourceFailures,
     phaseOutput,
     stageRange,
+    logLevel,
+    diagnoseLog,
+    preferredLogError,
 } from "../src/utils/buildLog.ts";
+
+test("CMake 可选能力探测仅作为信息，保留真正的配置和编译错误", () => {
+    for (const line of [
+        "-- Performing Test HAVE_NDIR_H - Failed",
+        "#23 12.37 -- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed",
+        " 1.190 -- Performing Test HAVE_TIMEOUT - Failed",
+        "-- Check size of __int64 - failed",
+        "-- Looking for ENOTFOUND - not found",
+    ]) {
+        assert.equal(logLevel(line), "info", line);
+        assert.equal(diagnoseLog([line], 0, 1), undefined);
+    }
+    for (const line of [
+        "CMake Error at CMakeLists.txt:15 (message):",
+        "#8 2.7 -- Configuring incomplete, errors occurred!",
+        "-- Performing Test HAVE_OPTION - Failed: fatal error",
+        "src/test.c:42:5: error: unknown type name",
+        "1/1 Test #1: integration ............***Failed",
+    ])
+        assert.equal(logLevel(line), "error", line);
+});
+
+test("资源清单和 APT 警告不干扰后续异常定位，真正的权限错误保留", () => {
+    const lines = [
+        "#13 25.11 dist/assets/usePermissions-DtUgnP9I.js  0.46 kB │ gzip:  0.28 kB",
+        "#13 25.11 dist/assets/source-errors-BZgLRUxb.js  0.67 kB │ gzip:  0.39 kB",
+        "assets/timeout.css  1.23 kB",
+        "#9 27.91 W: Download is performed unsandboxed as root - pkgAcquire::Run (13: Permission denied)",
+        "Traceback (most recent call last):",
+        "TimeoutError: The read operation timed out",
+    ];
+    const data = indexBuildLog(lines.join("\n"), "");
+    assert.deepEqual(data.warnings, [3]);
+    assert.deepEqual(data.errors, [4, 5]);
+    assert.equal(preferredLogError(data), 5);
+    assert.equal(diagnoseLog(lines, 0, lines.length).line, 5);
+    assert.equal(diagnoseLog(["usePermissions"], 0, 1), undefined);
+    for (const message of [
+        "#11 3.51 E: permission denied",
+        "error: EPERM opening dist/assets/errors.js",
+        "dist/assets/errors.js: EACCES",
+    ]) {
+        assert.equal(logLevel(message), "error");
+        assert.equal(diagnoseLog([message], 0, 1).category, "文件权限");
+    }
+});
+
+test("按失败阶段和原始行号定位 Python 网络异常，跳过回溯头和退出汇总", () => {
+    for (const failure of [
+        "TimeoutError: The read operation timed out",
+        "urllib.error.URLError: <urlopen error [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol (_ssl.c:1011)>",
+    ]) {
+        const lines = [
+            "--- fetch-source ---",
+            "fatal: earlier retry",
+            "--- custom-stage-1 ---",
+            ...Array(1141).fill(
+                "#20 1.8 -- Performing Test HAVE_NDIR_H - Failed",
+            ),
+            "Traceback (most recent call last):",
+            "    urllib.request.urlopen(url, timeout=60)",
+            "    return opener.open(url, data, timeout)",
+            failure,
+            "Build container failed: false 1 (docker start: 1).",
+            "Build abc stage=custom-stage-1 failed (CalledProcessError)",
+        ];
+        const [start, end] = stageRange(lines, "custom-stage-1");
+        const diagnosis = diagnoseLog(lines, start, end);
+        assert.equal(diagnosis.category, "网络连接");
+        assert.equal(diagnosis.line + 1, 1148);
+        for (const phase of ["", "custom-stage-1"]) {
+            const data = indexBuildLog(lines.join("\n"), "", false, phase);
+            const chosen = preferredLogError(data, { start, end });
+            assert.equal(data.matches[chosen] + 1, 1148);
+            assert.ok(data.errors.includes(chosen));
+            assert.equal(data.matches[data.errors.at(-1)], lines.length - 1);
+        }
+    }
+});
+
+test("BuildKit 和 Worker 退出汇总只作后备定位，命令内的报错处理不参与诊断", () => {
+    const summaries = [
+        '#13 ERROR: process "/bin/sh -c echo EACCES" did not complete successfully: exit code: 1',
+        "ERROR: failed to build: failed to solve: process did not complete successfully: exit code: 1",
+        "Build container failed: false 1 (docker start: 1).",
+        "Build abc stage=custom-stage-1 failed (CalledProcessError)",
+    ];
+    assert.equal(diagnoseLog(summaries, 0, summaries.length), undefined);
+    for (const summary of summaries) {
+        assert.equal(preferredLogError(indexBuildLog(summary, "")), 0);
+        const data = indexBuildLog(
+            [
+                summary,
+                " > [app 1/3] RUN echo failed",
+                "CMake Error: missing input",
+            ].join("\n"),
+            "",
+        );
+        assert.deepEqual(data.errors, [0, 2]);
+        assert.equal(preferredLogError(data), 2);
+    }
+    assert.equal(preferredLogError(indexBuildLog("ok", "")), undefined);
+});
+
+test("阶段预览与带行号日志都不标红探测，截断预览和归档分别定位同一故障", async (t) => {
+    const vite = await createServer({
+        root: fileURLToPath(new URL("../", import.meta.url)),
+        server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+        optimizeDeps: { noDiscovery: true },
+    });
+    t.after(() => vite.close());
+    const { default: Code } = await vite.ssrLoadModule(
+        "/src/components/TraceCode.vue",
+    );
+    const { default: Monitor } = await vite.ssrLoadModule(
+        "/src/components/WorkflowBuildMonitor.vue",
+    );
+    const probe = "-- Performing Test HAVE_NDIR_H - Failed";
+    for (const lineNumbers of [undefined, [1]]) {
+        const html = await renderToString(
+            h(Code, { text: probe, label: "阶段日志", lineNumbers }),
+        );
+        assert.ok(html.includes(probe));
+        assert.doesNotMatch(html, /token-error|data-level="error"/);
+    }
+    const tail = [
+        ...Array(1145).fill(probe),
+        "Traceback (most recent call last):",
+        "TimeoutError: The read operation timed out",
+        "Build container failed: false 1 (docker start: 1).",
+        "Build abc stage=custom-stage-1 failed (CalledProcessError)",
+    ];
+    const output = ["[Earlier build output omitted]", ...tail].join("\n");
+    const archive = [
+        "--- custom-stage-1 ---",
+        // 下载进度用回车覆盖同一行，工作台只为 LF 和 CRLF 增加行号。
+        "progress\r".repeat(105) + "done\r",
+        ...Array(5291).fill("ok"),
+        ...tail,
+    ].join("\n");
+    for (const location of ["尾部预览第 1148 行", "归档第 6440 行"]) {
+        const panel = {
+            ...Monitor,
+            setup(props, context) {
+                const state = Monitor.setup(props, context);
+                state.logs.value = [{ attemptId: "a", output }];
+                state.attempt.value = "a";
+                if (location.startsWith("归档")) state.archive.value = archive;
+                return state;
+            },
+        };
+        const html = await renderToString(
+            h(panel, {
+                buildId: "abc",
+                initialTask: {
+                    id: "abc",
+                    state: "FAILED",
+                    failureStage: "custom-stage-1",
+                },
+            }),
+        );
+        assert.ok(html.includes("疑似网络连接 · " + location));
+        assert.ok(
+            html.includes(
+                location + " · TimeoutError: The read operation timed out",
+            ),
+        );
+    }
+});
 
 test("跳过超时配置，先定位 Git 的非零退出行", () => {
     const { errors } = indexBuildLog(

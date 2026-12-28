@@ -45,8 +45,40 @@ export const failurePattern =
 
 export function isBuildInstruction(line: string) {
     // BuildKit 回显的 Dockerfile 可能含有错误处理脚本，实际输出另起一行。
-    return /^\s*#\d+\s+\[[^\]]+\]\s+(?:RUN|COPY|ADD|ENV|CMD|ENTRYPOINT|ARG)\b/i.test(
+    return /^\s*(?:#\d+|>)\s+\[[^\]]+\]\s+(?:RUN|COPY|ADD|ENV|CMD|ENTRYPOINT|ARG)\b/i.test(
         line,
+    );
+}
+
+// BuildKit 在普通输出前加步骤编号和用时，在末尾重放时只保留用时。
+function stepMessage(line: string) {
+    return line.trim().replace(/^(?:#\d+\s+)?(?:\d+(?:\.\d+)?s?\s+)?/, "");
+}
+
+// CMake 以失败的探测选择兼容实现。仅匹配完整探测结果，保留 CMake Error 等实际构建错误。
+function isBuildReport(line: string) {
+    return (
+        (line.includes("--") &&
+            /^--\s+(?:Performing Test \S+|Check size of .+|Looking for .+) - (?:Failed|not found)$/i.test(
+                stepMessage(line),
+            )) ||
+        // 静态资源大小清单中的文件名可能含有 errors、timeout 等单词。
+        (line.includes("B") &&
+            /^\S+\.[\w.-]+\s+[\d,.]+ [kMGT]?i?B(?:\s+[│|]\s+gzip:\s+[\d,.]+ [kMGT]?i?B)?$/.test(
+                stepMessage(line),
+            ))
+    );
+}
+
+function isExitSummary(message: string) {
+    return (
+        /^Build \S+ stage=[\w.-]+ failed \(\w+\)$/.test(message) ||
+        /^Build container failed: (?:true|false) \d+ \(docker start: \d+\)\.$/.test(
+            message,
+        ) ||
+        /^(?:ERROR:\s*)?(?:failed to build:\s*)?(?:failed to solve:\s*)?process\b.*did not complete successfully:\s*exit code:?\s*\d+$/i.test(
+            message,
+        )
     );
 }
 
@@ -67,6 +99,10 @@ export const levelNames = {
 export function logLevel(line: string): keyof typeof levelNames {
     if (/^--- .+ ---\s*$/.test(line) || isBuildInstruction(line))
         return "phase";
+    if (isBuildReport(line)) return "info";
+    // APT 的 W: 可能包含 Permission denied 等警告详情。
+    if (line.includes("W:") && stepMessage(line).startsWith("W: "))
+        return "warning";
     const message = line.replace(zeroResult, "");
     if (failurePattern.test(message)) return "error";
     if (warningPattern.test(message)) return "warning";
@@ -138,6 +174,29 @@ export function indexBuildLog(
     return { lines, matches, errors, warnings, hits, count };
 }
 
+export function preferredLogError(
+    index: ReturnType<typeof indexBuildLog>,
+    range?: { start: number; end: number },
+) {
+    let fallback: number | undefined;
+    let stack = false;
+    for (const position of index.errors) {
+        const line = index.matches[position];
+        if (range && line < range.start) continue;
+        if (range && line >= range.end) break;
+        const message = stepMessage(index.lines[line]);
+        // 汇总和回溯仍可通过“下一处报错”查看。回溯中的源码也可能含有 timeout 等参数名。
+        if (message === "Traceback (most recent call last):") stack = true;
+        else if (
+            !isExitSummary(message) &&
+            (!stack || /^[\w.]*(?:Error|Exception):/.test(message))
+        )
+            return position;
+        fallback ??= position;
+    }
+    return fallback;
+}
+
 export function nextLogError(
     errors: number[],
     current: number | undefined,
@@ -162,7 +221,7 @@ const diagnostics: [RegExp, string, string][] = [
         "核对容器内存上限、构建并发和主机可用内存。",
     ],
     [
-        /EACCES|EPERM|permission denied|read-only file system|权限不足/i,
+        /\b(?:EACCES|EPERM)\b|permission denied|read-only file system|权限不足/i,
         "文件权限",
         "检查工作目录的属主、挂载读写权限和执行权限。",
     ],
@@ -177,7 +236,7 @@ const diagnostics: [RegExp, string, string][] = [
         "查看上游配额和下次自动补查时间。",
     ],
     [
-        /could not resolve host|ENOTFOUND|ECONN(?:RESET|REFUSED)|ETIMEDOUT|EAI_AGAIN|timed out|network is unreachable|TLS handshake|连接超时/i,
+        /could not resolve host|ENOTFOUND|ECONN(?:RESET|REFUSED)|ETIMEDOUT|EAI_AGAIN|timed out|network is unreachable|TLS handshake|UNEXPECTED_EOF_WHILE_READING|EOF occurred in violation of protocol|连接超时/i,
         "网络连接",
         "检查 Worker 的域名解析、代理、出口规则和上游可用性。",
     ],
@@ -206,8 +265,12 @@ const diagnostics: [RegExp, string, string][] = [
 export function diagnoseLog(lines: string[], start: number, end: number) {
     for (let i = start; i < end; i++) {
         const line = lines[i];
-        if (!line || isBuildInstruction(line) || logLevel(line) === "success")
+        if (!line) continue;
+        const level = logLevel(line);
+        if (level === "phase" || level === "success" || level === "warning")
             continue;
+        if (level === "info" && isBuildReport(line)) continue;
+        if (level === "error" && isExitSummary(stepMessage(line))) continue;
         const match = diagnostics.find(([rule]) => rule.test(line));
         if (match) return { line: i, category: match[1], suggestion: match[2] };
     }

@@ -52,7 +52,6 @@ function tokensFor(value: string, pattern = logTokens) {
     );
 }
 
-const tokens = computed(() => tokensFor(props.text));
 const rows = computed(() => {
     const pattern = literalSearch(props.search ?? "");
     return props.text.split("\n").map((line) => {
@@ -79,6 +78,13 @@ const rows = computed(() => {
         return { parts, level };
     });
 });
+const tokens = computed(() =>
+    props.language === "json"
+        ? tokensFor(props.text)
+        : rows.value.flatMap((row, index) =>
+              index ? [{ text: "\n" }, ...row.parts] : row.parts,
+          ),
+);
 const viewport = ref<HTMLPreElement>();
 function moveTo(target: "top" | "bottom" | number) {
     const el = viewport.value;
