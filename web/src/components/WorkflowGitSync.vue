@@ -204,7 +204,13 @@ function push() {
 .destination {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+    align-items: end;
     gap: 12px;
+}
+.destination label {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
 }
 .approval {
     display: flex;
@@ -222,5 +228,6 @@ function push() {
 .git-sync pre {
     overflow: auto;
     max-height: 22rem;
+    white-space: pre-wrap;
 }
 </style>

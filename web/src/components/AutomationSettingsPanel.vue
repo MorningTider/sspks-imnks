@@ -308,7 +308,12 @@ onMounted(load);
         <header>
             <h2>{{ automationSections[scope] }}</h2>
             <span v-if="policy">修订 {{ policy.revision }}</span>
-            <button type="button" :disabled="busy" @click="load">
+            <button
+                class="secondary"
+                type="button"
+                :disabled="busy"
+                @click="load"
+            >
                 重新载入
             </button>
         </header>
@@ -641,22 +646,25 @@ onMounted(load);
                     <button class="primary" type="submit">
                         {{ presetsOnly ? "保存预设" : "保存策略" }}
                     </button>
-                    <template v-if="policy.revision > 1"
-                        ><label
-                            >{{ presetsOnly ? "预设修订" : "历史修订"
-                            }}<input
+                    <div v-if="policy.revision > 1" class="revision-picker">
+                        <label>
+                            {{ presetsOnly ? "预设修订" : "历史修订" }}
+                            <input
                                 type="number"
                                 v-model.number="prior"
                                 min="1"
-                                :max="policy.revision - 1" /></label
-                        ><button
+                                :max="policy.revision - 1"
+                            />
+                        </label>
+                        <button
+                            class="secondary"
                             type="button"
                             :disabled="!prior || prior >= policy.revision"
                             @click="restore"
                         >
                             载入修订
-                        </button></template
-                    >
+                        </button>
+                    </div>
                 </footer>
             </fieldset>
         </form>
@@ -700,10 +708,14 @@ summary {
 }
 .fields {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
     align-items: end;
     gap: 14px;
     margin: 16px 0;
+    font-size: 14px;
+}
+.fields > label:only-child {
+    max-width: 26rem;
 }
 .execution-limits {
     grid-template-columns: repeat(
@@ -741,10 +753,32 @@ summary {
 }
 footer {
     padding-top: 18px;
+    gap: 14px 24px;
 }
-footer input {
-    width: 6em;
-    margin-left: 8px;
+.revision-picker {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: 100%;
+    flex-wrap: wrap;
+    font-size: 14px;
+}
+.revision-picker label {
+    display: grid;
+    grid-template-columns: auto minmax(4.5rem, 6rem);
+    align-items: center;
+    gap: 8px;
+    color: #435e67;
+}
+@media (max-width: 520px) {
+    .revision-picker {
+        width: 100%;
+        border-top: 1px solid var(--admin-border);
+        padding-top: 14px;
+    }
+    .revision-picker label {
+        flex: 1 1 8.5rem;
+    }
 }
 p {
     font-size: 14px;

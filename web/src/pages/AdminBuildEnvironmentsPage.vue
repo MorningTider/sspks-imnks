@@ -353,7 +353,12 @@ onMounted(load);
 .bar {
     justify-content: space-between;
 }
+.links {
+    min-width: 0;
+    flex: 0 1 24rem;
+}
 .links input {
+    flex: 1 1 12rem;
     max-width: 100%;
     min-width: 0;
 }

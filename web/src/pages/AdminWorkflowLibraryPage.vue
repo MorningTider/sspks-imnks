@@ -56,6 +56,7 @@ const locked = computed(() => !!busy.value || reviewing.value);
 const error = ref("");
 const notice = ref("");
 const keyword = ref("");
+const searchedKeyword = ref("");
 const templates = ref<LibraryTemplate[]>([]);
 const groups = computed(() => templateGroups(templates.value));
 const selected = ref<Record<string, string>>({});
@@ -111,6 +112,7 @@ async function action(message: string, operation: () => Promise<void>) {
 }
 async function fetchTemplates() {
     templates.value = (await listTemplates(keyword.value)) ?? [];
+    searchedKeyword.value = keyword.value;
     selected.value = Object.fromEntries(
         groups.value.map(([first]) => [first.name, first.id]),
     );
@@ -129,6 +131,9 @@ function search() {
     if (locked.value) return;
     clearPreview();
     return action("正在检索模板", fetchTemplates);
+}
+function submitFormat() {
+    return tab.value === "market" ? search() : prepareExport();
 }
 function selectTab(next: Tab) {
     if (locked.value || tab.value === next) return;
@@ -322,9 +327,9 @@ onMounted(initialize);
 <template>
     <div class="workflow-library">
         <section class="card">
-            <div class="section-head">
-                <label
-                    >项目
+            <div class="admin-list-filters">
+                <label class="list-keyword"
+                    >目标项目
                     <select
                         v-model="projectId"
                         :disabled="locked"
@@ -349,12 +354,12 @@ onMounted(initialize);
                 >
                     刷新项目
                 </button>
+                <p class="project-help">
+                    新建项目时，可在「上游资源 → Git
+                    项目配置」中点击「保存并选模板」。只能导出和共享已保存的修订。
+                </p>
             </div>
-            <p>
-                新建项目时，在「上游资源 → Git
-                项目配置」中选择「保存并选模板」。导出与共享只读取已保存的修订。
-            </p>
-            <nav class="row-actions" aria-label="模板与迁移">
+            <nav class="library-tabs" aria-label="模板与迁移">
                 <button
                     v-for="(name, id) in tabs"
                     :key="id"
@@ -369,30 +374,63 @@ onMounted(initialize);
             </nav>
         </section>
         <section class="card">
-            <h2>{{ tabs[tab] }}</h2>
+            <div class="section-head">
+                <h2>{{ tabs[tab] }}</h2>
+                <button
+                    v-if="tab === 'drafts' && project"
+                    type="button"
+                    class="secondary"
+                    @click="loadHistory"
+                    :disabled="locked"
+                >
+                    刷新
+                </button>
+            </div>
             <fieldset :disabled="locked">
-                <label v-if="tab === 'export' || tab === 'market'"
-                    >文件格式
-                    <select v-model="format" @change="clearPreview">
-                        <option>JSON</option>
-                        <option>YAML</option>
-                    </select>
-                </label>
-                <p v-if="!project && tab !== 'market'">请先选择目标项目。</p>
-                <template v-if="tab === 'market'">
-                    <form class="row-actions" @submit.prevent="search">
+                <p v-if="!project && tab !== 'market'" class="empty">
+                    请先选择目标项目。
+                </p>
+                <form
+                    v-if="tab === 'market' || (tab === 'export' && project)"
+                    class="admin-list-filters"
+                    @submit.prevent="submitFormat"
+                >
+                    <label>
+                        文件格式
+                        <select v-model="format" @change="clearPreview">
+                            <option>JSON</option>
+                            <option>YAML</option>
+                        </select>
+                    </label>
+                    <label v-if="tab === 'market'" class="list-keyword">
+                        搜索模板
                         <input
                             v-model.trim="keyword"
-                            aria-label="搜索模板"
                             type="search"
                             maxlength="64"
-                            placeholder="搜索模板"
-                        /><button type="submit">搜索</button>
-                    </form>
-                    <p v-if="!busy && !error && !groups.length">
-                        没有找到模板。可在「导出与发布模板」中发布选定项目的已保存修订。
+                            placeholder="输入模板关键词"
+                        />
+                    </label>
+                    <button type="submit">
+                        {{ tab === "market" ? "搜索" : "预览导出" }}
+                    </button>
+                </form>
+                <template v-if="tab === 'market'">
+                    <p
+                        v-if="!busy && !error && !groups.length"
+                        role="status"
+                        class="empty"
+                    >
+                        <template v-if="searchedKeyword">
+                            没有找到与「{{
+                                searchedKeyword
+                            }}」匹配的模板，请更换关键词。
+                        </template>
+                        <template v-else>
+                            暂无模板。可在「导出与发布模板」中发布选定项目的已保存修订。
+                        </template>
                     </p>
-                    <div class="market">
+                    <div v-if="groups.length" class="market">
                         <article
                             v-for="group in groups"
                             :key="group[0].name"
@@ -409,7 +447,7 @@ onMounted(initialize);
                                 <PlatformDateTime
                                     :value="version(group).createdAt"
                             /></small>
-                            <div class="row-actions">
+                            <div class="version-actions">
                                 <select
                                     v-model="selected[group[0].name]"
                                     :aria-label="group[0].name + ' 版本'"
@@ -439,13 +477,15 @@ onMounted(initialize);
                         支持平台导出的 UTF-8 文件，最大 256
                         KiB。导入前请移除密码、令牌和私钥。
                     </p>
-                    <div class="row-actions">
-                        <input
-                            aria-label="选择流程配置文件"
-                            type="file"
-                            accept=".json,.yaml,.yml"
-                            @change="chooseFile"
-                        /><button
+                    <div class="admin-list-filters">
+                        <label class="list-keyword"
+                            >流程配置文件
+                            <input
+                                type="file"
+                                accept=".json,.yaml,.yml"
+                                @change="chooseFile"
+                        /></label>
+                        <button
                             type="button"
                             :disabled="!original"
                             @click="inspect"
@@ -516,9 +556,6 @@ onMounted(initialize);
                     <p>
                         导出文件只保留凭证引用。共享模板前请检查可见内容和需重新绑定的项目。
                     </p>
-                    <button type="button" @click="prepareExport">
-                        预览导出
-                    </button>
                     <template v-if="file">
                         <div class="section-head">
                             <code>SHA-256 {{ file.digest }}</code
@@ -578,17 +615,10 @@ onMounted(initialize);
                     </template>
                 </template>
                 <template v-else-if="tab === 'drafts' && project">
-                    <button
-                        type="button"
-                        class="secondary"
-                        @click="loadHistory"
-                    >
-                        刷新
-                    </button>
                     <p>
                         草稿须在编排画布中另行保存才会应用。若目标修订发生变化，请重新导入并核对差异。
                     </p>
-                    <p v-if="!busy && !error && !drafts.length">
+                    <p v-if="!busy && !error && !drafts.length" class="empty">
                         该项目还没有导入草稿。
                     </p>
                     <article v-for="draft in drafts" :key="draft.id">
@@ -613,7 +643,7 @@ onMounted(initialize);
                         </button>
                     </article>
                     <h3>最近的 Git 关联</h3>
-                    <p v-if="!busy && !error && !links.length">
+                    <p v-if="!busy && !error && !links.length" class="empty">
                         该项目还没有 Git 关联。
                     </p>
                     <article v-for="(item, i) in links" :key="i">
@@ -690,9 +720,30 @@ onMounted(initialize);
 <style scoped>
 .workflow-library {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     min-width: 0;
     overflow-wrap: anywhere;
+}
+.workflow-library > .card {
+    min-width: 0;
+    margin: 0;
+    container-type: inline-size;
+}
+.workflow-library .section-head {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+}
+.workflow-library h2 {
+    margin: 0;
+}
+.workflow-library .project-help {
+    flex: 1 1 22rem;
+    margin: 0;
+    font-size: 14px;
+    text-wrap: pretty;
 }
 .workflow-library fieldset {
     min-width: 0;
@@ -702,6 +753,7 @@ onMounted(initialize);
 }
 .workflow-library article {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 8px;
     padding: 14px;
@@ -719,36 +771,42 @@ onMounted(initialize);
     border-color: #0b756e;
     background: #f0faf9;
 }
-.workflow-library nav {
+.library-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
     background: none;
     padding: 0;
 }
-.workflow-library nav [aria-pressed="true"] {
+.library-tabs [aria-pressed="true"] {
     background: #0b756e;
     color: white;
 }
-.workflow-library h2,
 .workflow-library h3,
 .workflow-library p {
     margin: 10px 0;
 }
+.workflow-library .empty {
+    margin: 0;
+    background: #f6fafa;
+    border-radius: 8px;
+}
 .workflow-library small {
     color: #526977;
 }
-.workflow-library .row-actions {
+.version-actions {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-    margin: 10px 0;
 }
-.workflow-library input[type="search"] {
-    max-width: 24rem;
+.version-actions select {
+    flex: 1 1 8rem;
 }
-.workflow-library label {
+.fields label {
     min-width: 0;
     display: grid;
     gap: 6px;
-    max-width: 100%;
-    margin: 8px 0;
 }
 .workflow-library :is(input, select) {
     min-width: 0;
@@ -759,6 +817,39 @@ onMounted(initialize);
     display: grid;
     gap: 12px;
     grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+}
+.fields {
+    align-items: end;
+    margin: 12px 0;
+}
+.market article {
+    grid-template-rows: auto 1fr auto auto;
+    margin: 0;
+}
+.market article p {
+    margin: 0;
+}
+@container (max-width: 40rem) {
+    .library-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .library-tabs button {
+        white-space: normal;
+        min-width: 0;
+    }
+}
+@container (max-width: 34rem) {
+    .library-tabs {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .workflow-library .admin-list-filters {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .workflow-library .admin-list-filters label {
+        max-width: none;
+    }
 }
 .workflow-library pre {
     max-height: 21rem;

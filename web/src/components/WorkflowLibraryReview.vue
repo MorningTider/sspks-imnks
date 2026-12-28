@@ -289,6 +289,15 @@ fieldset {
     min-width: 0;
     overflow-wrap: anywhere;
 }
+.review .section-head {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.review h2 {
+    margin: 0;
+    min-width: 0;
+}
 fieldset {
     padding: 0;
     border: 0;

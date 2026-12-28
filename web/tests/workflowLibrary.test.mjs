@@ -187,6 +187,24 @@ test("版本按名称分组，比较 JSON 的增删改路径，不回显内容�
     assert.equal(templateChanges('{"a":1,"b":2}', '{"b":2,"a":1}').total, 0);
 });
 
+test("模板市场把格式和搜索放在一个表单，空结果保留已提交的关键词", async (t) => {
+    const calls = api(t, () => []);
+    const { state, render, html } = await view(page);
+    const toolbar = html.match(/<form\b[^>]*>[\s\S]*?<\/form>/)?.[0];
+    assert.ok(toolbar);
+    assert.match(toolbar, /文件格式.*<select.*搜索模板.*type="search".*搜索/s);
+    assert.match(html, /暂无模板/);
+    state.keyword.value = "文章";
+    await state.submitFormat();
+    state.keyword.value = "尚未检索";
+    assert.match(await render(), /没有找到与「文章」匹配的模板/);
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].url.startsWith(root + "/templates?"));
+    state.selectTab("export");
+    assert.match(await render(), /请先选择目标项目/);
+    assert.doesNotMatch(await render(), /文件格式/);
+});
+
 test("检索模板后可比较上一版本，切换项目时不沿用原绑定", async (t) => {
     const calls = api(t, (url) => {
         if (url === "/api/admin/upstream/projects") return projects;
@@ -234,7 +252,7 @@ test("发布同名模板前比较已保存修订，锁定版本号和规范摘�
     const { state } = await view(page, { initialProjectId: project.id });
     state.projects.value = projects;
     state.selectTab("export");
-    await state.prepareExport();
+    await state.submitFormat();
     state.templateName.value = entry.name;
     state.description.value = entry.description;
     await state.publish();

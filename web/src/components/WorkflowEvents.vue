@@ -151,14 +151,13 @@ function switchOrder() {
 .controls :is(select, input[type="search"], button) {
     min-width: 0;
     max-width: 100%;
-    min-height: 32px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    font: inherit;
-    border: 1px solid #beccd4;
+}
+.controls select {
+    flex: 0 1 12rem;
 }
 .controls input[type="search"] {
-    flex: 1 1 10rem;
+    flex: 1 1 13rem;
+    max-width: 28rem;
 }
 ol {
     margin: 0;
@@ -211,6 +210,14 @@ li[data-level="warning"] {
     text-decoration: underline;
 }
 @container (max-width:520px) {
+    .controls strong {
+        flex-basis: 100%;
+    }
+    .controls select,
+    .controls input[type="search"] {
+        flex: 1 1 12rem;
+        max-width: 100%;
+    }
     li {
         grid-template-columns: minmax(0, 1fr);
     }

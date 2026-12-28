@@ -107,7 +107,7 @@ if (props.section !== "monitoring") onMounted(refresh);
     <p v-if="busy">正在读取连接状态…</p>
     <details v-if="section === 'discovery'" open>
         <summary>定时检查与发现</summary>
-        <label
+        <label class="credential"
             >GitHub API 凭证
             <select v-model="model.githubCredentialId" :disabled="busy">
                 <option :value="null">匿名查询</option>
@@ -344,6 +344,11 @@ if (props.section !== "monitoring") onMounted(refresh);
     align-items: end;
     margin: 12px 0;
 }
+.credential {
+    max-width: 26rem;
+    margin-top: 16px;
+}
+.credential,
 .grid label {
     display: grid;
     min-width: 0;

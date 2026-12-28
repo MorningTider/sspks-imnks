@@ -438,11 +438,10 @@ onMounted(load);
     max-width: 100%;
     margin: 8px 0;
 }
-.project-space .section-head {
-    align-items: center;
-}
-.project-space .section-head label {
-    width: min(24rem, 100%);
+.project-space .section-head > label {
+    flex: 1 1 16rem;
+    max-width: 24rem;
+    margin: 0;
 }
 .project-space :is(select, input) {
     min-width: 0;

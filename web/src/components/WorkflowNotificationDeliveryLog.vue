@@ -142,7 +142,7 @@ onUnmounted(() => {
         </ul>
     </details>
     <AdminFormDialog v-model="retryOpen" title="重新发送通知" :busy="resending">
-        <form v-if="target" class="notification-config" @submit.prevent="retry">
+        <form v-if="target" class="form-stack" @submit.prevent="retry">
             <p>{{ target.connection }}</p>
             <label
                 >更换收件人（可选）

@@ -202,6 +202,10 @@ test("旧版策略载入后保留关闭状态，保存调度阈值不改变其�
         section: "workers",
     });
     await state.load();
+    const footer = (await render()).match(/<footer\b.*?<\/footer>/s)?.[0];
+    assert.ok(footer);
+    assert.match(footer, /保存策略.*class="revision-picker".*历史修订/s);
+    assert.match(footer, /max="2".*class="secondary".*载入修订/s);
     assert.equal(state.policy.value.resourceScheduling, false);
     assert.equal(state.policy.value.maxBuildsPerHost, 2);
     assert.equal(state.policy.value.cpuPressurePercent, 85);

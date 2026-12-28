@@ -214,6 +214,17 @@ section {
     min-width: 0;
     width: 100%;
 }
+.entry label:has(select) {
+    max-width: 26rem;
+}
+.entry label:has(input[type="checkbox"]) {
+    display: flex;
+    align-items: center;
+    min-height: var(--admin-control-height);
+}
+.entry input[type="checkbox"] {
+    width: auto;
+}
 p {
     font-size: 14px;
     line-height: 1.6;

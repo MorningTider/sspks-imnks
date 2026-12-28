@@ -34,8 +34,9 @@ const limits = [
         </div>
         <p>
             每个 Worker
-            同时执行一个构建。同一主机可启动多个实例，需分别注册。多个实例共用
-            Docker、CPU 和内存。
+            实例同时执行一个构建。这里的上限控制并发任务数，调整上限不会创建或关闭实例。
+            在主机上启动并注册更多实例后，它们会共享该主机的 Docker、CPU
+            和内存。
         </p>
         <div class="thresholds">
             <label v-for="[key, label, min, max] in limits" :key="key">
@@ -75,7 +76,7 @@ const limits = [
     grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .primary-fields {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    grid-template-columns: minmax(0, 14rem) minmax(0, 24rem);
 }
 label {
     display: grid;

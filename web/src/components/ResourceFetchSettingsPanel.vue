@@ -350,7 +350,7 @@ onMounted(load);
                         实际步骤受开关和仓库能力限制。开启续传且有未完成的批次时，Worker
                         优先续传。完整性校验始终开启。
                     </p>
-                    <label>
+                    <label class="fetch-order">
                         <select
                             aria-label="Git 获取顺序"
                             :value="orderIndex"
@@ -510,6 +510,21 @@ label {
 }
 .fields > div {
     min-width: 0;
+    display: grid;
+    grid-template-rows: 1fr auto;
+}
+.fields label {
+    align-content: end;
+}
+.fetch-order {
+    max-width: 34rem;
+}
+@supports (grid-template-rows: subgrid) {
+    .fields > div {
+        grid-row: span 2;
+        grid-template-rows: subgrid;
+        row-gap: 0;
+    }
 }
 select,
 input {

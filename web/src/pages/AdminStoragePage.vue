@@ -520,23 +520,27 @@ meter {
     gap: 12px;
     align-items: end;
 }
-.filters input,
-.filters select,
-.thresholds input {
-    border: 1px solid #c3d8dc;
-    border-radius: 7px;
-    padding: 9px 11px;
-    max-width: 100%;
-    background: #fff;
-    color: inherit;
-    font: inherit;
+.section-head .filters {
+    flex: 0 1 26rem;
     min-width: 0;
+}
+.filters select {
+    flex: 0 1 24rem;
+    max-width: 100%;
+}
+.section-head .filters select {
+    flex: 0 1 9rem;
+}
+.filters input {
+    flex: 1 1 14rem;
 }
 .thresholds {
     margin-top: 16px;
 }
 .thresholds label {
     display: grid;
+    min-width: 0;
+    flex: 0 1 14rem;
     gap: 6px;
     font-size: 14px;
 }
@@ -545,7 +549,7 @@ meter {
     margin-top: 26px;
 }
 .storage .section-head h3 {
-    margin-top: 0;
+    margin: 0;
 }
 .warning {
     border-left: 3px solid #ad570b;

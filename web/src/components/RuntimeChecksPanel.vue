@@ -298,13 +298,15 @@ async function saveCheck() {
 .chooser {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: end;
     gap: 8px 12px;
-    margin-top: 8px;
+    margin-block: 16px 12px;
 }
-.chooser label {
-    flex: 1;
-    min-width: min(100%, 260px);
+.runtime-checks .chooser label {
+    flex: 1 1 16rem;
+    min-width: 0;
+    max-width: 32rem;
+    margin: 0;
 }
 .chooser select {
     max-width: 100%;
