@@ -34,12 +34,18 @@
             AND EXISTS(SELECT 1 FROM spk_devices WHERE id=#{id} AND enabled=1)
     </update>
     <update id="report">
-        UPDATE spk_device_agents SET last_seen_at=#{lastSeenAt},capabilities=#{capabilities}
+        UPDATE spk_device_agents SET
+            last_seen_at=max(coalesce(last_seen_at,0),#{lastSeenAt}),
+            capabilities=CASE WHEN last_seen_at > #{lastSeenAt} THEN capabilities ELSE #{capabilities} END
         <if test="snapshotAt != null">
             , snapshot_at=#{snapshotAt},snapshot_json=#{snapshotJson}
         </if>
         WHERE device_id=#{deviceId} AND token_digest=#{tokenDigest}
-            AND EXISTS(SELECT 1 FROM spk_devices WHERE id=#{deviceId} AND enabled=1)
+            AND EXISTS(SELECT 1 FROM spk_devices WHERE id=#{deviceId} AND enabled=1
+            <if test="snapshotAt != null">
+                AND (snapshot_json IS NULL OR json_extract(snapshot_json,'$.model')=json_extract(#{snapshotJson},'$.model'))
+            </if>
+            )
         <if test="snapshotAt != null">
             AND (snapshot_at IS NULL OR snapshot_at &lt; #{snapshotAt})
         </if>
@@ -47,8 +53,10 @@
     <update id="adopt">
         UPDATE spk_devices AS d SET
             connected_host='Agent',elapsed_ms=NULL,error=NULL,
-            snapshot_json=json_set(a.snapshot_json,'$.source','AGENT'),last_sync_at=a.snapshot_at,last_attempt_at=a.snapshot_at,
-            revision=d.revision+1
+            snapshot_json=json_set(a.snapshot_json,'$.source','AGENT'),last_sync_at=a.snapshot_at,last_attempt_at=a.snapshot_at
+        <if test="!automatic">
+            , revision=d.revision+1
+        </if>
         FROM spk_device_agents AS a
         WHERE a.device_id=d.id AND d.id=#{id} AND d.enabled=1 AND a.token_digest IS NOT NULL
           AND a.snapshot_at BETWEEN #{earliest} AND #{now}
@@ -56,6 +64,11 @@
           AND (d.last_sync_at IS NULL OR d.last_sync_at &lt; a.snapshot_at)
           AND (d.last_attempt_at IS NULL OR d.last_attempt_at &lt; a.snapshot_at)
           AND (d.snapshot_json IS NULL OR json_extract(d.snapshot_json,'$.model')=json_extract(a.snapshot_json,'$.model'))
+        <if test="automatic">
+          AND json_extract(d.snapshot_json,'$.source')='AGENT' AND d.last_attempt_at IS NOT NULL
+          AND d.connected_host='Agent' AND d.error IS NULL
+          AND <include refid="com.morningtider.spk.device.mapper.DeviceMapper.acceptanceUnlocked"/>
+        </if>
     </update>
     <update id="clearAdopted">
         UPDATE spk_devices SET connected_host=NULL,elapsed_ms=NULL,error=NULL,

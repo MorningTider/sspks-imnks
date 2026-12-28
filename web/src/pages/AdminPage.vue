@@ -253,16 +253,6 @@ const activeTitle = computed(
             ?.label,
 );
 
-const workerStatus = ref(null);
-function locateWorkerSettings() {
-    const target = document.getElementById("worker-settings");
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView({ block: "start" });
-}
-function refreshWorkerStatus() {
-    workerStatus.value?.refresh();
-}
-
 function showSection(id) {
     initialDraftId.value = "";
     terminalDevice.value = null;
@@ -651,22 +641,19 @@ onMounted(() =>
             />
             <template v-else-if="Object.hasOwn(automationSections, section)">
                 <section class="card" v-if="section === 'workers'">
-                    <BuildEnvironmentStatus ref="workerStatus" management>
-                        <button
-                            type="button"
-                            class="secondary"
-                            @click="locateWorkerSettings"
-                        >
-                            调度设置
-                        </button>
+                    <BuildEnvironmentStatus management>
+                        <template #queue="{ refresh }">
+                            <AutomationSettingsPanel
+                                section="workers"
+                                @saved="refresh"
+                            />
+                        </template>
                     </BuildEnvironmentStatus>
                 </section>
                 <AutomationSettingsPanel
+                    v-else
                     :key="section"
                     :section="section"
-                    :id="section === 'workers' ? 'worker-settings' : undefined"
-                    :tabindex="section === 'workers' ? -1 : undefined"
-                    @saved="refreshWorkerStatus"
                 />
                 <DraftRetentionPanel v-if="section === 'retention'" />
             </template>

@@ -167,6 +167,17 @@ public class DeviceController {
     }
 
     /**
+     * 读取单台设备已采用的清单，不发起采集或切换采集通道。
+     *
+     * @param id 设备标识
+     * @return 与列表相同的脱敏设备信息
+     */
+    @GetMapping("/{id}")
+    public Result<DeviceVo> detail(@PathVariable String id) {
+        return ResultUtils.success(view(devices.get(id)));
+    }
+
+    /**
      * 登记一台设备。
      *
      * @param request 设备配置

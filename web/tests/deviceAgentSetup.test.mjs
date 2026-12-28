@@ -57,6 +57,7 @@ async function panel(
         return Response.json({ data: status.current });
     });
     const onSync = t.mock.fn();
+    const onSnapshot = t.mock.fn();
     let state;
     const wrapper = {
         ...component,
@@ -66,10 +67,12 @@ async function panel(
         },
     };
     const render = () =>
-        renderToString(h(wrapper, { device: target, blocked, onSync }));
+        renderToString(
+            h(wrapper, { device: target, blocked, onSync, onSnapshot }),
+        );
     await render();
     await state.reload();
-    return { state, render, requests, onSync, status };
+    return { state, render, requests, onSync, onSnapshot, status };
 }
 
 test("一键配置须管理员显式确认，双击只发起一次，成功后采用当前设备新快照", async (t) => {
@@ -422,3 +425,59 @@ test("仅按空目录错误码和未配对状态提供修复，其他错误与�
         assert.doesNotMatch(await render(), /type="checkbox"/);
     }
 });
+
+test("已采用的 Agent 收到新清单自动读取，纯心跳不触发同步，不写设备", async (t) => {
+    const sample = Date.now() - 60000;
+    const target = {
+        ...device,
+        snapshot: { source: "AGENT" },
+        connectedHost: "Agent",
+        status: "ONLINE",
+        lastSyncAt: sample,
+        lastAttemptAt: sample,
+        error: null,
+    };
+    const { onSync, onSnapshot, status, state, render, requests } = await panel(
+        t,
+        { initial: { ...active(), snapshotAt: sample }, target },
+    );
+    assert.match(await render(), /清单自动同步/);
+    assert.doesNotMatch(await render(), /采用 Agent 快照/);
+    await state.refresh();
+    assert.equal(onSnapshot.mock.callCount(), 0);
+    status.current = active();
+    await state.refresh();
+    assert.match(await render(), /新快照待同步/);
+    assert.deepEqual(
+        onSnapshot.mock.calls.map((c) => c.arguments),
+        [[device.id]],
+    );
+    assert.equal(onSync.mock.callCount(), 0);
+    assert.ok(requests.every((r) => r.method === "GET"));
+});
+for (const [reason, overrides] of Object.entries({
+    SSH: { snapshot: { source: "SSH" } },
+    连接重设: { lastAttemptAt: null },
+    连接失败: { status: "OFFLINE", error: "SSH 失败" },
+})) {
+    test(reason + " 不会自动切换清单来源", async (t) => {
+        const sample = Date.now() - 60000;
+        const target = {
+            ...device,
+            snapshot: { source: "AGENT" },
+            connectedHost: "Agent",
+            status: "ONLINE",
+            lastSyncAt: sample,
+            lastAttemptAt: sample,
+            error: null,
+            ...overrides,
+        };
+        const { render, onSnapshot, onSync } = await panel(t, {
+            initial: active(),
+            target,
+        });
+        assert.equal(onSnapshot.mock.callCount(), 0);
+        assert.equal(onSync.mock.callCount(), 0);
+        assert.match(await render(), /采用 Agent 快照/);
+    });
+}

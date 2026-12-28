@@ -16,7 +16,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.acceptance.entity.AcceptanceTaskDo;
 import com.morningtider.spk.acceptance.execution.AgentBridge;
+import com.morningtider.spk.acceptance.mapper.AcceptanceTaskMapper;
 import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.entity.DeviceAgentDo;
@@ -26,6 +28,7 @@ import com.morningtider.spk.device.mapper.DeviceAgentMapper;
 import com.morningtider.spk.device.mapper.DeviceMapper;
 import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
+import com.morningtider.spk.preflight.mapper.PreflightMapper;
 import com.morningtider.spk.terminal.vo.TerminalVo;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
@@ -112,6 +115,12 @@ class DeviceAgentApiTest {
 
     @Resource
     private AgentBridge bridge;
+
+    @Resource
+    private AcceptanceTaskMapper tasks;
+
+    @Resource
+    private PreflightMapper preflights;
 
     private MockHttpSession session;
     private Cookie csrf;
@@ -346,11 +355,179 @@ class DeviceAgentApiTest {
         ssh.setConnectedHost("nas.example");
         ssh.setLastSyncAt(at + 2000);
         ssh.setSnapshotJson(ssh.getSnapshotJson().replace("AGENT", "SSH"));
-        devices.replaceRevision(ssh);
+        assertEquals(1, devices.replaceRevision(ssh, at));
         response(send(agent + "/report", TOKEN, sample(at + 1000)));
         mvc.perform(auth(post(admin + "/sync"))).andExpect(status().isConflict());
+        response(send(agent + "/report", TOKEN, sample(at + 3000)));
+        assertEquals(at + 2000, inventory.get(id).lastSyncAt());
+        assertEquals("SSH", inventory.get(id).snapshot().source());
         response(auth(delete(admin)));
         assertEquals("SSH", inventory.get(id).snapshot().source());
+    }
+
+    @Test
+    void onlySelectedAgentRollsForwardWithoutChangingConfigurationRevision() throws Exception {
+        String detail = BASE + "/" + id;
+        mvc.perform(get(detail)).andExpect(status().isUnauthorized());
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        long at = System.currentTimeMillis() - 10000;
+        response(send(agent + "/report", TOKEN, sample(at)));
+        response(send(agent + "/report", TOKEN, sample(at + 1000)));
+        assertTrue(response(auth(get(detail)))
+                .get("snapshot")
+                .isNull());
+        response(auth(post(admin + "/sync")));
+        DeviceDo original = devices.selectById(id);
+        response(send(agent + "/rotate", TOKEN, key(NEXT)));
+        String updated = SAMPLE.replace("one|Suite|1.0-5",
+            "other|Second|2.0-1");
+        response(send(agent + "/report",
+                NEXT,
+                sample(at + 2000).put("inventory", updated)));
+        JsonNode current = response(auth(get(detail)));
+        assertEquals(response(auth(get(BASE))).get(0), current);
+        assertEquals(at + 2000, current.get("lastSyncAt").asLong());
+        assertEquals(at + 2000, current.get("lastAttemptAt").asLong());
+        assertEquals("AGENT", current.at("/snapshot/source").asText());
+        assertEquals("other",
+            current.at("/snapshot/packages/0/packageId").asText());
+        assertEquals(original.getRevision(), inventory.get(id).revision());
+        assertEquals(0,
+            devices.replaceRevision(original, original.getLastSyncAt()));
+        assertEquals(0,
+            preflights.save(id,
+                original.getRevision(),
+                json
+                    .createObjectNode()
+                    .put("sampledAt", original.getLastSyncAt())
+                    .toString()));
+        response(auth(post(admin + "/sync")));
+        assertEquals(original.getRevision(), inventory.get(id).revision());
+        response(auth(delete(admin)));
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        response(send(agent + "/report", TOKEN, sample(at + 3000)));
+        assertNull(inventory.get(id).snapshot());
+    }
+
+    @Test
+    void heartbeatIncompleteOrReplayedReportsCannotRefreshOrRemoveAdoptedInventory() throws Exception {
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        long at = System.currentTimeMillis() - 5000;
+        response(send(agent + "/report", TOKEN, sample(at)));
+        response(auth(post(admin + "/sync")));
+        DeviceDo original = devices.selectById(id);
+        ObjectNode heartbeat = json.createObjectNode();
+        heartbeat.putArray("capabilities").add("heartbeat");
+        response(send(agent + "/report", TOKEN, heartbeat));
+        mvc.perform(send(agent + "/report", TOKEN, sample(at - 1))).andExpect(status().isConflict());
+        mvc.perform(send(agent + "/report", TOKEN, sample(at))).andExpect(status().isConflict());
+        mvc.perform(send(agent + "/report",
+                TOKEN,
+                sample(at + 1).put("inventory", SAMPLE.replace("END", "")))).andExpect(status().isBadRequest());
+        mvc.perform(send(agent + "/report",
+                TOKEN,
+                sample(at + 2).put("inventory",
+                    SAMPLE.replace("synology_rtd1296_220j",
+                        "synology_r1000_923+"))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0100021"));
+        assertEquals(at, records.selectById(id).getSnapshotAt());
+        assertEquals(at, inventory.get(id).lastSyncAt());
+        assertEquals(at, inventory.get(id).lastAttemptAt());
+        assertEquals(original.getRevision(), inventory.get(id).revision());
+        assertEquals(original.getSnapshotJson(),
+            devices.selectById(id).getSnapshotJson());
+    }
+
+    @Test
+    void newerSshAttemptAndConnectionResetFenceAutomaticAdoption() throws Exception {
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        long at = System.currentTimeMillis() - 10000;
+        response(send(agent + "/report", TOKEN, sample(at)));
+        response(auth(post(admin + "/sync")));
+        DeviceDo failed = devices.selectById(id);
+        failed.setError("offline");
+        failed.setConnectedHost(null);
+        failed.setLastAttemptAt(at + 2000);
+        assertEquals(1, devices.replaceRevision(failed, at));
+        response(send(agent + "/report", TOKEN, sample(at + 1000)));
+        assertEquals("OFFLINE", inventory.get(id).status());
+        assertEquals(at, inventory.get(id).lastSyncAt());
+        response(send(agent + "/report", TOKEN, sample(at + 3000)));
+        assertEquals("OFFLINE", inventory.get(id).status());
+        assertEquals("offline", inventory.get(id).error());
+        assertEquals(at, inventory.get(id).lastSyncAt());
+        assertEquals(at + 3000, records.selectById(id).getSnapshotAt());
+        response(auth(post(admin + "/sync")));
+        assertEquals("ONLINE", inventory.get(id).status());
+        assertEquals(at + 3000, inventory.get(id).lastSyncAt());
+        response(auth(put(BASE + "/" + id))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(config().put("host", "moved.example").toString()));
+        response(send(agent + "/report", TOKEN, sample(at + 4000)));
+        assertEquals("NEVER", inventory.get(id).status());
+        assertEquals(at + 3000, inventory.get(id).lastSyncAt());
+        response(auth(post(admin + "/sync")));
+        assertEquals(at + 4000, inventory.get(id).lastSyncAt());
+    }
+
+    @Test
+    void acceptanceOwnsSampleUntilDeviceLockIsReleased() throws Exception {
+        confirmation();
+        DeviceDo configured = devices.selectById(id);
+        configured.setSyncMinutes(1);
+        devices.updateById(configured);
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        long at = System.currentTimeMillis() - 90000;
+        response(send(agent + "/report", TOKEN, sample(at)));
+        response(auth(post(admin + "/sync")));
+        long now = System.currentTimeMillis();
+        assertEquals(List.of(id), devices.due(now));
+        DeviceDo pending = devices.dueDevice(id, now);
+        pending.setLastAttemptAt(now);
+        AcceptanceTaskDo task = new AcceptanceTaskDo();
+        task.setId("task");
+        task.setDeviceId(id);
+        task.setDeviceName("test");
+        task.setDeviceKey(PIN);
+        task.setHost("nas.example");
+        task.setProjectId("project");
+        task.setRunId("run");
+        task.setNodeId("node");
+        task.setArtifactId("candidate");
+        task.setPackageId("one");
+        task.setVersion("2.0");
+        task.setSha256("f".repeat(64));
+        task.setIdentityHash("e".repeat(64));
+        task.setMessage("设备预检");
+        task.setPolicyJson("{}");
+        task.setChecksJson("[]");
+        task.setState("PREFLIGHT");
+        tasks.insert(task);
+        assertTrue(devices.due(now).isEmpty());
+        assertNull(devices.dueDevice(id, now));
+        assertNull(devices.finishSsh(pending, now, true));
+        inventory.syncIfDue(id);
+        response(send(agent + "/report", TOKEN, sample(at + 1000)));
+        assertEquals(at + 1000, records.selectById(id).getSnapshotAt());
+        assertEquals(at, inventory.get(id).lastSyncAt());
+        response(auth(post(admin + "/sync")));
+        assertEquals(at + 1000, inventory.get(id).lastSyncAt());
+        task.setState("INSTALLING");
+        tasks.updateById(task);
+        assertTrue(devices.due(now).isEmpty());
+        response(send(agent + "/report", TOKEN, sample(at + 2000)));
+        assertEquals(at + 1000, inventory.get(id).lastSyncAt());
+        task.setState("RECONCILING");
+        tasks.updateById(task);
+        assertTrue(devices.due(now).isEmpty());
+        response(send(agent + "/report", TOKEN, sample(at + 2500)));
+        assertEquals(at + 1000, inventory.get(id).lastSyncAt());
+        task.setState("PASSED");
+        tasks.updateById(task);
+        assertEquals(List.of(id), devices.due(now));
+        response(send(agent + "/report", TOKEN, sample(at + 3000)));
+        assertEquals(at + 3000, inventory.get(id).lastSyncAt());
     }
 
     @Test
@@ -370,7 +547,7 @@ class DeviceAgentApiTest {
         DeviceDo row = devices.selectById(id);
         row.setConnectedHost(null);
         row.setError("offline");
-        devices.replaceRevision(row);
+        assertEquals(1, devices.replaceRevision(row, row.getLastSyncAt()));
         response(auth(delete(admin)));
         assertNull(inventory.get(id).snapshot());
     }

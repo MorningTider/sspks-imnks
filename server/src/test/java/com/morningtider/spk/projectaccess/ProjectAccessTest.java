@@ -18,10 +18,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.Session;
+import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInputDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
+import com.morningtider.spk.device.exception.DeviceErrorCode;
+import com.morningtider.spk.device.exception.DeviceException;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.portable.dto.TransferDto.Document;
 import com.morningtider.spk.portable.service.WorkflowTransferService;
@@ -90,6 +94,9 @@ class ProjectAccessTest {
 
     @Resource
     private DeviceService devices;
+
+    @Resource
+    private DeviceAgentService agents;
 
     @Resource
     private WorkflowTransferService transfer;
@@ -415,6 +422,61 @@ class ProjectAccessTest {
     }
 
     @Test
+    void reportsCannotRestoreSshAccessOrExposeInventoryAfterAddressChange() throws Exception {
+        String id = devices.save(null, config("TEST")).id();
+        String grants = ADMIN + "/devices/" + id;
+        String shell = DEVICE + "/" + id + "/terminal/open";
+        when(ssh.probe(any())).thenReturn(new DeviceProbeDto("shell.invalid", FINGERPRINT, 1, false));
+        when(ssh.inventory(any())).thenThrow(new DeviceException(DeviceErrorCode.AUTH));
+        devices.trust(id, FINGERPRINT);
+        String proof = AgentCredential.digest("agent_" + "c".repeat(43));
+        agents.pair(id, AgentCredential.digest(agents.issue(id).code()), proof);
+        List<String> capabilities = List.of("heartbeat", "inventory-v1");
+        String contents =
+            "DSM|synology_r1000_923+|7.2-64570\nSPACE|108000\nPORTS|1\nPKG|prior|Suite|1.0|RUNNING|101\nEND\n";
+        long at = System.currentTimeMillis() - 10000;
+        agents.report(id, proof, capabilities, at, contents);
+        agents.sync(id);
+        call("admin", put(grants), grant(true, true, true), 200);
+        assertEquals("prior",
+            call("dev", get(DEVICE), null, 200)
+                .at("/0/packages/0/packageId")
+                .asText());
+        assertEquals("OFFLINE", devices.sync(id).status());
+        db.update("UPDATE spk_devices SET last_attempt_at=? WHERE id=?",
+            at + 1000,
+            id);
+        agents.report(id, proof, capabilities, at + 2000, contents);
+        assertEquals("OFFLINE", devices.get(id).status());
+        call("dev", post(shell), open("temporary-scope-password"), 403);
+
+        devices.save(id,
+            new DeviceInputDto("新地址",
+                "TEST",
+                "",
+                "other-nas.invalid",
+                "",
+                22,
+                "sample",
+                "PASSWORD",
+                5,
+                true,
+                0,
+                null));
+        assertEquals(0, call("dev", get(DEVICE), null, 200).size());
+        call("admin", put(grants), grant(true, false, false), 200);
+        assertEquals("OFFLINE", devices.sync(id).status());
+        db.update("UPDATE spk_devices SET last_attempt_at=? WHERE id=?",
+            at + 3000,
+            id);
+        agents.report(id, proof, capabilities, at + 4000, contents);
+        JsonNode memberView = call("dev", get(DEVICE), null, 200).get(0);
+        assertEquals("OFFLINE", memberView.path("status").asText());
+        assertEquals(0, memberView.path("packages").size());
+        assertFalse(memberView.toString().contains("prior"));
+    }
+
+    @Test
     void deviceInventoryAndTrustedTestShellAreSeparateAndRevocationClosesNow() throws Exception {
         member("alpha", "dev", "DEVELOPER");
         DeviceDto prod = devices.save(null, config("PRODUCTION"));
@@ -459,6 +521,7 @@ class ProjectAccessTest {
         assertEquals(0, shellView.path("packages").size());
         assertFalse(shellView.toString().contains("test-model"));
         call("dev", get("/api/admin/devices"), null, 403);
+        call("dev", get("/api/admin/devices/" + id), null, 403);
         call("dev",
             post("/api/admin/devices/" + id + "/terminal/open"),
             open("temporary-scope-password"),

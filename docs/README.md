@@ -59,9 +59,19 @@
 - [内外网下载分流](platform/download-routing.md)说明网段、代理和分段下载验证。
 - [平台部署与升级](operations/operations.md)涵盖 Compose、Linux systemd、已安装的 macOS 实例和旧站迁移。
 - [按目标架构分配 Worker](operations/worker-architecture.md)说明任务领取、镜像准备和 ARM64 节点的配置。
-- [源码与依赖获取](operations/resources.md)说明版本检查、分批重试、脚本固定输入和 多主机和多实例配置。
+- [源码与依赖获取](operations/resources.md)说明版本检查、分批重试、脚本固定输入和多主机、多实例配置。
 - [Worker 与构建环境](operations/worker.md)涵盖执行端注册、镜像、离线依赖和 BuildKit。
-- [架构与开发](development/architecture.md)说明代码分工、数据位置、接口和测试命令。[开发规范](../AGENTS.md)约定代码提交要求。
+
+## 按技术设计查找
+
+| 要解释的现象 | 对应设计 |
+| --- | --- |
+| Worker 已经上传文件，为什么 DSM 还看不到版本 | [平台架构、入库和发布](development/architecture.md) |
+| 流程已经修改，为什么原运行继续使用旧配置 | [流水线快照、节点条件与重试](development/workflow-design.md) |
+| 同一标签被跳过，或两个不同标签同时构建 | [定时检查、去重、补试与并发](development/scheduling-design.md) |
+| 队列有任务而实例数没有增加，或任务完成后暂未缩容 | [Worker 资源决策与进程回收](development/worker-design.md) |
+
+修改实现前，请按[开发手册](development/README.md)定位负责模块，核对[工程规范](../AGENTS.md)和相应测试。
 
 ## 修改后什么时候生效
 

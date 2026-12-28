@@ -632,7 +632,7 @@ select {
     font: inherit;
 }
 
-/* 保留原生选项列表。收起时为箭头留出固定空间，长项目名以省略号收尾。 */
+/* 展开交给 PlatformSelectMenu，收起时为箭头留出固定空间，长项目名以省略号收尾。 */
 select:not([multiple], [size]) {
     appearance: none;
     white-space: nowrap;
@@ -649,6 +649,10 @@ select:not([multiple], [size]) {
     background-repeat: no-repeat;
 }
 
+select[aria-expanded="true"] {
+    border-color: #14847b;
+    box-shadow: 0 0 0 3px #14847b1a;
+}
 select:focus-visible {
     outline: 2px solid #31a69c;
     outline-offset: 2px;

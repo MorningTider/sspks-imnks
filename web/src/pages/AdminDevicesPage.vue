@@ -7,9 +7,10 @@ import DeviceEditor from "../components/DeviceEditor.vue";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import DeviceInventoryTable from "../components/DeviceInventoryTable.vue";
-import { snapshotStale } from "../utils/deviceInventory";
+import { snapshotStale, followsAgent } from "../utils/deviceInventory";
 import {
     listDevices,
+    getDevice,
     deleteDevice,
     probeDevice,
     trustDevice,
@@ -118,18 +119,47 @@ async function perform(label: string, action: () => Promise<void>) {
         now.value = Date.now();
     }
 }
+const snapshotError = ref("");
+let updating = false;
+async function refreshSnapshot(id: string) {
+    const original = selected.value;
+    if (updating || busy.value || editor.value || original?.id !== id) return;
+    updating = true;
+    try {
+        const current = await getDevice(id);
+        if (
+            current.id !== id ||
+            selected.value !== original ||
+            busy.value ||
+            editor.value
+        )
+            return;
+        replaceDevice(current);
+        if (!current.snapshot) inventoryOpen.value = false;
+        now.value = Date.now();
+    } catch {
+        if (selected.value === original)
+            snapshotError.value =
+                "更新设备清单失败，暂时显示上次记录。平台将在下次检查时重试。";
+    } finally {
+        updating = false;
+    }
+}
 function replaceDevice(device: Device) {
+    snapshotError.value = "";
     const index = devices.value.findIndex((d) => d.id === device.id);
     if (index >= 0) devices.value.splice(index, 1, device);
     else devices.value.push(device);
 }
 async function loadDetails(id: string) {
+    snapshotError.value = "";
     if (id !== selectedId.value) {
         agentReady.value = false;
-        channel.value = devices.value.find((d) => d.id === id)
-            ?.credentialConfigured
-            ? "SSH"
-            : "AGENT";
+        const device = devices.value.find((d) => d.id === id);
+        channel.value =
+            !device?.credentialConfigured || followsAgent(device)
+                ? "AGENT"
+                : "SSH";
     }
     probe.value = undefined;
     selectedId.value = id;
@@ -164,7 +194,8 @@ function edit(device?: Device) {
     editor.value = true;
 }
 function saved(device: Device) {
-    channel.value = device.credentialConfigured ? "SSH" : "AGENT";
+    channel.value =
+        !device.credentialConfigured || followsAgent(device) ? "AGENT" : "SSH";
     replaceDevice(device);
     return select(device.id);
 }
@@ -424,7 +455,11 @@ onUnmounted(() => window.clearInterval(timer));
                         class="secondary"
                         @click="sync(selected)"
                     >
-                        同步清单
+                        {{
+                            followsAgent(selected)
+                                ? "切换到 SSH 同步"
+                                : "同步清单"
+                        }}
                     </button>
                     <button
                         :disabled="!!busy"
@@ -453,8 +488,10 @@ onUnmounted(() => window.clearInterval(timer));
                 已信任 {{ selected.fingerprint }} ·
                 {{
                     selected.syncMinutes
-                        ? "每 " + selected.syncMinutes + " 分钟同步"
-                        : "手动同步"
+                        ? "清单超过 " +
+                          selected.syncMinutes +
+                          " 分钟未更新时通过 SSH 补采"
+                        : "SSH 手动同步"
                 }}
                 <template v-if="!selected.snapshot">
                     · 同步后可查看套件清单</template
@@ -488,9 +525,13 @@ onUnmounted(() => window.clearInterval(timer));
                 :device="selected"
                 :blocked="!!busy"
                 @available="availability"
+                @snapshot="refreshSnapshot"
                 @sync="useAgent"
                 @detached="reload"
             />
+            <p v-if="snapshotError" role="status" class="notice">
+                {{ snapshotError }}
+            </p>
             <p role="alert" v-if="selected.error" class="error">
                 {{ time(selected.lastAttemptAt) }} · {{ selected.error }}
             </p>
@@ -527,7 +568,13 @@ onUnmounted(() => window.clearInterval(timer));
                     {{ selected.snapshot.ports?.length ?? "未知" }} 个监听端口
                 </p>
                 <p v-if="stale" class="notice">
-                    上次快照已过期或连接不可用。请同步后再判断当前状态。
+                    <template v-if="followsAgent(selected)">
+                        清单采样已超过有效期。请核对 Agent
+                        最近快照时间及设备是否正在验收。
+                    </template>
+                    <template v-else
+                        >上次快照已过期或连接不可用。请同步后再判断当前状态。</template
+                    >
                 </p>
             </template>
             <details v-if="checks.length">

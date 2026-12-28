@@ -74,6 +74,13 @@ public interface DeviceService {
     DeviceDto sync(String id);
 
     /**
+     * 仅当清单仍到期且没有实机验收占锁时执行后台 SSH 采集。
+     *
+     * @param id 轮询选中的设备标识
+     */
+    void syncIfDue(String id);
+
+    /**
      * 只读核对指定套件数据根目录下的相对路径。
      *
      * @param id 设备标识

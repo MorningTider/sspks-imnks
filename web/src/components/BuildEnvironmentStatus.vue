@@ -54,6 +54,56 @@ const props = withDefaults(
 const workers = ref<WorkerStatus[]>([]);
 const pools = ref<WorkerPool[]>([]);
 const poolFailed = ref(false);
+const views = [
+    {
+        id: "nodes",
+        label: "节点与实例",
+        path: "M3 3h18v7H3z M3 14h18v7H3z M7 6.5h1 M7 17.5h1",
+    },
+    { id: "monitor", label: "运行监控", path: "M3 3v18h18 M6 15l4-5 4 3 6-8" },
+    {
+        id: "settings",
+        label: "调度配置",
+        path: "M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z",
+    },
+] as const;
+type View = (typeof views)[number]["id"];
+const view = ref<View>("nodes");
+const queue = ref(false);
+const queueVisited = ref(false);
+const selectedPool = ref("");
+const activePool = computed(
+    () =>
+        pools.value.find((pool) => pool.pool === selectedPool.value) ??
+        pools.value[0],
+);
+const showQueue = computed(
+    () => view.value === "settings" && (queue.value || !pools.value.length),
+);
+watch(showQueue, (visible) => {
+    if (visible) queueVisited.value = true;
+});
+function selectView(next: View) {
+    view.value = next;
+}
+function openPolicy() {
+    queue.value = false;
+    selectView("settings");
+}
+const poolWorkers = computed(() => {
+    const lookup = new Map<string, WorkerStatus>();
+    for (const worker of workers.value) lookup.set(worker.name, worker);
+    return lookup;
+});
+const independent = computed(() => {
+    const owned = new Set(
+        pools.value.flatMap((pool) => [
+            ...pool.enabled,
+            ...pool.members.map((m) => m.name),
+        ]),
+    );
+    return workers.value.filter((worker) => !owned.has(worker.name));
+});
 function stale(worker: WorkerStatus) {
     return isStale(worker, now.value);
 }
@@ -111,6 +161,9 @@ async function refresh() {
         // 暂时无法刷新时保留已有表单，避免丢失正在编辑的扩缩容设置。
         if (poolStatus.status === "fulfilled" && poolStatus.value) {
             pools.value = poolStatus.value;
+            if (!pools.value.some((pool) => pool.pool === selectedPool.value)) {
+                selectedPool.value = pools.value[0]?.pool ?? "";
+            }
             poolFailed.value = false;
         } else {
             poolFailed.value = true;
@@ -133,20 +186,57 @@ onUnmounted(() => window.clearInterval(timer));
 </script>
 
 <template>
-    <div v-if="management" class="fleet-heading">
-        <h2>Worker 节点</h2>
-        <span class="muted" v-if="loaded && !workerFailed"
-            >最近刷新 <PlatformDateTime :value="now"
-        /></span>
-        <button
-            type="button"
-            class="secondary"
-            :disabled="pending"
-            @click="refresh"
-        >
-            {{ pending ? "正在刷新…" : "刷新节点" }}
-        </button>
-        <slot />
+    <div v-if="management" class="console-head">
+        <div role="group" class="views" aria-label="Worker 与队列视图">
+            <button
+                v-for="item in views"
+                :key="item.id"
+                type="button"
+                class="secondary"
+                :aria-pressed="view === item.id"
+                @click="selectView(item.id)"
+            >
+                <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    width="17"
+                    height="17"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    fill="none"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                >
+                    <path :d="item.path" /></svg
+                >{{ item.label }}
+            </button>
+        </div>
+        <div class="refresh">
+            <span v-if="loaded && !workerFailed && !poolFailed">
+                每 15 秒刷新 · <PlatformDateTime :value="now" />
+            </span>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="pending"
+                @click="refresh"
+            >
+                <svg
+                    aria-hidden="true"
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                >
+                    <path d="M20 11a8 8 0 1 0-1 5M20 4v7h-7" />
+                </svg>
+                {{ pending ? "刷新中" : "刷新状态" }}
+            </button>
+        </div>
     </div>
     <p v-if="!loaded" role="status">正在读取 Worker 与环境预检…</p>
     <p v-if="errors.length" role="alert" class="late">
@@ -161,14 +251,72 @@ onUnmounted(() => window.clearInterval(timer));
         </button>
     </p>
     <template v-if="management">
+        <div
+            v-if="view === 'settings' && pools.length"
+            class="scope"
+            role="group"
+            aria-label="配置范围"
+        >
+            <button
+                type="button"
+                class="secondary"
+                :aria-pressed="!queue"
+                @click="queue = false"
+            >
+                实例池策略
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                :aria-pressed="queue"
+                @click="queue = true"
+            >
+                全局队列与额度
+            </button>
+        </div>
+        <div v-if="queueVisited || showQueue" v-show="showQueue" class="queue">
+            <slot name="queue" :refresh="refresh" />
+        </div>
+        <div v-if="!showQueue && pools.length > 1" class="pool-picker">
+            <label
+                >实例池
+                <select
+                    :value="activePool?.pool"
+                    @change="
+                        selectedPool = ($event.target as HTMLSelectElement)
+                            .value
+                    "
+                >
+                    <option
+                        v-for="pool in pools"
+                        :key="pool.pool"
+                        :value="pool.pool"
+                    >
+                        {{ pool.pool }} ·
+                        {{ poolOffline(pool, now) ? "离线" : "在线" }}
+                    </option>
+                </select>
+            </label>
+            <span>共 {{ pools.length }} 个实例池</span>
+        </div>
         <WorkerPoolPanel
             v-for="pool in pools"
             :key="pool.pool"
             :pool="pool"
             :now="now"
+            :view="!showQueue && activePool === pool ? view : 'hidden'"
+            :workers="poolWorkers"
             :unavailable="poolFailed"
             @saved="refresh"
+            @monitor="selectView('monitor')"
+            @settings="openPolicy"
         />
+        <p
+            class="muted"
+            v-if="loaded && view === 'monitor' && !pools.length && !poolFailed"
+        >
+            暂无实例池历史数据。独立节点的即时资源可在「节点与实例」查看。
+        </p>
     </template>
     <template v-else-if="!workers.length && !poolFailed">
         <p v-for="pool in pools" :key="pool.pool" class="muted">
@@ -186,7 +334,12 @@ onUnmounted(() => window.clearInterval(timer));
         </p>
     </template>
     <p
-        v-if="environment && !pools.length && (!management || !workers.length)"
+        v-if="
+            view === 'nodes' &&
+            environment &&
+            !pools.length &&
+            (!management || !workers.length)
+        "
         class="environment-status"
     >
         <span>
@@ -226,14 +379,22 @@ onUnmounted(() => window.clearInterval(timer));
         </template>
         <span v-else class="muted">平台启动后尚未收到预检报告</span>
     </p>
+    <h3
+        v-if="
+            management && view === 'nodes' && pools.length && independent.length
+        "
+        class="separate"
+    >
+        独立节点
+    </h3>
     <WorkerFleet
-        v-if="management && workers.length"
-        :workers="workers"
+        v-if="management && view === 'nodes' && independent.length"
+        :workers="independent"
         :now="now"
         :executor="environment?.executor"
     />
     <section
-        v-else-if="workers.length"
+        v-else-if="!management && workers.length"
         class="workers"
         aria-label="Worker 资源"
     >
@@ -309,6 +470,7 @@ onUnmounted(() => window.clearInterval(timer));
     </section>
     <p
         v-else-if="
+            view === 'nodes' &&
             loaded &&
             !workerFailed &&
             !pools.length &&
@@ -319,7 +481,7 @@ onUnmounted(() => window.clearInterval(timer));
         暂无 Worker 上报。请检查实例是否已启动并注册。
     </p>
     <ul
-        v-if="warnings.length"
+        v-if="warnings.length && view === 'nodes'"
         class="notices"
         aria-label="运行告警"
         aria-live="polite"
@@ -331,21 +493,138 @@ onUnmounted(() => window.clearInterval(timer));
 </template>
 
 <style scoped>
-.fleet-heading {
+.console-head,
+.views,
+.refresh,
+.pool-picker,
+.pool-picker label,
+.scope {
     display: flex;
     align-items: center;
-    gap: 10px 14px;
+    gap: 12px;
     flex-wrap: wrap;
+}
+.console-head {
+    justify-content: space-between;
+    border-bottom: 1px solid #d9e6e8;
+    margin-bottom: 22px;
+    row-gap: 8px;
+}
+.views {
+    gap: 22px;
+}
+.views button.secondary {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    min-height: 44px;
+    padding: 0 2px 13px;
+    position: relative;
+    color: #506974;
+    font-size: 15px;
+}
+.views button.secondary[aria-pressed="true"],
+.views button.secondary:hover {
+    color: var(--admin-accent);
+    background: transparent;
+}
+.views button[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 -1px;
+    height: 3px;
+    border-radius: 4px;
+    background: currentColor;
+}
+.refresh {
+    margin: 0 0 10px auto;
+    color: #58707b;
+    font-size: 12px;
+}
+.refresh button.secondary {
+    min-height: 32px;
+    padding: 5px 10px;
     font-size: 13px;
-    margin-bottom: 14px;
 }
-.fleet-heading h2 {
-    margin: 0 auto 0 0;
+.scope {
+    width: fit-content;
+    gap: 3px;
+    background: #eef4f5;
+    border-radius: 9px;
+    padding: 4px;
+    margin-bottom: 20px;
 }
-.fleet-heading span {
-    overflow-wrap: anywhere;
+.scope button.secondary {
+    background: transparent;
+    border: 1px solid transparent;
+    min-height: 34px;
+    padding: 6px 12px;
+    color: #435f69;
+    font-size: 14px;
 }
-
+.scope button[aria-pressed="true"] {
+    background: white;
+    color: var(--admin-accent);
+    border-color: #d9e7e6;
+    box-shadow: 0 1px 4px #25495314;
+}
+.pool-picker {
+    font-size: 13px;
+    margin-bottom: 16px;
+    color: #526b75;
+}
+.pool-picker label {
+    font-weight: 600;
+    color: var(--admin-ink);
+}
+.pool-picker select {
+    width: min(300px, 100%);
+    flex: 1;
+    min-width: 120px;
+}
+.queue :deep(.card.policy) {
+    margin: 0;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+}
+.separate {
+    margin-top: 24px;
+}
+@media (max-width: 950px) {
+    .console-head {
+        border-bottom: 0;
+    }
+    .views {
+        width: 100%;
+        border-bottom: 1px solid #d9e6e8;
+        gap: 12px;
+    }
+    .refresh {
+        margin-bottom: 0;
+    }
+}
+@media (max-width: 560px) {
+    .views {
+        gap: 0;
+        justify-content: space-between;
+    }
+    .views button.secondary {
+        font-size: 14px;
+        padding-inline: 0;
+    }
+    .views svg {
+        display: none;
+    }
+    .refresh {
+        justify-content: space-between;
+        gap: 6px;
+    }
+    .scope button.secondary {
+        font-size: 13px;
+        padding: 6px;
+    }
+}
 .workers {
     display: grid;
     gap: 8px;

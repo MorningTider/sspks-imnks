@@ -57,12 +57,20 @@ def worker_scope(base, account):
     return hashlib.sha256(identity.encode()).hexdigest()[:24]
 
 
+def managed_scope(base, account):
+    """A managed instance survives host renames and changes to the runtime install path."""
+    identity = f"managed\n{os.getuid()}\n{base}\n{account}"
+    return hashlib.sha256(identity.encode()).hexdigest()[:24]
+
+
 def worker_state():
     """Use a private state directory and stable ownership label for this worker."""
     # A managed identity owns its state until it drains. Shared caches and host
     # measurements still use their normal paths outside the instance directory.
-    base = Path(os.environ.get("SPK_WORKER_INSTANCE_ROOT", tempfile.gettempdir())).resolve()
-    scope = worker_scope(base, os.environ.get("SPK_WORKER_NAME", "spk-worker"))
+    instance = os.environ.get("SPK_WORKER_INSTANCE_ROOT")
+    base = Path(instance or tempfile.gettempdir()).resolve()
+    account = os.environ.get("SPK_WORKER_NAME", "spk-worker")
+    scope = managed_scope(base, account) if instance else worker_scope(base, account)
     state = base / f"sspks-worker-{scope}"
     state.mkdir(mode=0o700, exist_ok=True)
     metadata = state.lstat()

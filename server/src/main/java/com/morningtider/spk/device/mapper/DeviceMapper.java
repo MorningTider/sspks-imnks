@@ -12,20 +12,43 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface DeviceMapper extends BaseMapper<DeviceDo> {
     /**
-     * 原子更新设备及快照，允许显式清空凭证。
+     * 同时核对配置修订和快照时间，避免较早读出的记录覆盖并发到达的 Agent 清单。
      *
      * @param row 本次修订
+     * @param previousSyncAt 修改前的清单时间，空值表示此前没有快照
      * @return 成功更新行数
      */
-    int replaceRevision(DeviceDo row);
+    int replaceRevision(@Param("row") DeviceDo row,
+        @Param("previousSyncAt") Long previousSyncAt);
 
     /**
-     * 只选择到期且已经完成绑定的设备。
+     * 只选择到期、已经完成绑定且未被验收锁定的设备。
      *
      * @param now 当前毫秒时间戳
      * @return 待同步的标识
      */
     List<String> due(@Param("now") long now);
+
+    /**
+     * 轮询列表可能排队等待，连接前重新核对清单到期时间和验收锁。
+     *
+     * @param id 设备标识
+     * @param now 当前毫秒时间戳
+     * @return 此刻可自动采集的设备，否则为空
+     */
+    DeviceDo dueDevice(@Param("id") String id, @Param("now") long now);
+
+    /**
+     * 按原连接和修订提交 SSH 采集状态。失败时只记本次错误，保留并发到达的完整清单。
+     *
+     * @param row 保留原采样时间的连接及本次采集结果
+     * @param now 本次采集结束时间
+     * @param scheduled 是否需复核周期采集条件
+     * @return 提交后的设备，条件不符时为空
+     */
+    DeviceDo finishSsh(@Param("row") DeviceDo row,
+        @Param("now") long now,
+        @Param("scheduled") boolean scheduled);
 
     /**
      * 仅读取已启用设备的架构，不加载套件清单或连接凭证。

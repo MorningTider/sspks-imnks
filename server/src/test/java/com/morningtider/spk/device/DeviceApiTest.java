@@ -13,11 +13,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.component.DeviceCredentials;
 import com.morningtider.spk.device.component.DeviceSshClient;
+import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInventoryDto;
 import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
@@ -26,6 +29,7 @@ import com.morningtider.spk.device.entity.DeviceDo;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
 import com.morningtider.spk.device.mapper.DeviceMapper;
+import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
@@ -101,6 +105,9 @@ class DeviceApiTest {
 
     @Resource
     private DeviceService service;
+
+    @Resource
+    private DeviceAgentService agents;
 
     @Resource
     private FakeSsh ssh;
@@ -316,6 +323,99 @@ class DeviceApiTest {
     }
 
     @Test
+    void manualSshFinishesAcrossAgentRefreshAndKeepsConcurrentSampleOnFailure() throws Exception {
+        String id = create("nas.example");
+        service.trust(id, PIN);
+        String proof = AgentCredential.digest("agent_" + "a".repeat(43));
+        agents.pair(id, AgentCredential.digest(agents.issue(id).code()), proof);
+        long at = System.currentTimeMillis() - 10000;
+        String sample =
+            "DSM|synology_rtd1296_220j|7.2-64570\nSPACE|1000\nPORTS|1\nPKG|sample|Sample|1.0|RUNNING|101\nEND\n";
+        List<String> capabilities = List.of("heartbeat", "inventory-v1");
+        agents.report(id, proof, capabilities, at, sample);
+        agents.sync(id);
+        ssh.hook = () ->
+            agents.report(id,
+                proof,
+                capabilities,
+                at + 1000,
+                sample.replace("1.0", "2.0"));
+        ssh.error = DeviceErrorCode.AUTH;
+        DeviceDto failed = service.sync(id);
+        assertEquals("OFFLINE", failed.status());
+        assertEquals(at + 1000, failed.lastSyncAt());
+        assertEquals("2.0", failed.snapshot().packages().getFirst().version());
+        assertEquals("AGENT", failed.snapshot().source());
+        assertEquals(failed, service.get(id));
+        DeviceDo earlier = records.selectById(id);
+        earlier.setLastAttemptAt(at + 2000);
+        records.updateById(earlier);
+        agents.report(id, proof, capabilities, at + 3000, sample);
+        agents.sync(id);
+        ssh.error = null;
+        ssh.hook = () -> {
+            agents.report(id,
+                proof,
+                capabilities,
+                at + 4000,
+                sample.replace("1.0", "3.0"));
+            assertEquals("3.0",
+                service.get(id).snapshot().packages().getFirst().version());
+        };
+        DeviceDto completed = service.sync(id);
+        assertEquals("ONLINE", completed.status());
+        assertEquals("SSH", completed.snapshot().source());
+        assertEquals("suite",
+            completed.snapshot().packages().getFirst().packageId());
+        assertEquals(completed, service.get(id));
+    }
+
+    @Test
+    void scheduledSshDoesNotReplaceAConcurrentAgentRefresh() throws Exception {
+        String id = create("nas.example");
+        service.trust(id, PIN);
+        DeviceDo device = records.selectById(id);
+        device.setSyncMinutes(1);
+        records.updateById(device);
+        String proof = AgentCredential.digest("agent_" + "b".repeat(43));
+        agents.pair(id, AgentCredential.digest(agents.issue(id).code()), proof);
+        String sample =
+            "DSM|synology_rtd1296_220j|7.2-64570\nSPACE|1000\nPORTS|1\nEND\n";
+        List<String> capabilities = List.of("heartbeat", "inventory-v1");
+        long at = System.currentTimeMillis() - 90000;
+        agents.report(id, proof, capabilities, at, sample);
+        agents.sync(id);
+        assertEquals(List.of(id), records.due(System.currentTimeMillis()));
+        ssh.hook = () ->
+            agents.report(id, proof, capabilities, at + 80000, sample);
+        service.syncIfDue(id);
+        assertEquals(at + 80000, service.get(id).lastSyncAt());
+        assertEquals("AGENT", service.get(id).snapshot().source());
+        assertTrue(records.due(System.currentTimeMillis()).isEmpty());
+        ssh.hook = () -> {
+            throw new AssertionError("后台排队后得到更新的清单，不应再发起 SSH");
+        };
+        service.syncIfDue(id);
+    }
+
+    @Test
+    void sshResultRequiresTheOriginalConnectionEvenWithoutARevisionBump() throws Exception {
+        String id = create("nas.example");
+        service.trust(id, PIN);
+        ssh.hook = () -> {
+            assertEquals(1,
+                records.update(Wrappers.<DeviceDo>lambdaUpdate()
+                        .eq(DeviceDo::getId, id)
+                        .set(DeviceDo::getHost, "other.example")));
+        };
+        assertEquals(DeviceErrorCode.CHANGED.getCode(),
+            assertThrows(DeviceException.class, () ->
+                service.sync(id)).getErrorCode());
+        assertEquals("other.example", service.get(id).host());
+        assertNull(service.get(id).snapshot());
+    }
+
+    @Test
     void editedWhileCollectingCannotOverwriteChanges() throws Exception {
         String id = create("nas.example");
         service.trust(id, PIN);
@@ -325,7 +425,7 @@ class DeviceApiTest {
                     service.sync(id)).getErrorCode());
             DeviceDo updated = records.selectById(id);
             updated.setEnabled(false);
-            records.replaceRevision(updated);
+            records.replaceRevision(updated, updated.getLastSyncAt());
         };
         assertEquals(DeviceErrorCode.CHANGED.getCode(),
             assertThrows(DeviceException.class, () ->

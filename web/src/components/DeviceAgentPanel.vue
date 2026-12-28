@@ -11,7 +11,7 @@ import {
     type PairCode,
 } from "../api/devices";
 import { requestErrorCode } from "../api/request";
-import { canUseAgent } from "../utils/deviceInventory";
+import { canUseAgent, followsAgent } from "../utils/deviceInventory";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
@@ -20,6 +20,7 @@ const emit = defineEmits<{
     available: [id: string, ready: boolean];
     sync: [device: Device];
     detached: [];
+    snapshot: [id: string];
 }>();
 const agent = ref<DeviceAgent>();
 const ticket = ref<PairCode>();
@@ -52,6 +53,7 @@ const canSetup = computed(
         !!props.device.username &&
         !!props.device.fingerprint,
 );
+const following = computed(() => followsAgent(props.device));
 const ready = computed(
     () =>
         props.device.enabled &&
@@ -80,7 +82,7 @@ const state = computed(() => {
     if (!agent.value) return "读取中";
     if (!agent.value.paired) return pending.value ? "等待配对" : "未配对";
     if (!agent.value.online) return "离线";
-    return ready.value ? "在线" : "等待新快照";
+    return ready.value ? "在线" : "在线 · 等待新快照";
 });
 function time(value?: number | null) {
     return value
@@ -129,8 +131,33 @@ function setStatus(result: DeviceAgent) {
         ticket.value = undefined;
 }
 async function refresh() {
-    setStatus(await agentStatus(props.device.id));
+    const device = props.device;
+    const result = await agentStatus(device.id);
+    if (disposed || props.device !== device) return;
+    setStatus(result);
+    checkInventory();
 }
+const newer = computed(
+    () => (agent.value?.snapshotAt ?? 0) > (props.device.lastSyncAt ?? 0),
+);
+function checkInventory() {
+    // 只读平台已采用的清单。页面轮询不切换设备来源，也不触发 SSH 采集。
+    if (
+        !props.blocked &&
+        following.value &&
+        agent.value &&
+        (!agent.value.paired || newer.value)
+    ) {
+        emit("snapshot", props.device.id);
+    }
+}
+// 首次读取预检记录可能比 Agent 状态慢。页面就绪时补读已到达的清单。
+watch(
+    () => props.blocked,
+    (blocked) => {
+        if (!blocked) checkInventory();
+    },
+);
 function reload() {
     if (!working.value && !setupOpen.value) notice.value = "";
     return run(refresh);
@@ -290,6 +317,18 @@ async function unlink() {
         await refresh();
     });
 }
+function pollStatus() {
+    if (
+        !document.hidden &&
+        !props.blocked &&
+        !setupOpen.value &&
+        (expanded.value ||
+            agent.value?.paired ||
+            following.value ||
+            problem.value)
+    )
+        void run(refresh);
+}
 onMounted(() => {
     void reload();
     clock = window.setInterval(() => {
@@ -297,18 +336,12 @@ onMounted(() => {
         if (ticket.value && ticket.value.expiresAt <= now.value)
             ticket.value = undefined;
     }, 1000);
-    poll = window.setInterval(() => {
-        if (
-            !document.hidden &&
-            !props.blocked &&
-            !setupOpen.value &&
-            (expanded.value || agent.value?.paired)
-        )
-            void run(refresh);
-    }, 15000);
+    poll = window.setInterval(pollStatus, 15000);
+    document.addEventListener("visibilitychange", pollStatus);
 });
 onUnmounted(() => {
     disposed = true;
+    document.removeEventListener("visibilitychange", pollStatus);
     closeSetup();
     ticket.value = undefined;
     window.clearInterval(clock);
@@ -335,6 +368,15 @@ onUnmounted(() => {
                 >上次心跳 {{ time(agent.lastSeenAt) }}</span
             >
             <span v-else>可选 · NAS 每分钟上报只读清单</span>
+            <span v-if="following && agent?.paired && !problem">{{
+                !agent.online
+                    ? "自动同步中断"
+                    : !ready
+                      ? "等待有效清单"
+                      : newer
+                        ? "新快照待同步"
+                        : "清单自动同步"
+            }}</span>
             <div class="agent-row actions">
                 <button
                     class="secondary"
@@ -352,7 +394,7 @@ onUnmounted(() => {
                     {{ agent?.paired ? "重新启动" : "一键配置" }}
                 </button>
                 <button
-                    v-else-if="agent?.paired"
+                    v-else-if="agent?.paired && !following"
                     :disabled="blocked || working || !ready"
                     @click="emit('sync', device)"
                 >
@@ -383,6 +425,10 @@ onUnmounted(() => {
                     配对 {{ time(agent.pairedAt) }} · 最近轮换
                     {{ time(agent.rotatedAt) }}
                 </p>
+                <p v-if="following">
+                    平台自动采用更新的完整快照。心跳不延长清单有效期，验收占用设备时暂停自动更新。同步
+                    SSH 清单后切回 SSH 来源。
+                </p>
                 <p v-if="!ready">
                     仅可采用在线、三分钟内且不早于当前设备清单的快照。请检查上报进程并等待新快照。
                 </p>
@@ -412,7 +458,7 @@ onUnmounted(() => {
                 <p>
                     配对完成后执行
                     <code>python3 sspks_agent.py run</code
-                    >，每分钟上报。选择「采用 Agent 快照」后更新设备清单。
+                    >，每分钟上报。首次采用后，平台自动更新设备清单。
                 </p>
             </template>
             <div class="agent-row">

@@ -90,6 +90,7 @@ async function send<T>(url: string, method = "GET", body?: unknown) {
     return data;
 }
 export const listDevices = () => send<Device[]>(base);
+export const getDevice = (id: string) => send<Device>(endpoint(id));
 export const saveDevice = (
     id: string,
     settings: DeviceSettings,

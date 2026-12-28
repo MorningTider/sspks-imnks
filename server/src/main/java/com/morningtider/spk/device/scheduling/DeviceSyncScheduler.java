@@ -39,7 +39,7 @@ public class DeviceSyncScheduler {
                 for (String id : records.due(System.currentTimeMillis())) {
                     if (Thread.currentThread().isInterrupted()) return;
                     try {
-                        devices.sync(id);
+                        devices.syncIfDue(id);
                     } catch (DeviceException e) {
                         log.warn("跳过设备同步，设备 {}，错误码 {}",
                             id,

@@ -2,6 +2,7 @@
 import json
 import fcntl
 from sspks.runtime import sspks_reclamation as reclamation
+from sspks.runtime import sspks_workspace as workspace
 from sspks.runtime.sspks_workspace import worker_scope
 from unittest.mock import call
 import os
@@ -188,6 +189,90 @@ class ManagedPoolTest(unittest.TestCase):
             self.assertEqual(self.metrics["directoriesRemoved"], 1)
             self.assertEqual(self.metrics["cleanupPending"], 0)
 
+    def test_managed_scope_survives_host_rename_and_runtime_relocation(self):
+        folder = self.manager.root / ONE
+        folder.mkdir(mode=0o700)
+        queue = self.manager.cleanup
+        with patch.dict(os.environ, SPK_WORKER_NAME=ONE, SPK_WORKER_INSTANCE_ROOT=str(folder)):
+            state, scope = workspace.worker_state()
+            self.assertNotEqual(scope, worker_scope(folder, ONE))
+            with patch.object(workspace.os, "uname", return_value=Mock(nodename="renamed")), \
+                    patch.object(workspace, "INSTALL_DIR", self.root / "new-release"):
+                self.assertEqual(workspace.worker_state(), (state, scope))
+                with (state / "worker.lock").open("wb") as live:
+                    fcntl.flock(live, fcntl.LOCK_EX)
+                    self.manager.inventory()
+                    self.assertTrue(folder.exists())
+                self.manager.inventory()
+        pending = queue.pending / ONE / state.name
+        with patch.object(reclamation, "remove_scoped_containers", return_value=1) as remove:
+            with (pending / "worker.lock").open("rb") as live:
+                fcntl.flock(live, fcntl.LOCK_EX)
+                queue.sweep()
+                self.assertTrue(pending.exists())
+                remove.assert_not_called()
+            queue.sweep()
+            remove.assert_called_once_with(scope)
+        self.assertFalse(pending.exists())
+
+    def test_old_workspace_after_host_rename_requires_manual_review(self):
+        queue = self.manager.cleanup
+        folder = self.manager.root / ONE
+        folder.mkdir(mode=0o700)
+        scope = worker_scope(folder, ONE)
+        state = folder / ("sspks-worker-" + scope)
+        state.mkdir(mode=0o700)
+        with patch.object(reclamation, "remove_scoped_containers", return_value=1) as remove:
+            with patch.object(workspace.os, "uname", return_value=Mock(nodename="renamed")):
+                with self.assertRaises(ValueError):
+                    queue.stage(folder)
+                self.assertTrue(state.exists())
+            queue.stage(folder)
+            with patch.object(workspace.os, "uname", return_value=Mock(nodename="renamed")):
+                queue.sweep()
+                self.assertEqual(queue.metrics()["cleanupErrors"], 1)
+                self.assertTrue((queue.pending / ONE / state.name).exists())
+                remove.assert_not_called()
+            queue.sweep()
+            remove.assert_called_once_with(scope)
+
+    def test_conflicting_or_unsafe_workspaces_are_preserved_in_both_phases(self):
+        queue = self.manager.cleanup
+        original = self.manager.root / ONE
+        with patch.object(reclamation, "remove_scoped_containers") as remove:
+            for base in (self.manager.root, queue.pending):
+                folder = base / ONE
+                folder.mkdir(mode=0o700)
+                state = folder / ("sspks-worker-" + workspace.managed_scope(original, ONE))
+                legacy = folder / ("sspks-worker-" + worker_scope(original, ONE))
+                for case in ("duplicate", "symlink", "nonprivate", "foreign"):
+                    with self.subTest(base=base, case=case):
+                        if case == "symlink":
+                            state.symlink_to(self.directory)
+                        else:
+                            state.mkdir(mode=0o700)
+                            if case == "duplicate":
+                                legacy.mkdir(mode=0o700)
+                            elif case == "nonprivate":
+                                state.chmod(0o755)
+                            else:
+                                state.rename(folder / "unknown")
+                        before = set(folder.iterdir())
+                        if base == self.manager.root:
+                            with self.assertRaises(ValueError):
+                                queue.stage(folder)
+                        else:
+                            errors = queue.metrics()["cleanupErrors"]
+                            queue.sweep()
+                            self.assertEqual(queue.metrics()["cleanupErrors"], errors + 1)
+                        self.assertEqual(set(folder.iterdir()), before)
+                        remove.assert_not_called()
+                        for path in before:
+                            if path.is_symlink():
+                                path.unlink()
+                            else:
+                                path.rmdir()
+
     def test_do_not_reclaim_surviving_build_retry_scoped_cleanup_on_restart(self):
         folder = self.manager.root / ONE
         folder.mkdir(mode=0o700)
@@ -321,6 +406,31 @@ printf 200
         self.assertEqual(self.reported, "")
         self.assertFalse(list(self.manager.root.iterdir()))
         self.assertTrue((shared / "data").exists())
+
+    def test_unreadable_disk_still_reports_members_and_accepts_drain_before_recovery(self):
+        self.manager.capacity = worker.pool_capacity
+        member = Mock(pid=1234)
+        member.poll.return_value = None
+        self.manager.children[ONE] = member
+        self.addCleanup(self.manager.children.clear)
+        with patch.object(worker, "check_build_environment"), patch.object(worker, "check_memory_capacity"), \
+                patch.object(worker, "worker_schema_version", return_value=20), \
+                patch.object(worker, "preflight", return_value={"resources": {"hostId": pool.host_id()}}), \
+                patch.object(pool, "request", return_value={"enabled": [TWO]}) as request, \
+                patch.object(self.manager, "start") as start:
+            with patch.object(worker.shutil, "disk_usage", side_effect=OSError("statvfs unavailable")):
+                self.manager.reconcile(self.manager.inventory())
+            _, route, fields = request.call_args.args
+            self.assertEqual(route, "/pool")
+            self.assertIn("state=WORKSPACE_UNAVAILABLE", fields)
+            self.assertIn(f"processes={ONE}:1234", fields)
+            self.assertFalse(any(field.startswith("freeBytes=") for field in fields))
+            member.send_signal.assert_called_once_with(pool.signal.SIGUSR1)
+            start.assert_not_called()
+            with patch.object(worker.shutil, "disk_usage", return_value=Mock(free=8 * 1024**3)):
+                self.manager.reconcile(self.manager.inventory())
+            self.assertIn("state=READY", request.call_args.args[2])
+            start.assert_called_once_with(TWO)
 
 
 if __name__ == "__main__":

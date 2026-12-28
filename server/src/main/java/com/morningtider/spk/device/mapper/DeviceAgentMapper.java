@@ -72,16 +72,18 @@ public interface DeviceAgentMapper extends BaseMapper<DeviceAgentDo> {
         @Param("now") long now);
 
     /**
-     * 仅在设备未变更且采样不早于当前快照时采用 Agent 快照。
+     * 仅采用比设备上次同步和尝试时间都新的 Agent 快照。
      *
      * @param id 设备标识
      * @param earliest 最早允许的采集时间
      * @param now 服务端时间
+     * @param automatic 是否由完整清单上报触发，仅允许刷新已采用的 Agent 数据
      * @return 受影响行数
      */
     int adopt(@Param("id") String id,
         @Param("earliest") long earliest,
-        @Param("now") long now);
+        @Param("now") long now,
+        @Param("automatic") boolean automatic);
 
     /**
      * 仅移除来自该 Agent 的已采用数据。

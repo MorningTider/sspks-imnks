@@ -288,7 +288,13 @@ test("按进程报告显示启动中、执行、排空和销毁状态，离线�
         /管理进程离线.*实际进程\s*<strong[^>]*>—<.*上次 PID 123/s,
     );
     assert.doesNotMatch(last, /运行中 · 空闲/);
-    assert.match(last, /<fieldset[^>]*disabled/);
+    assert.doesNotMatch(last, /保存实例策略/);
+    const settings = await mount("WorkerPoolPanel", {
+        pool,
+        now: now + 45001,
+        view: "settings",
+    });
+    assert.match(await settings.render(), /<fieldset[^>]*disabled/);
 });
 
 test("管理页清空全部实例后仍保留管理入口，刷新失败标记离线，旧版无池接口不显示", async (t) => {
@@ -308,7 +314,12 @@ test("管理页清空全部实例后仍保留管理入口，刷新失败标记�
     const page = await panel.render();
     assert.match(page, /当前没有 Worker 执行进程/);
     assert.match(page, /目标 linux\/arm64.*内存可用 10 GiB \/ 16 GiB/s);
-    assert.match(page, /常驻实例数.*最大实例数/s);
+    assert.doesNotMatch(page, /常驻实例数|保存实例策略/);
+    panel.state.selectView("settings");
+    const settings = await panel.render();
+    assert.match(settings, /常驻实例数.*最大实例数/s);
+    assert.doesNotMatch(settings, /当前没有 Worker 执行进程|资源趋势/);
+    panel.state.selectView("nodes");
     assert.doesNotMatch(page, /暂无 Worker 上报|尚未收到预检报告/);
     const compact = await mount("BuildEnvironmentStatus", {
         management: false,
@@ -347,7 +358,11 @@ test("模式切换仅提交当前模式字段，固定数量可为零，自动�
             data: { ...body, revision: body.revision + 1 },
         });
     });
-    const { state, render } = await mount("WorkerPoolPanel", { pool, now });
+    const { state, render } = await mount("WorkerPoolPanel", {
+        pool,
+        now,
+        view: "settings",
+    });
     const change = async (values) => {
         Object.assign(state.draft.value, values);
         await state.save();
@@ -387,7 +402,11 @@ test("模式切换仅提交当前模式字段，固定数量可为零，自动�
 test("其他管理员修改策略时保留未提交草稿，禁止覆盖服务器修订", async (t) => {
     const { reactive, nextTick } = await import("vue");
     const pool = reactive(dynamicPool());
-    const { state, render } = await mount("WorkerPoolPanel", { pool, now });
+    const { state, render } = await mount("WorkerPoolPanel", {
+        pool,
+        now,
+        view: "settings",
+    });
     state.draft.value.fixed = 3;
     pool.policy = { ...pool.policy, revision: 2, fixed: 4 };
     await nextTick();
@@ -472,9 +491,17 @@ test("实例池显示重试时间、伸缩告警与累计统计，切换采样�
     assert.match(html, /繁忙实例\s*<strong[^>]*>1</);
     assert.match(html, /等待重试.*已失败 2 次.*下次重试.*北京时间/s);
     assert.match(html, /1 条需关注/);
-    assert.match(html, /启动成功率.*90%.*950 毫秒.*13 秒/s);
-    assert.match(html, /缓存命中率.*75%.*1 GiB/s);
-    assert.match(html, /3 个实例待清理/);
+    assert.doesNotMatch(html, /启动成功率|缓存命中率|保存实例策略/);
+    const monitor = await mount("WorkerPoolPanel", {
+        pool,
+        now,
+        view: "monitor",
+    });
+    const chart = await monitor.render();
+    assert.doesNotMatch(chart, /保存实例策略|执行实例|查看采样|<select/);
+    assert.match(chart, /启动成功率.*90%.*950 毫秒.*13 秒/s);
+    assert.match(chart, /缓存命中率.*75%.*1 GiB/s);
+    assert.match(chart, /当前待清理实例.*3/s);
     const stale = await mount("WorkerPoolPanel", { pool, now: now + 45001 });
     assert.doesNotMatch(await stale.render(), /下次重试|3 个实例待清理/);
     const metrics = await mount("WorkerPoolMetrics", {
@@ -483,11 +510,13 @@ test("实例池显示重试时间、伸缩告警与累计统计，切换采样�
         stale: false,
     });
     assert.match(await metrics.render(), /主机 CPU趋势，选中值 0%，峰值 25%/);
-    metrics.state.selectTime({ target: { value: pool.trend[1].at } });
+    metrics.state.pinSample(pool.trend[1].at);
     assert.match(
         await metrics.render(),
         /主机 CPU趋势，选中值 未上报，峰值 25%/,
     );
+    metrics.state.showLatest();
+    assert.match(await metrics.render(), /主机 CPU趋势，选中值 0%，峰值 25%/);
     const empty = await mount("WorkerPoolMetrics", {
         stats: pool.stats,
         samples: [],
@@ -510,7 +539,11 @@ test("扩容冷却、缩容冷却、启动和缓存预算分别校验；排空�
             data: { ...body, revision: body.revision + 1 },
         });
     });
-    const { state, render } = await mount("WorkerPoolPanel", { pool, now });
+    const { state, render } = await mount("WorkerPoolPanel", {
+        pool,
+        now,
+        view: "settings",
+    });
     assert.match(
         await render(),
         /扩容冷却.*缩容冷却.*启动超时.*启动重试次数.*缓存上限.*缓存保留/s,
@@ -555,4 +588,57 @@ test("扩容冷却、缩容冷却、启动和缓存预算分别校验；排空�
         mode: "DRAIN",
         revision: 2,
     });
+});
+
+test("刷新不切换当前实例池，受管节点只出现一次，节点、监控和配置各自展示", async (t) => {
+    const a = managedPool();
+    const b = {
+        ...managedPool(),
+        pool: "second",
+        members: [],
+        enabled: [],
+        reason: "等待空闲回收",
+    };
+    const workers = [
+        { ...worker(a.enabled[0]), taskId: "build12345" },
+        worker("independent"),
+    ];
+    let pools = [a, b];
+    t.mock.method(globalThis, "fetch", async (url) =>
+        Response.json({
+            data: url.endsWith("/worker-pools")
+                ? pools
+                : url.endsWith("/workers")
+                  ? workers
+                  : url.endsWith("/environment")
+                    ? { executor: "HTTP_WORKER" }
+                    : [],
+        }),
+    );
+    const { state, render } = await mount("BuildEnvironmentStatus", {
+        management: true,
+    });
+    await state.refresh();
+    assert.deepEqual(
+        state.independent.value.map((w) => w.name),
+        ["independent"],
+    );
+    assert.match(await render(), /执行实例.*build1234.*独立节点.*independent/s);
+    pools = [b, a];
+    await state.refresh();
+    assert.equal(state.activePool.value.pool, a.pool);
+    state.selectedPool.value = b.pool;
+    const other = await render();
+    assert.match(other, /等待空闲回收/);
+    assert.doesNotMatch(other, /build1234/);
+    state.selectView("monitor");
+    const monitor = await render();
+    assert.match(monitor, /运行统计与资源趋势/);
+    assert.doesNotMatch(monitor, /执行实例|保存实例策略|independent/);
+    state.openPolicy();
+    const settings = await render();
+    assert.match(settings, /常驻实例数.*保存实例策略/s);
+    assert.doesNotMatch(settings, /运行统计与资源趋势|执行实例|independent/);
+    state.queue.value = true;
+    assert.doesNotMatch(await render(), /保存实例策略/);
 });

@@ -147,6 +147,7 @@ export function poolTrend(
     samples: PoolSample[],
     metric: Exclude<keyof PoolSample, "at">,
     selected: number,
+    axisMaximum = 0,
 ) {
     const values = samples.flatMap((sample) =>
         sample[metric] == null ? [] : [sample[metric]],
@@ -155,7 +156,11 @@ export function poolTrend(
     const start = samples[0].at;
     const span = samples[samples.length - 1].at - start;
     const peak = Math.max(...values);
-    const ceiling = metric === "cpuPercent" ? Math.max(100, peak) : peak || 1;
+    const ceiling = Math.max(
+        axisMaximum,
+        metric === "cpuPercent" ? 100 : 1,
+        peak,
+    );
     // 横轴按真实采样时间定位。缺测或断联超过两分钟时断开线段。
     let path = "";
     let marker;

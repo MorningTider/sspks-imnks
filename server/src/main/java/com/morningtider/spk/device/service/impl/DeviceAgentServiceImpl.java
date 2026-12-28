@@ -168,7 +168,7 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
     @Transactional
     public DeviceDto sync(String id) {
         long now = System.currentTimeMillis();
-        int changed = records.adopt(id, now - FRESH, now);
+        int changed = records.adopt(id, now - FRESH, now, false);
         DeviceDto device = devices.get(id);
         if (!device.enabled()) throw new DeviceException(DeviceErrorCode.DISABLED);
         if (changed == 1) return device;
@@ -201,6 +201,7 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
     }
 
     @Override
+    @Transactional
     public void report(String id,
         String proof,
         List<String> capabilities,
@@ -220,24 +221,33 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
         row.setTokenDigest(proof);
         row.setCapabilities(String.join(",", capabilities));
         row.setLastSeenAt(now);
+        DeviceSnapshotDto snapshot = null;
         if (inventory != null) {
             if (capturedAt < now - FRESH ||
                 capturedAt > now + 30000L ||
                 !capabilities.contains("inventory-v1")) {
                 throw new DeviceException(DeviceErrorCode.AGENT_REPORT);
             }
-            DeviceSnapshotDto snapshot;
             try {
                 snapshot = DsmInventory.parse(inventory);
                 row.setSnapshotJson(json.writeValueAsString(snapshot));
             } catch (DeviceException | JsonProcessingException e) {
                 throw new DeviceException(DeviceErrorCode.AGENT_REPORT, e);
             }
-            DeviceSnapshotDto current = devices.get(id).snapshot();
-            if (current != null && !current.model().equals(snapshot.model())) throw new DeviceException(DeviceErrorCode.AGENT_IDENTITY);
             row.setSnapshotAt(Math.min(capturedAt, now));
         }
-        if (records.report(row) != 1) throw new DeviceException(DeviceErrorCode.AGENT_STALE);
+        // 首条语句同时核实凭证、机型和采样顺序，避免先读取旧设备状态再竞争写入。
+        if (records.report(row) != 1) {
+            if (snapshot != null) {
+                DeviceSnapshotDto current = devices.get(id).snapshot();
+                if (current != null && !current.model().equals(snapshot.model())) throw new DeviceException(DeviceErrorCode.AGENT_IDENTITY);
+            }
+            throw new DeviceException(DeviceErrorCode.AGENT_STALE);
+        }
+        if (snapshot != null) {
+            long received = System.currentTimeMillis();
+            records.adopt(id, received - FRESH, received, true);
+        }
     }
 
     private static void checkDigest(String value) {

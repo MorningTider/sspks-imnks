@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import PlatformCombobox from "./PlatformCombobox.vue";
 import { listAdminPackageIds } from "../api/adminPackages";
 import { listBuildProjects, type BuildProject } from "../api/buildTasks";
 import { readWorkflow } from "../api/upstreamWorkflow";
@@ -16,7 +17,7 @@ import { confirmAdmin } from "../utils/adminConfirmation";
 const policy = ref<SourcePolicy>();
 const baseline = ref("");
 const projects = ref<BuildProject[]>([]);
-const packageIds = ref<string[]>([]);
+const packageOptions = ref<[string, string][]>([]);
 const error = ref("");
 const message = ref("");
 const busy = ref(false);
@@ -66,7 +67,7 @@ function reload() {
             listAdminPackageIds(),
         ]);
         projects.value = available ?? [];
-        packageIds.value = ids ?? [];
+        packageOptions.value = (ids ?? []).map((id) => [id, ""]);
         apply(settings);
     });
 }
@@ -165,9 +166,6 @@ function save() {
                 <small
                     >同一范围内符合任一规则即可。项目与套件同时受限时，两边都要通过。平台规则始终生效。</small
                 >
-                <datalist id="policy-package-ids">
-                    <option v-for="id in packageIds" :key="id" :value="id" />
-                </datalist>
                 <div
                     class="rule"
                     v-for="(rule, index) in policy.rules"
@@ -175,10 +173,12 @@ function save() {
                 >
                     <label
                         >套件 ID
-                        <input
-                            v-model="rule.packageId"
+                        <PlatformCombobox
+                            :model-value="rule.packageId ?? ''"
+                            :options="packageOptions"
+                            :disabled="busy"
+                            @update:model-value="rule.packageId = $event"
                             maxlength="128"
-                            list="policy-package-ids"
                             placeholder="留空适用于所选项目"
                         />
                     </label>

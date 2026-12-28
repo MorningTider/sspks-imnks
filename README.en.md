@@ -50,7 +50,8 @@ Use `bash tools/check.sh docs` for the documentation checks and `bash tools/chec
 - [Build and publish](docs/projects/usage.md) · [Node settings and schedules](docs/projects/configuration.md) · [Worker setup](docs/operations/worker.md)
 - [Acceptance and device management](docs/verification/README.md) · [Build inputs and scheduling](docs/operations/resources.md)
 - [DSM releases and retention](docs/platform/publishing.md) · [External sources](docs/platform/sources.md) · [Administration and integrations](docs/platform/administration.md)
-- [Troubleshooting](docs/operations/troubleshooting.md) · [Architecture and tests](docs/development/architecture.md)
+- [Troubleshooting](docs/operations/troubleshooting.md) · [Engineering guidelines](AGENTS.md) · [Build and test](docs/development/architecture.md#构建和测试)
+- [Platform architecture](docs/development/architecture.md) · [Workflow execution](docs/development/workflow-design.md) · [Scheduling and concurrency](docs/development/scheduling-design.md) · [Worker lifecycle and scaling](docs/development/worker-design.md)
 
 See the [Spring Boot](examples/spring-boot/README.md) and [precompiled binary](examples/precompiled-binary/README.md) examples. Use the [repository script example](examples/repository-script/README.md) to check the Worker upload path with a [minimal fixture](examples/repository-script/.spk/build.sh).
 

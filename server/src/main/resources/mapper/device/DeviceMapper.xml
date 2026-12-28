@@ -4,21 +4,57 @@
 <mapper namespace="com.morningtider.spk.device.mapper.DeviceMapper">
     <update id="replaceRevision">
         UPDATE spk_devices
-        SET name=#{name}, environment=#{environment}, group_name=#{groupName},
-            host=#{host}, fallback_host=#{fallbackHost}, port=#{port}, username=#{username},
-            auth_type=#{authType}, timeout_seconds=#{timeoutSeconds}, enabled=#{enabled},
-            sync_minutes=#{syncMinutes}, ciphertext=#{ciphertext}, fingerprint=#{fingerprint},
-            last_sync_at=#{lastSyncAt}, last_attempt_at=#{lastAttemptAt}, error=#{error},
-            connected_host=#{connectedHost}, elapsed_ms=#{elapsedMs}, snapshot_json=#{snapshotJson},
+        SET name=#{row.name}, environment=#{row.environment}, group_name=#{row.groupName},
+            host=#{row.host}, fallback_host=#{row.fallbackHost}, port=#{row.port}, username=#{row.username},
+            auth_type=#{row.authType}, timeout_seconds=#{row.timeoutSeconds}, enabled=#{row.enabled},
+            sync_minutes=#{row.syncMinutes}, ciphertext=#{row.ciphertext}, fingerprint=#{row.fingerprint},
+            last_sync_at=#{row.lastSyncAt}, last_attempt_at=#{row.lastAttemptAt}, error=#{row.error},
+            connected_host=#{row.connectedHost}, elapsed_ms=#{row.elapsedMs}, snapshot_json=#{row.snapshotJson},
             revision=revision+1
-        WHERE id=#{id} AND revision=#{revision}
+        WHERE id=#{row.id} AND revision=#{row.revision} AND last_sync_at IS #{previousSyncAt}
     </update>
+    <sql id="acceptanceUnlocked">
+        NOT EXISTS(SELECT 1 FROM spk_acceptance_tasks t
+            WHERE t.state IN ('PREFLIGHT','INSTALLING','RECONCILING')
+              AND (t.device_id=d.id OR t.device_key=coalesce(nullif(d.fingerprint,''),'agent-' || d.id)))
+    </sql>
+    <sql id="dueCondition">
+        d.enabled=1 AND d.fingerprint IS NOT NULL AND d.ciphertext IS NOT NULL
+          AND d.sync_minutes>0 AND (d.last_attempt_at IS NULL
+            OR d.last_attempt_at + 60000 * d.sync_minutes &lt;= #{now})
+          AND <include refid="acceptanceUnlocked"/>
+    </sql>
     <select id="due" resultType="string">
-        SELECT id FROM spk_devices
-        WHERE enabled=1 AND fingerprint IS NOT NULL AND ciphertext IS NOT NULL
-          AND sync_minutes>0 AND (last_attempt_at IS NULL
-            OR last_attempt_at + 60000 * sync_minutes &lt;= #{now})
-        ORDER BY last_attempt_at, id
+        SELECT d.id FROM spk_devices d WHERE <include refid="dueCondition"/>
+        ORDER BY d.last_attempt_at, d.id
+    </select>
+    <select id="dueDevice" resultType="com.morningtider.spk.device.entity.DeviceDo">
+        SELECT d.* FROM spk_devices d WHERE d.id=#{id} AND <include refid="dueCondition"/>
+    </select>
+    <select id="finishSsh" resultType="com.morningtider.spk.device.entity.DeviceDo"
+            affectData="true" flushCache="true">
+        UPDATE spk_devices AS d
+        SET connected_host=#{row.connectedHost}, elapsed_ms=#{row.elapsedMs}, error=#{row.error},
+            last_attempt_at=max(coalesce(d.last_attempt_at,0),#{row.lastAttemptAt}), revision=d.revision+1
+        <if test="row.error == null">
+            , last_sync_at=#{now}, snapshot_json=#{row.snapshotJson}
+        </if>
+        WHERE d.id=#{row.id} AND d.revision=#{row.revision} AND d.enabled=1
+          AND d.host=#{row.host} AND d.fallback_host=#{row.fallbackHost} AND d.port=#{row.port}
+          AND d.username=#{row.username} AND d.auth_type=#{row.authType}
+          AND d.ciphertext=#{row.ciphertext} AND d.fingerprint=#{row.fingerprint}
+          AND (d.last_sync_at IS NULL OR d.last_sync_at &lt;= #{now})
+        <choose>
+            <when test="scheduled">
+                AND d.last_sync_at IS #{row.lastSyncAt} AND <include refid="dueCondition"/>
+            </when>
+            <otherwise>
+                AND (d.last_sync_at IS #{row.lastSyncAt} OR (
+                    d.connected_host='Agent' AND d.error IS NULL AND json_extract(d.snapshot_json,'$.source')='AGENT'
+                    AND json_extract(d.snapshot_json,'$.model')=json_extract(#{row.snapshotJson},'$.model')))
+            </otherwise>
+        </choose>
+        RETURNING *
     </select>
     <select id="enabledArchitectures" resultType="string">
         SELECT DISTINCT CASE

@@ -74,7 +74,8 @@ public interface DeviceAgentService {
     void rotate(String id, String proof, String next);
 
     /**
-     * 接收 Agent 心跳及可选的完整清单。
+     * 接收 Agent 心跳及可选的完整清单。上次同步仍为成功的 Agent 采集时，
+     * 仅更新采样时间更晚的完整清单。连接重置、SSH 失败及验收期间需显式采用。
      *
      * @param id 设备标识
      * @param proof 当前令牌摘要

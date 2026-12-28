@@ -19,7 +19,8 @@ SSPKS 是面向群晖 DSM 7 的自建套件源和 SPK 发布平台。管理员�
 | 让群晖看到更新，设置分类、验收和清理 | [工作台功能](docs/platform/README.md) · [发布与版本管理](docs/platform/publishing.md) |
 | 接入外部套件目录 | [第三方套件源](docs/platform/sources.md) |
 | 部署或升级平台 | [部署与运维](docs/operations/README.md) · [预检和交付](docs/operations/operations.md#统一部署入口) |
-| 修改代码或核对某项功能 | [开发指南](docs/development/README.md) · [架构、源码与测试](docs/development/architecture.md) |
+| 了解技术方案 | [平台架构](docs/development/architecture.md) · [流水线](docs/development/workflow-design.md) · [调度与并发](docs/development/scheduling-design.md) · [Worker 与实例池](docs/development/worker-design.md) |
+| 修改代码或核对某项功能 | [开发指南](docs/development/README.md) · [工程规范](AGENTS.md) · [构建与测试](docs/development/architecture.md#构建和测试) |
 
 ## 运行方式
 

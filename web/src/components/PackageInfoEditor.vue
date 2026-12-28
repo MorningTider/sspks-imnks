@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, useId, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import PlatformCombobox from "./PlatformCombobox.vue";
 import PackageInfoDictionary from "./PackageInfoDictionary.vue";
 import { listInfoParameters, type InfoParameter } from "../api/buildTasks";
 import {
@@ -20,7 +21,6 @@ const props = defineProps<{
 const emit = defineEmits<{ locateField: [key: string] }>();
 const linkedView = ref(false);
 const code = defineModel<string>({ required: true });
-const listId = useId();
 const grid = ref<HTMLDivElement>();
 const preview = ref<HTMLElement>();
 const selected = ref<number>();
@@ -68,9 +68,9 @@ const help = computed(() =>
     dictionary.value.find((item) => item.key === current.value?.name),
 );
 const suggestions = computed(() =>
-    dictionary.value.filter(
-        (item) => !owner(item.key) && !names.value.includes(item.key),
-    ),
+    dictionary.value
+        .filter((item) => !owner(item.key) && !names.value.includes(item.key))
+        .map(({ key, label }) => [key, label] as const),
 );
 const errors = computed(() =>
     props.issues.filter((item) => item.severity === "error"),
@@ -174,9 +174,11 @@ function removeRow(line: Line) {
     code.value = text.value;
     if (selected.value === line.id) selected.value = undefined;
 }
-function editRow(line: Line, column: "name" | "value", event: Event) {
+function editValue(line: Line, event: Event) {
+    editRow(line, "value", (event.target as HTMLInputElement).value);
+}
+function editRow(line: Line, column: "name" | "value", next: string) {
     if (props.disabled || owner(line.name)) return;
-    const next = (event.target as HTMLInputElement).value;
     if (column === "name") {
         // 输入保留字段或不合规的名称时保留上次有效值，避免覆盖上方表单。
         if (owner(next) || (next && !/^[A-Za-z][A-Za-z0-9_]*$/.test(next))) {
@@ -263,15 +265,6 @@ function locateIssue(issue: InfoIssue) {
                 ＋
             </button>
         </div>
-        <datalist :id="listId">
-            <option
-                v-for="entry in suggestions"
-                :key="entry.key"
-                :value="entry.key"
-            >
-                {{ entry.label }}
-            </option>
-        </datalist>
         <div class="properties" ref="grid">
             <template v-if="linkedView">
                 <div class="columns header linked">
@@ -331,10 +324,10 @@ function locateIssue(issue: InfoIssue) {
                     :class="{ active: selected === line.id }"
                     @focusin="selected = line.id"
                 >
-                    <input
+                    <PlatformCombobox
                         class="name"
-                        :list="listId"
-                        :value="line.attempt ?? line.name"
+                        :options="suggestions"
+                        :model-value="line.attempt ?? line.name ?? ''"
                         :aria-invalid="line.attempt !== undefined"
                         :aria-label="'第 ' + (i + 1) + ' 项字段名'"
                         placeholder="输入字段名"
@@ -344,7 +337,7 @@ function locateIssue(issue: InfoIssue) {
                         autocomplete="off"
                         spellcheck="false"
                         :disabled="disabled"
-                        @input="editRow(line, 'name', $event)"
+                        @update:model-value="editRow(line, 'name', $event)"
                         @keydown.enter.prevent="
                             !$event.isComposing && focusRow(line, 'value')
                         "
@@ -359,7 +352,7 @@ function locateIssue(issue: InfoIssue) {
                         autocomplete="off"
                         spellcheck="false"
                         :disabled="disabled || line.attempt !== undefined"
-                        @input="editRow(line, 'value', $event)"
+                        @input="editValue(line, $event)"
                         @keydown.enter.prevent
                     />
                     <button
@@ -624,7 +617,7 @@ function locateIssue(issue: InfoIssue) {
     white-space: normal;
     overflow-wrap: anywhere;
 }
-.info-panel .property input[aria-invalid="true"] {
+.info-panel .property :deep(input[aria-invalid="true"]) {
     border-color: #b03022;
 }
 .header {
@@ -643,7 +636,7 @@ function locateIssue(issue: InfoIssue) {
 .property.active {
     background: #e8f6f4;
 }
-.info-panel .property input {
+.info-panel .property :deep(input) {
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
@@ -653,7 +646,7 @@ function locateIssue(issue: InfoIssue) {
     padding: 5px 8px;
     background: white;
 }
-.info-panel .property .name {
+.info-panel .property :deep(input.name) {
     font:
         13px ui-monospace,
         monospace;

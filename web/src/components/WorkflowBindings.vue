@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useId } from "vue";
+import PlatformCombobox from "./PlatformCombobox.vue";
 import type { LibrarySlot } from "../api/workflowLibrary";
 import { listPipelines, type BuildProject } from "../api/buildTasks";
 import { listBuildImages } from "../api/buildImages";
@@ -211,28 +212,22 @@ onMounted(load);
                     @input="bind(slot, $event)"
                 ></textarea>
             </template>
-            <template v-else>
-                <input
-                    :id="ids + '-' + index"
-                    :list="ids + '-list-' + index"
-                    autocomplete="off"
-                    spellcheck="false"
-                    :value="bindings[slot.key] ?? ''"
-                    @input="bind(slot, $event)"
-                />
-                <datalist
-                    v-if="options[slot.kind]"
-                    :id="ids + '-list-' + index"
-                >
-                    <option
-                        v-for="[value, text] in options[slot.kind]"
-                        :key="value + text"
-                        :value="value"
-                    >
-                        {{ text }}
-                    </option>
-                </datalist>
-            </template>
+            <PlatformCombobox
+                v-else-if="slot.kind === 'IMAGE' || slot.kind === 'RESOURCE'"
+                :id="ids + '-' + index"
+                :options="options[slot.kind] ?? []"
+                spellcheck="false"
+                :model-value="bindings[slot.key] ?? ''"
+                @update:model-value="emit('bind', slot.key, $event)"
+            />
+            <input
+                v-else
+                :id="ids + '-' + index"
+                autocomplete="off"
+                spellcheck="false"
+                :value="bindings[slot.key] ?? ''"
+                @input="bind(slot, $event)"
+            />
             <small
                 v-if="
                     !loading &&
@@ -259,7 +254,8 @@ onMounted(load);
 .binding strong {
     color: #aa2936;
 }
-.binding.missing :is(input, textarea, select) {
+.binding.missing :deep(input),
+.binding.missing :is(textarea, select) {
     border-color: #aa2936;
 }
 .binding :is(input, textarea, select) {

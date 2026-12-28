@@ -497,24 +497,26 @@ def worker_capacity(schema):
 
 def pool_capacity():
     """The supervisor can advertise a host even while no member processes exist."""
-    free = shutil.disk_usage(tempfile.gettempdir()).free
-    minimum = minimum_workspace_bytes()
-    state = "READY"
+    disk = {"minimumFreeBytes": minimum_workspace_bytes()}
     try:
-        check_build_environment()
-        check_memory_capacity()
-        if free < minimum:
-            state = "DISK_LOW"
-    except PreflightFailure as error:
-        state = error.check["state"]
+        disk["freeBytes"] = shutil.disk_usage(tempfile.gettempdir()).free
+    except OSError:
+        # Keep reporting processes and receiving drain plans without inventing a disk sample.
+        state = "WORKSPACE_UNAVAILABLE"
+    else:
+        try:
+            check_build_environment()
+            check_memory_capacity()
+            state = "DISK_LOW" if disk["freeBytes"] < disk["minimumFreeBytes"] else "READY"
+        except PreflightFailure as error:
+            state = error.check["state"]
     schema = worker_schema_version() if state == "READY" else 0
     capacity = worker_capacity(schema)
     report = preflight({"state": state})
     # A failed sampler must still allow the host to drain and revoke retired identities.
     # The scheduler will not cold-start a member from a partial resource sample.
     resources = report.get("resources") or {"hostId": host_id(), "os": system_name()}
-    return {"state": state, "resources": resources, "freeBytes": free,
-            "minimumFreeBytes": minimum, "targetPlatform": capacity["targetPlatform"],
+    return {"state": state, "resources": resources, **disk, "targetPlatform": capacity["targetPlatform"],
             "hostArchitecture": capacity["hostArchitecture"], "pipelineSchemaVersion": schema,
             "buildSeconds": capacity["buildLimit"], "clientGiB": capacity["clientLimit"],
             "builderGiB": capacity["builderLimit"], "executionVersion": capacity["executionVersion"],

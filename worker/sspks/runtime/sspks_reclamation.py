@@ -1,6 +1,7 @@
 """Retire owned work only after the worker and any surviving build scripts release it."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ import subprocess
 import threading
 
 from sspks.sources.sspks_resources import private_directory
-from sspks.runtime.sspks_workspace import remove_scoped_containers, worker_scope
+from sspks.runtime.sspks_workspace import managed_scope, remove_scoped_containers, worker_scope
 
 INSTANCE = re.compile(r"wi-[0-9a-f]{20}")
 RECOVERY_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
@@ -44,31 +45,50 @@ class Reclaimer:
         data["cleanupPending"] = sum(1 for item in self.pending.iterdir() if INSTANCE.fullmatch(item.name))
         return data
 
+    @contextmanager
+    def locked_workspace(self, directory):
+        """Recompute trusted labels from the original path, even after the move to pending."""
+        private_member(directory)
+        original = self.root / directory.name
+        # Old releases included the host name and install path. An unrecognizable
+        # workspace can still contain a live lock, so preserve it for inspection.
+        labels = {"sspks-worker-" + label: label for label in (
+            managed_scope(original, directory.name), worker_scope(original, directory.name))}
+        state = None
+        for item in directory.iterdir():
+            if item.name in ("pid", "worker-password") and stat.S_ISREG(item.lstat().st_mode):
+                continue
+            if state is not None or item.name not in labels:
+                raise ValueError("Ambiguous or unrecognized instance workspace")
+            private_member(item)
+            state = item
+        if state is None:
+            # The member may have exited before creating its workspace.
+            yield None
+            return
+        fd = os.open(state / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "r+b") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield labels[state.name]
+
     def stage(self, directory):
         # Caller holds the instance lock. A shell child can still own worker.lock after a crash.
         if directory.parent != self.root or not INSTANCE.fullmatch(directory.name):
             raise ValueError("Unexpected instance")
-        private_member(directory)
-        state = directory / ("sspks-worker-" + worker_scope(directory, directory.name))
-        if state.exists():
-            private_member(state)
-            with os.fdopen(os.open(state / "worker.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        (directory / "worker-password").unlink(missing_ok=True)
-        directory.rename(self.pending / directory.name)
+        with self.locked_workspace(directory):
+            (directory / "worker-password").unlink(missing_ok=True)
+            directory.rename(self.pending / directory.name)
 
     def sweep(self):
         for path in self.pending.iterdir():
             if not INSTANCE.fullmatch(path.name):
                 continue
             try:
-                private_member(path)
-                # Derive the exact original label, never accept a user-provided Docker id.
-                scope = worker_scope(self.root / path.name, path.name)
-                if (path / ("sspks-worker-" + scope)).is_dir():
-                    self.add("containersRemoved", remove_scoped_containers(scope))
-                shutil.rmtree(path)
-                self.add("directoriesRemoved")
+                with self.locked_workspace(path) as scope:
+                    if scope is not None:
+                        self.add("containersRemoved", remove_scoped_containers(scope))
+                    shutil.rmtree(path)
+                    self.add("directoriesRemoved")
             except RECOVERY_ERRORS:
                 self.add("cleanupErrors")
 

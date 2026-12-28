@@ -42,3 +42,9 @@ npm run build
 类型检查覆盖所有 Vue 和 TypeScript 源文件。格式检查还覆盖 Java 源码，`npm run format` 会写入文件，执行后检查差异。生产产物位于 `web/dist/`，通过[统一部署入口](../deploy/README.md)与同一版本的服务端一起交付。
 
 涉及交互时，在桌面与窄屏分别检查菜单、表单、弹窗、长文本、按钮换行与横向滚动。涉及权限时，用有权和无权的测试账号分别操作，并确认服务端拒绝越权请求。离线测试无法替代这些操作。
+
+### 可选的下拉菜单浏览器测试
+
+在 `web/` 运行 `node tests/browser/select-menu.mjs`。此项独立于 `npm test`，需要另行准备 Playwright 和 Chromium。默认加载 Node 可解析的 `playwright` 模块及其浏览器。也可用 `PLAYWRIGHT_DIR` 指向已有的 `node_modules/playwright` 目录，用 `CHROMIUM_PATH` 指向本机 Chrome 或 Chromium 可执行文件。
+
+[浏览器用例](tests/browser/select-menu.mjs)在内存中挂载实际菜单和全局样式，无需后端。桌面 1280 px 与模拟触屏 360 px 均应通过键盘、禁用分组、动态选项、表单值同步和弹窗边界检查。

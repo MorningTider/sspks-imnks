@@ -1,4 +1,5 @@
 import type {
+    Device,
     DeviceAgent,
     DevicePackage,
     DeviceCandidate,
@@ -59,5 +60,17 @@ export function canUseAgent(
         sampled >= (lastSyncAt ?? 0) &&
         sampled <= now + 60_000 &&
         now - sampled < 180_000
+    );
+}
+
+/** 与服务端的自动采用条件保持一致。上次 SSH 失败或重置连接都需要重新确认来源。 */
+export function followsAgent(device: Device) {
+    return (
+        device.enabled &&
+        device.status === "ONLINE" &&
+        device.snapshot?.source === "AGENT" &&
+        device.connectedHost === "Agent" &&
+        device.lastAttemptAt != null &&
+        device.error == null
     );
 }

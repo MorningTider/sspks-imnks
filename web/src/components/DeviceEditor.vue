@@ -243,7 +243,7 @@ async function submit() {
                         />
                     </label>
                     <label :class="{ half: enteringKey }">
-                        同步间隔（分钟，0 表示手动）
+                        SSH 补采间隔（清单未更新的分钟数，0 表示仅手动）
                         <input
                             required
                             type="number"

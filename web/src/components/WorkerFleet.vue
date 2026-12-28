@@ -1,13 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { BuildEnvironment, WorkerStatus } from "../api/buildEnvironment";
-import {
-    groupHosts,
-    isStale,
-    metrics,
-    percent,
-} from "../utils/workerResources";
+import { groupHosts, isStale } from "../utils/workerResources";
 import PlatformDateTime from "./PlatformDateTime.vue";
+import WorkerHostResources from "./WorkerHostResources.vue";
 import WorkerNode from "./WorkerNode.vue";
 
 const props = defineProps<{
@@ -114,38 +110,7 @@ function systemName(sample: WorkerStatus) {
                     <template v-else>时间未知</template>
                 </span>
             </div>
-            <div
-                class="metrics"
-                v-if="
-                    host.sample.check?.resources ||
-                    host.sample.check?.freeBytes != null ||
-                    host.sample.check?.availableMemoryBytes != null
-                "
-            >
-                <div
-                    class="metric"
-                    v-for="item in metrics(host.sample)"
-                    :key="item.label"
-                >
-                    <span>{{ item.label }}</span>
-                    <div>
-                        <strong>{{ item.value }}</strong>
-                        <span>{{ item.detail }}</span>
-                    </div>
-                    <div
-                        class="meter"
-                        v-if="item.load != null"
-                        :title="'占用 ' + percent(item.load)"
-                        role="meter"
-                        :aria-label="item.label.replace('可用', '') + '占用率'"
-                        aria-valuemin="0"
-                        aria-valuemax="100"
-                        :aria-valuenow="item.load"
-                    >
-                        <i :style="{ width: item.load + '%' }"></i>
-                    </div>
-                </div>
-            </div>
+            <WorkerHostResources :sample="host.sample" />
             <p class="no-sample" v-if="!host.sample.check?.resources">
                 尚未收到主机资源数据。请核对 Worker 版本和最近预检。
             </p>
@@ -214,52 +179,16 @@ function systemName(sample: WorkerStatus) {
     margin-left: auto;
     font-size: 12px;
 }
-.metrics {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 14px 20px;
-    padding: 14px 16px;
-    background: #f7fafb;
-}
-.metric {
-    display: grid;
-    grid-template-rows: auto 1fr auto;
-    gap: 4px;
-    font-size: 12px;
-}
-.metric strong {
-    font-size: 15px;
-    color: var(--admin-ink);
-    margin-right: 5px;
-}
-.meter {
-    height: 5px;
-    border-radius: 4px;
-    background: #dfe9ea;
-    overflow: hidden;
-}
-.meter i {
-    display: block;
-    height: 100%;
-    border-radius: inherit;
-    background: #128478;
-}
 .no-sample {
     margin: 10px 16px;
     color: #6e5a2b;
 }
 @container (max-width:840px) {
-    .metrics {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
     .report {
         margin-left: 0;
     }
 }
 @container (max-width:560px) {
-    .metrics {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
     .fleet .overview input[type="search"] {
         width: 100%;
         margin: 0;

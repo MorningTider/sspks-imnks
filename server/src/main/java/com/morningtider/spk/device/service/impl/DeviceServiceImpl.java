@@ -77,6 +77,7 @@ public class DeviceServiceImpl implements DeviceService {
     @Transactional
     public DeviceDto save(String id, DeviceInputDto input) {
         DeviceDo row = id == null ? new DeviceDo() : find(id);
+        Long previousSyncAt = row.getLastSyncAt();
         if (id == null) row.setId(UUID.randomUUID().toString());
         String name = trim(input.name());
         String environment = Objects.requireNonNullElse(input.environment(),
@@ -149,7 +150,7 @@ public class DeviceServiceImpl implements DeviceService {
         if (id == null) {
             records.insert(row);
         } else {
-            update(row);
+            update(row, previousSyncAt);
             events.publishEvent(new DeviceConnectionChanged(id));
         }
         return info(row);
@@ -182,22 +183,33 @@ public class DeviceServiceImpl implements DeviceService {
             throw new DeviceException(DeviceErrorCode.MISMATCH);
         }
         row.setFingerprint(fingerprint);
-        update(row);
+        update(row, row.getLastSyncAt());
         return info(row);
     }
 
     @Override
     public DeviceDto sync(String id) {
+        return info(collect(id, false));
+    }
+
+    @Override
+    public void syncIfDue(String id) {
+        collect(id, true);
+    }
+
+    private DeviceDo collect(String id, boolean scheduled) {
         if (!syncing.add(id)) throw new DeviceException(DeviceErrorCode.BUSY);
         try {
-            DeviceDo row = trusted(id);
+            DeviceDo row = scheduled
+                ? records.dueDevice(id, System.currentTimeMillis())
+                : trusted(id);
+            if (row == null) return null;
             long start = System.nanoTime();
             row.setLastAttemptAt(System.currentTimeMillis());
             try {
                 DeviceInventoryDto result = ssh.inventory(row);
                 row.setSnapshotJson(json.writeValueAsString(result.snapshot()));
                 row.setConnectedHost(result.host());
-                row.setLastSyncAt(System.currentTimeMillis());
                 row.setError(null);
             } catch (DeviceException e) {
                 row.setError(e.getMessage());
@@ -206,8 +218,11 @@ public class DeviceServiceImpl implements DeviceService {
                 throw new DeviceException(DeviceErrorCode.SNAPSHOT, e);
             }
             row.setElapsedMs(Duration.ofNanos(System.nanoTime() - start).toMillis());
-            update(row);
-            return info(row);
+            DeviceDo saved = records.finishSsh(row,
+                System.currentTimeMillis(),
+                scheduled);
+            if (saved == null && !scheduled) throw new DeviceException(DeviceErrorCode.CHANGED);
+            return saved;
         } finally {
             syncing.remove(id);
         }
@@ -271,8 +286,8 @@ public class DeviceServiceImpl implements DeviceService {
         return row;
     }
 
-    private void update(DeviceDo row) {
-        if (records.replaceRevision(row) != 1) throw new DeviceException(DeviceErrorCode.CHANGED);
+    private void update(DeviceDo row, Long previousSyncAt) {
+        if (records.replaceRevision(row, previousSyncAt) != 1) throw new DeviceException(DeviceErrorCode.CHANGED);
         row.setRevision(row.getRevision() + 1);
     }
 
