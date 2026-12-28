@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
 import com.morningtider.spk.artifact.support.SpkVersion;
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.GithubApiProbeDto;
@@ -21,6 +22,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
 import java.math.BigInteger;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -33,6 +37,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
@@ -62,7 +67,21 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             "(?:-r([0-9]+)|-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?" +
             "(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
 
-    private final RestClient client = githubClient();
+    private final RestClient client = githubClient(null);
+    private final ConcurrentHashMap<Proxy, RestClient> routedClients =
+        new ConcurrentHashMap<>();
+
+    @Resource
+    private NetworkRoutes networkRoutes;
+
+    private RestClient currentClient() {
+        Proxy route = networkRoutes == null ? null : networkRoutes.github();
+        return route == null
+            ? client
+            : routedClients.computeIfAbsent(route,
+                  GithubUpstreamVersionService::githubClient);
+    }
+
     private final ObjectMapper json = new ObjectMapper();
     // 发行说明可能传给外部翻译服务，匿名读取时不能复用认证响应。
     private final GithubRequests publicNotesRequests = new GithubRequests();
@@ -115,7 +134,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             ? scope(credential)
             : new GithubRequests();
         try {
-            return client
+            return currentClient()
                 .get()
                 .uri("/user")
                 .headers(headers -> authorize(headers, credential))
@@ -281,8 +300,10 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         };
     }
 
-    private static RestClient githubClient() {
-        HttpClient http = HttpClient.newBuilder()
+    private static RestClient githubClient(Proxy route) {
+        HttpClient.Builder builder = HttpClient.newBuilder();
+        if (route != null) builder.proxy(ProxySelector.of((InetSocketAddress) route.address()));
+        HttpClient http = builder
             .connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER)
             .version(HttpClient.Version.HTTP_1_1)
@@ -411,7 +432,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         GitRepositoryAccessDto access = access();
         GithubRequests scope = scope(access);
         try {
-            return client
+            return currentClient()
                 .get()
                 .uri("/repos/{owner}/{repo}/git/blobs/{sha}", owner, repo, sha)
                 .headers(headers -> authorize(headers, access))
@@ -876,7 +897,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         GithubRequests scope = publicNotes ? publicNotesRequests : scope(access);
         if (publicNotes) scope.check();
         try {
-            return client
+            return currentClient()
                 .get()
                 .uri(path, variables)
                 .headers(headers -> authorize(headers, access))

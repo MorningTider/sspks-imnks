@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
@@ -143,6 +144,15 @@ public class HttpsGitVersionLookup {
 
     @Value("${SPK_GIT_HTTPS_PROXY:}")
     private String httpsProxy;
+
+    @Resource
+    private NetworkRoutes networkRoutes;
+
+    private String selectedProxy() {
+        return networkRoutes == null
+            ? httpsProxy
+            : networkRoutes.git(httpsProxy);
+    }
 
     @Resource
     private GithubUpstreamVersionService github;
@@ -508,7 +518,7 @@ public class HttpsGitVersionLookup {
         String name,
         GitRepositoryAccessDto access) {
         validateFile(repository, commit, name);
-        if (access == null && httpsProxy.isBlank() && caFile.isBlank()) {
+        if (access == null && selectedProxy().isBlank() && caFile.isBlank()) {
             Optional<byte[]> bytes = github.trySourceFile(repository,
                 commit,
                 name);
@@ -745,8 +755,9 @@ public class HttpsGitVersionLookup {
         environment.put("GIT_CONFIG_GLOBAL", "/dev/null");
         environment.put("GIT_TERMINAL_PROMPT", "0");
         environment.put("GIT_ALLOW_PROTOCOL", "https");
-        if (!httpsProxy.isBlank()) {
-            environment.put("https_proxy", httpsProxy);
+        String selected = selectedProxy();
+        if (!selected.isBlank()) {
+            environment.put("https_proxy", selected);
         }
         if (!caFile.isBlank()) {
             environment.put("GIT_SSL_CAINFO", caFile);

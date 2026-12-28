@@ -224,3 +224,43 @@ test("设备监控仅在展开时呈现已采用的清单，旧脚本不虚构 C
         /CPU 使用率趋势，选中值 25%.*可用内存趋势，选中值 0 B.*平均负载趋势，选中值 0.00/s,
     );
 });
+
+test("平台内存区分可用、含缓存的占用、压力与同机预留，容器不套用宿主读数", async () => {
+    const { state, render } = await panel("pages/AdminPlatformMonitorPage", {});
+    const gib = 1024 ** 3;
+    const sample = {
+        sampledAt: new Date().toISOString(),
+        memoryUsedBytes: 15.9 * gib,
+        memoryTotalBytes: 16 * gib,
+        memory: {
+            source: "MACOS",
+            availableBytes: 5 * gib,
+            workerReserveBytes: 2 * gib,
+            pressureLevel: 1,
+            compressedBytes: gib,
+            fileCacheBytes: 4 * gib,
+            swapUsedBytes: 0,
+            swapTotalBytes: 2 * gib,
+        },
+    };
+    state.monitor.value = { intervalSeconds: 60, samples: [sample] };
+    const page = await render();
+    assert.match(page, /估算可用内存.*5 GiB.*68.8%/s);
+    assert.match(
+        page,
+        /已用内存（含缓存）.*15.9 GiB.*内存压力.*正常.*同机扣除预留后.*3 GiB/s,
+    );
+    state.memoryPage.value = true;
+    const trends = await render();
+    assert.match(trends, /内存压力趋势.*正常/s);
+    assert.match(trends, /已用交换区趋势.*0 B/s);
+    state.monitor.value = {
+        intervalSeconds: 60,
+        samples: [
+            { ...sample, memory: { source: "CGROUP", availableBytes: 0 } },
+        ],
+    };
+    const limited = await render();
+    assert.match(limited, /容器估算可用内存.*0 B.*100%/s);
+    assert.doesNotMatch(limited, /同机扣除预留后|内存压力趋势|已用交换区趋势/);
+});

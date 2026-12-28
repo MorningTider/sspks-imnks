@@ -16,6 +16,15 @@ export interface ToolchainResolution {
     tag: string;
     versions: Record<string, string>;
     source: string;
+    cache?: {
+        state: "FRESH" | "STALE" | "LIVE";
+        verifiedAt: number;
+        expiresAt: number;
+        offlineUntil: number;
+        route: string;
+        origin: string;
+        warning: string | null;
+    } | null;
     environment: Environment | null;
 }
 
@@ -23,9 +32,10 @@ export async function resolveToolchain(
     template: string,
     platform: string,
     tools: ToolRequirement[],
+    refresh = false,
 ) {
     const result = await request<ToolchainResolution>(
-        "/api/admin/toolchains/resolve",
+        "/api/admin/toolchains/resolve" + (refresh ? "?refresh=true" : ""),
         {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -67,4 +77,59 @@ export interface ToolchainOverview {
 
 export function readToolchains() {
     return request<ToolchainOverview>("/api/admin/toolchains");
+}
+
+export interface CatalogStatus {
+    entries: number;
+    fresh: number;
+    stale: number;
+    offlineHours: number;
+    ttlMinutes: number;
+    route: string;
+    lastVerifiedAt: number | null;
+    syncing: boolean;
+    lastSyncAt: number | null;
+    lastFailures: number;
+}
+export interface CatalogSources {
+    selected: string;
+    mirrors: Record<string, string>;
+}
+export interface SourceReport {
+    tags: boolean;
+    architecture: boolean;
+    digest: boolean;
+    download: boolean;
+    version: string | null;
+    failure: string | null;
+}
+const directory = "/api/admin/toolchains";
+export function cacheStatus(sync = false) {
+    return request<CatalogStatus>(
+        directory + (sync ? "/cache/sync" : "/cache"),
+        sync ? { method: "POST" } : {},
+    );
+}
+export function catalogSources() {
+    return request<CatalogSources>(directory + "/mirrors");
+}
+export function checkSource(
+    id: string,
+    template: string,
+    platform: ToolchainPlatform,
+    apply: boolean,
+) {
+    return request<SourceReport>(
+        directory + (apply ? "/mirrors" : "/mirrors/test"),
+        {
+            method: apply ? "PUT" : "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id, template, platform }),
+        },
+    );
+}
+export function routeLabel(route: string) {
+    if (route === "direct") return "直连";
+    if (route === "deployment") return "部署代理";
+    return route.replace(/^proxy:/, "代理 ");
 }

@@ -2,7 +2,9 @@ package com.morningtider.spk.upstream.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -10,12 +12,16 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
+import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.dto.AutomationSettings.Environment;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
@@ -38,6 +44,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 真实 SQLite 修订、工作流快照及 Mapper 读写，外部目录与 Git 使用隔离数据。 */
@@ -84,8 +91,11 @@ class AutomaticToolchainFlowTest {
     @MockitoBean
     private UpstreamAnalysisService analysis;
 
-    @MockitoBean
+    @MockitoSpyBean
     private ToolchainCatalog tools;
+
+    @Resource
+    private PlatformSettingsService settings;
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
@@ -207,8 +217,128 @@ class AutomaticToolchainFlowTest {
             Map.of("node", "23.1.0"),
             "REGISTRY",
             null);
-        when(tools.recheck(base.stages().getFirst(), rules)).thenReturn(result);
+        doReturn(result).when(tools).recheck(base.stages().getFirst(), rules);
         return result;
+    }
+
+    private void presets(Environment... values) {
+        settings.saveAutomation(new AutomationSettings(180,
+                2,
+                5,
+                3,
+                30,
+                List.of(),
+                List.of(values),
+                settings.automation().revision(),
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null),
+            "tester");
+    }
+
+    private Environment go(String name,
+        String digest,
+        String version,
+        String platform,
+        String archive) {
+        return new Environment(name,
+            "shell",
+            "sha256:" + digest.repeat(64),
+            archive,
+            "1".equals(digest) ? 320 : 240,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Map.of("go", version, "unrelated", "1"),
+            platform);
+    }
+
+    @Test
+    void rechecksAutomaticPresetAndOnlyDispatchesImmutableStageToWorker() {
+        Environment first = go("previous", "1", "1.22.2", "linux/amd64", null);
+        Environment second = go("current", "2", "1.23.3", "linux/amd64", null);
+        presets(first);
+        Resolution selected = tools.resolve(new ToolchainCatalog.Query("go", "linux/amd64", List.of()));
+        assertEquals("linux/amd64;go=1.22.2", selected.lock());
+        BuildPipelineDto base = save("preset:go",
+            selected.lock(),
+            selected.image(),
+            "shell");
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_APPLICATION, base.id()),
+                new Step(Kind.PACKAGE_SPK, base.id())));
+        presets(first, second);
+        analyzeCommit("go", new ToolRequirement("go", ">=1.22", "go.mod"));
+        assertEquals(original, adaptation.adaptTools("p", COMMIT, original));
+        analyzeCommit("go", new ToolRequirement("go", ">=1.23", "go.mod"));
+        List<Step> next = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));
+        String id = next.getFirst().value();
+        assertNotEquals(base.id(), id);
+        assertEquals(id, next.getLast().value());
+        assertEquals("auto:" + base.id(),
+            mapper.findRevision("p", id).approvedBy());
+        assertEquals(selected.lock(),
+            mapper.findStages(base.id()).getFirst().toolchainLock());
+        assertEquals("linux/amd64;go=1.23.3",
+            mapper.findStages(id).getFirst().toolchainLock());
+        assertEquals(BuildPipelineDto.LIMITED_STEPS,
+            mapper.findRevision("p", id).schemaVersion());
+        db.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,pipeline_revision_id)
+            VALUES('task','p','https://github.com/team/repo','BRANCH','main',?,?,'QUEUED',CURRENT_TIMESTAMP,?)
+            """,
+            COMMIT,
+            second.image(),
+            id);
+        BuildPipelineStageDto dispatched = mapper
+            .findTaskStages("task")
+            .getFirst();
+        assertEquals(second.image(), dispatched.image());
+        assertEquals(240, dispatched.timeoutSeconds());
+        assertNull(dispatched.autoToolchain());
+        assertNull(dispatched.toolchainLock());
+    }
+
+    @Test
+    void rejectsForgedPresetAndStopsOnAmbiguousIncompatibleOrArchivedReplacements() {
+        Environment first = go("initial", "1", "1.22.2", "linux/amd64", null);
+        presets(first);
+        String lock = "linux/amd64;go=1.22.2";
+        assertThrows(BuildException.class, () ->
+            save("preset:go", lock, IMAGE, "shell"));
+        assertThrows(BuildException.class, () ->
+            save("preset:go",
+                lock.replace("1.22", "1.23"),
+                first.image(),
+                "shell"));
+        BuildPipelineStageDto stage = save("preset:go",
+            lock,
+            first.image(),
+            "shell")
+            .stages()
+            .getFirst();
+        List<ToolRequirement> need = List.of(new ToolRequirement("go", ">=1.23", "go.mod"));
+        presets(go("arm", "2", "1.23.0", "linux/arm64", null),
+            go("offline", "3", "1.23.0", "linux/amd64", "4".repeat(64)));
+        assertEquals(BuildErrorCode.TOOLCHAIN_PRESET_MISSING.getCode(),
+            assertThrows(BuildException.class, () ->
+                tools.recheck(stage, need)).getErrorCode());
+        presets(go("one", "2", "1.23.0", "linux/amd64", null),
+            go("two", "3", "1.24.0", "linux/amd64", null));
+        assertEquals(BuildErrorCode.TOOLCHAIN_AMBIGUOUS.getCode(),
+            assertThrows(BuildException.class, () ->
+                tools.recheck(stage, need)).getErrorCode());
+        assertEquals(BuildErrorCode.TOOLCHAIN_CONFLICT.getCode(),
+            assertThrows(BuildException.class, () ->
+                tools.recheck(stage,
+                    List.of(need.getFirst(),
+                        new ToolRequirement("go", "<1.23", "toolchain")))).getErrorCode());
     }
 
     @Test
@@ -269,7 +399,7 @@ class AutomaticToolchainFlowTest {
             Map.of(tool, constraint),
             "REGISTRY",
             null);
-        when(tools.recheck(base.stages().getFirst(), rules)).thenReturn(expected);
+        doReturn(expected).when(tools).recheck(base.stages().getFirst(), rules);
         String original = snapshots.write(List.of(new Step(Kind.BUILD_APPLICATION, base.id()),
                 new Step(Kind.PACKAGE_SPK, base.id())));
         List<Step> next = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));

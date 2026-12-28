@@ -142,11 +142,18 @@ const loaded = ref(false);
 const interval = useRefreshInterval("workers");
 const lastRefresh = ref<number>();
 let clock: number;
+let refreshQueued = false;
 
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
 function formatSpace(bytes: number) {
     return `${number.format(bytes / 1073741824)} GiB`;
+}
+
+function refreshAfterSave() {
+    // 保存期间开始的轮询可能返回旧修订，待它结束后再读取一次。
+    if (pending.value) refreshQueued = true;
+    else void refresh();
 }
 
 async function refresh() {
@@ -193,6 +200,10 @@ async function refresh() {
     } finally {
         loaded.value = true;
         pending.value = false;
+        if (refreshQueued) {
+            refreshQueued = false;
+            await refresh();
+        }
     }
 }
 
@@ -201,7 +212,10 @@ onMounted(() => {
     void refresh();
     clock = window.setInterval(() => (now.value = Date.now()), 10000);
 });
-onUnmounted(() => window.clearInterval(clock));
+onUnmounted(() => {
+    refreshQueued = false;
+    window.clearInterval(clock);
+});
 usePolling(
     computed(() => props.refreshSeconds ?? interval.value),
     refresh,
@@ -367,7 +381,7 @@ usePolling(
             "
             :workers="poolWorkers"
             :unavailable="poolFailed"
-            @saved="refresh"
+            @saved="refreshAfterSave"
             @monitor="openOverview"
             @settings="openPolicy"
         />

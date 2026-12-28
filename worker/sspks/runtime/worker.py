@@ -100,6 +100,7 @@ from sspks.runtime.sspks_workspace import (
     remove_scoped_containers,
 )
 from sspks.sources.sspks_images import (
+    image_reference,
     offline_image_root,
     prepare_image,
 )
@@ -264,7 +265,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     recipe_digest = workspace / "recipe.sha256"
     build_output = workspace / "application-payload.tar" if pipeline is not None else artifact
     command = [
-        str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, task["image"], str(build_output),
+        str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, image_reference(task["image"], environment), str(build_output),
     ]
     if pipeline is not None:
         schema_version = pipeline.get("schemaVersion", 1)

@@ -341,6 +341,32 @@ test("管理页清空全部实例后仍保留管理入口，刷新失败标记�
     assert.match(legacy, /暂无 Worker 上报/);
 });
 
+test("保存与轮询重叠时合并补读一次，区分目标、实际和排空状态", async (t) => {
+    const pool = dynamicPool();
+    const first = Promise.withResolvers();
+    let reads = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+        if (url.endsWith("/environment"))
+            return Response.json({ data: { executor: "HTTP_WORKER" } });
+        if (!url.endsWith("/worker-pools")) return Response.json({ data: [] });
+        if (++reads === 1) return first.promise;
+        return Response.json({ data: [{ ...pool, enabled: [pool.enabled[0]] }] });
+    });
+    const { state } = await mount("BuildEnvironmentStatus", { management: true });
+    const poll = state.refresh();
+    state.refreshAfterSave();
+    state.refreshAfterSave();
+    first.resolve(Response.json({ data: [pool] }));
+    await poll;
+    assert.equal(reads, 2);
+    const panel = await mount("WorkerPoolPanel", {
+        pool: state.activePool.value,
+        now,
+        view: "settings",
+    });
+    assert.match(await panel.render(), /目标实例 1 · 实际进程 2.*等待退出 1/s);
+});
+
 test("模式切换仅提交当前模式字段，固定数量可为零，自动模式和修订均受校验", async (t) => {
     const pool = dynamicPool();
     const submissions = [];
@@ -523,6 +549,47 @@ test("实例池显示重试时间、伸缩告警与累计统计，切换采样�
         stale: false,
     });
     assert.match(await empty.render(), /暂无资源采样/);
+});
+
+test("悬停或键盘固定历史点时，趋势标题仍显示最新采样时间和进程数", async () => {
+    const at = Date.parse("2026-12-29T03:44:39+08:00");
+    const { state, render } = await mount("ResourceTrends", {
+        lines: [["running", "实际进程", (n) => n + " 个", "#087b74"]],
+        samples: [{ at, running: 2 }, { at: at + 60000, running: 1 }],
+        stale: false,
+    });
+    const latest = /最新 03:45:39\s*<strong[^>]*>1 个<\/strong>/;
+    state.hover({
+        clientX: 0,
+        pointerType: "mouse",
+        currentTarget: { getBoundingClientRect: () => ({ left: 0, width: 100 }) },
+    });
+    const hovered = await render();
+    assert.match(hovered, latest);
+    assert.match(hovered, /历史 03:44:39 · 2 个/);
+    state.stopHover();
+    state.navigate({ key: "ArrowLeft", preventDefault() {} });
+    const pinned = await render();
+    assert.match(pinned, latest);
+    assert.match(pinned, /已固定 03:44:39 · 2 个/);
+    assert.match(pinned, /aria-valuetext="2026-12-29 03:44:39 2 个"/);
+    state.navigate({ key: "Escape" });
+    const cleared = await render();
+    assert.doesNotMatch(cleared, /已固定|历史/);
+    assert.match(cleared, /aria-valuetext="2026-12-29 03:45:39 1 个"/);
+});
+
+test("过期且末次采样缺测时，跨日固定的零值不会回填标题", async () => {
+    const at = Date.parse("2026-12-28T23:59:30+08:00");
+    const { state, render } = await mount("ResourceTrends", {
+        lines: [["cpuPercent", "主机 CPU", percent, "#087b74"]],
+        samples: [{ at, cpuPercent: 0 }, { at: at + 60000, cpuPercent: null }],
+        stale: true,
+    });
+    state.pinSample(at);
+    const html = await render();
+    assert.match(html, /上次 00:00:30\s*<strong[^>]*>未上报<\/strong>/);
+    assert.match(html, /已固定 12-28 23:59:30 · 0%/);
 });
 
 test("扩容冷却、缩容冷却、启动和缓存预算分别校验；排空时不误保存隐藏中的草稿", async (t) => {

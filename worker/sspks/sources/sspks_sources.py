@@ -18,6 +18,7 @@ import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from sspks.sources.sspks_resources import approved_proxy
 from sspks.runtime.sspks_core import (
     COMMIT,
     GITHUB_REPOSITORY,
@@ -115,7 +116,14 @@ def source_time_remaining(deadline):
 
 def read_github_source(host, path, target, limit, deadline):
     """Read a fixed official HTTPS endpoint without following redirects."""
-    connection = http.client.HTTPSConnection(host, timeout=min(source_time_remaining(deadline), 15))
+    proxy = approved_proxy("github", None)
+    timeout = min(source_time_remaining(deadline), 15)
+    if proxy:
+        route = urlsplit(proxy)
+        connection = http.client.HTTPSConnection(route.hostname, route.port, timeout=timeout)
+        connection.set_tunnel(host, 443)
+    else:
+        connection = http.client.HTTPSConnection(host, timeout=timeout)
     try:
         connection.request("GET", path, headers={"User-Agent": "SSPKS-Worker", "Accept-Encoding": "identity"})
         with connection.getresponse() as response:
@@ -279,7 +287,7 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access, *, requir
 
     subprocess.run(["git", "init", "--quiet", "--template=", str(workspace)], env=environment, check=True)
     fetch_environment = environment.copy()
-    proxy = os.environ.get("SPK_GIT_HTTPS_PROXY") if protocol == "https" else None
+    proxy = approved_proxy("git", "SPK_GIT_HTTPS_PROXY") if protocol == "https" else None
     if proxy:
         fetch_environment["https_proxy"] = proxy
     ca_file = os.environ.get("SPK_GIT_CA_FILE")

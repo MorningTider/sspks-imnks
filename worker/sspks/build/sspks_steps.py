@@ -37,6 +37,7 @@ from sspks.build.sspks_dependencies import (
     stage_dependency_directory,
 )
 from sspks.sources.sspks_images import (
+    image_reference,
     inspect_cached_image,
 )
 
@@ -290,7 +291,7 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
     try:
         set_build_timeout(stage_environment, deadline)
         run_build_command(
-            [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, step["image"], str(archive_path),
+            [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, image_reference(step["image"], stage_environment), str(archive_path),
              "", template, step["workDirectory"], step["artifactPath"], str(metadata), *mounts],
             stage_environment, lock_fd, log_path,
         )

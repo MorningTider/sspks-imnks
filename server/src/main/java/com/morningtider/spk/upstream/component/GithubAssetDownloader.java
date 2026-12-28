@@ -1,13 +1,16 @@
 package com.morningtider.spk.upstream.component;
 
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import jakarta.annotation.Resource;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
@@ -40,6 +43,9 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class GithubAssetDownloader {
+
+    @Resource
+    private NetworkRoutes networkRoutes;
 
     private static final String API_HOST = "api.github.com";
     private static final String API_ASSET_PATH =
@@ -422,7 +428,10 @@ public class GithubAssetDownloader {
      * 打开当前已通过来源校验的 HTTPS 地址。
      */
     protected HttpURLConnection openConnection(URI uri) throws IOException {
-        return (HttpURLConnection) uri.toURL().openConnection();
+        Proxy route = networkRoutes == null ? null : networkRoutes.github();
+        return (HttpURLConnection) (route == null
+                ? uri.toURL().openConnection()
+                : uri.toURL().openConnection(route));
     }
 
     // prettier-ignore

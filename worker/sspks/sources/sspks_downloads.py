@@ -97,7 +97,7 @@ def receive(item, file, deadline, resume):
     if offset:
         headers["Range"] = f"bytes={offset}-"
     for hop in range(2):
-        client = https_client(host, deadline)
+        client = https_client(host, deadline, kind="github" if item.release else "dependency")
         try:
             client.request("GET", path, headers=headers)
             with client.getresponse() as response:

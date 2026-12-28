@@ -12,12 +12,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.mapper.ToolchainCacheMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Query;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import java.net.Proxy;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -61,113 +63,123 @@ class ToolchainCatalogTest {
         ReflectionTestUtils.setField(catalog, "settings", settings);
         ReflectionTestUtils.setField(catalog, "registries", registries);
         ReflectionTestUtils.setField(catalog, "publicEnabled", true);
-        ReflectionTestUtils.setField(catalog,
-            "images",
-            new TrustedToolImages() {
-                @Override
-                JsonNode read(String url) {
-                    requests++;
-                    if (url.startsWith("https://hub.docker.com/v2/repositories/library/php/tags?")) {
-                        return mapper.valueToTree(Map.of("results",
-                                List.of(tag("8.3.7-cli-bookworm"),
-                                    tag("9.0.0-fpm"),
-                                    tag("8.4.1-cli-alpine"))));
-                    }
-                    if (url.startsWith("https://hub.docker.com/v2/repositories/library/gcc/tags?")) {
-                        return mapper.valueToTree(Map.of("results",
-                                List.of(tag("14.4.0"), tag("15.2.0-trixie"))));
-                    }
-                    if (url.equals("https://repo.packagist.org/p2/composer/composer.json")) {
-                        return mapper.valueToTree(Map.of("minified",
-                                "composer/2.0",
-                                "packages",
-                                Map.of("composer/composer",
-                                    List.of(Map.of("version",
-                                            "2.13.0",
-                                            "require",
-                                            Map.of("php", "^9.1")),
-                                        Map.of("version",
-                                            "2.12.0-beta",
-                                            "require",
-                                            Map.of("php", "^8.0")),
-                                        Map.of("version", "2.11.1")))));
-                    }
-                    if (url.equals("https://getcomposer.org/download/2.11.1/composer.phar.sha256sum")) {
-                        return mapper.valueToTree(Map.of("sha256", "c".repeat(64)));
-                    }
-                    if (url.equals("https://mcr.microsoft.com/v2/dotnet/sdk/tags/list")) {
-                        return mapper.valueToTree(Map.of("name",
-                                "dotnet/sdk",
-                                "tags",
-                                List.of("9.0.100",
-                                    "9.0.201",
-                                    "9.0.202-preview",
-                                    "10.0.201")));
-                    }
-                    if (url.equals("https://mcr.microsoft.com/v2/dotnet/sdk/manifests/9.0.201")) {
-                        return mapper.valueToTree(Map.of("schemaVersion",
-                                2,
-                                "manifests",
-                                List.of(Map.of("platform",
-                                        Map.of("os",
-                                            "windows",
-                                            "architecture",
-                                            "amd64"),
-                                        "digest",
-                                        "sha256:" + "c".repeat(64)),
-                                    Map.of("platform",
-                                        Map.of("os",
-                                            "linux",
-                                            "architecture",
-                                            "amd64"),
-                                        "digest",
-                                        DIGEST))));
-                    }
-                    if (url.equals("https://pypi.org/pypi/cmake/json")) {
-                        return mapper.valueToTree(Map.of("releases",
-                                Map.of("3.30.5",
-                                    List.of(Map.of("filename",
-                                            "cmake-3.30.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-                                            "digests",
-                                            Map.of("sha256", "d".repeat(64))),
-                                        Map.of("filename",
-                                            "cmake-3.30.5-py3-none-manylinux2014_aarch64.whl",
-                                            "digests",
-                                            Map.of("sha256", "e".repeat(64)))))));
-                    }
-                    if (url.equals("https://registry.npmjs.org/@pnpm%2fexe.linux-arm64/12.1.0")) {
-                        return mapper.valueToTree(Map.of("name",
-                                "@pnpm/exe.linux-arm64",
-                                "version",
-                                "12.1.0",
-                                "dist",
-                                Map.of("integrity",
-                                    "sha512-" + "A".repeat(86) + "==")));
-                    }
-                    if (url.equals("https://registry.npmjs.org/pnpm")) {
-                        return mapper.valueToTree(Map.of("versions",
-                                Map.of("12.1.0",
-                                    Map.of("optionalDependencies",
-                                        Map.of("@pnpm/exe.linux-arm64",
-                                            "12.1.0"),
-                                        "dist",
-                                        Map.of("integrity",
-                                            "sha512-" + "B".repeat(86) + "==")),
-                                    "10.4.0",
-                                    Map.of("engines",
-                                        Map.of("node", ">=18"),
-                                        "dist",
-                                        Map.of("integrity",
-                                            "sha512-" + "A".repeat(86) + "==")))));
-                    }
-                    assertTrue(url.startsWith("https://hub.docker.com/v2/repositories/library/node/tags?"));
+        TrustedToolImages images = new TrustedToolImages() {
+            @Override
+            Access access(String template) {
+                return new Access(registry(template), "direct", Proxy.NO_PROXY);
+            }
+
+            @Override
+            JsonNode read(String url) {
+                requests++;
+                if (url.startsWith("https://hub.docker.com/v2/namespaces/library/repositories/php/tags?")) {
                     return mapper.valueToTree(Map.of("results",
-                            List.of(tag("22.12.1"),
-                                tag("22.14.0-bookworm"),
-                                tag("23.1.0"),
-                                tag("24.0.0-rc.1"))));
+                            List.of(tag("8.3.7-cli-bookworm"),
+                                tag("9.0.0-fpm"),
+                                tag("8.4.1-cli-alpine"))));
                 }
-            });
+                if (url.startsWith("https://hub.docker.com/v2/namespaces/library/repositories/gcc/tags?")) {
+                    return mapper.valueToTree(Map.of("results",
+                            List.of(tag("14.4.0"), tag("15.2.0-trixie"))));
+                }
+                if (url.equals("https://repo.packagist.org/p2/composer/composer.json")) {
+                    return mapper.valueToTree(Map.of("minified",
+                            "composer/2.0",
+                            "packages",
+                            Map.of("composer/composer",
+                                List.of(Map.of("version",
+                                        "2.13.0",
+                                        "require",
+                                        Map.of("php", "^9.1")),
+                                    Map.of("version",
+                                        "2.12.0-beta",
+                                        "require",
+                                        Map.of("php", "^8.0")),
+                                    Map.of("version", "2.11.1")))));
+                }
+                if (url.equals("https://getcomposer.org/download/2.11.1/composer.phar.sha256sum")) {
+                    return mapper.valueToTree(Map.of("sha256", "c".repeat(64)));
+                }
+                if (url.equals("https://mcr.microsoft.com/v2/dotnet/sdk/tags/list")) {
+                    return mapper.valueToTree(Map.of("name",
+                            "dotnet/sdk",
+                            "tags",
+                            List.of("9.0.100",
+                                "9.0.201",
+                                "9.0.202-preview",
+                                "10.0.201")));
+                }
+                if (url.equals("https://mcr.microsoft.com/v2/dotnet/sdk/manifests/9.0.201")) {
+                    return mapper.valueToTree(Map.of("schemaVersion",
+                            2,
+                            "manifests",
+                            List.of(Map.of("platform",
+                                    Map.of("os",
+                                        "windows",
+                                        "architecture",
+                                        "amd64"),
+                                    "digest",
+                                    "sha256:" + "c".repeat(64)),
+                                Map.of("platform",
+                                    Map.of("os",
+                                        "linux",
+                                        "architecture",
+                                        "amd64"),
+                                    "digest",
+                                    DIGEST))));
+                }
+                if (url.equals("https://pypi.org/pypi/cmake/json")) {
+                    return mapper.valueToTree(Map.of("releases",
+                            Map.of("3.30.5",
+                                List.of(Map.of("filename",
+                                        "cmake-3.30.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+                                        "digests",
+                                        Map.of("sha256", "d".repeat(64))),
+                                    Map.of("filename",
+                                        "cmake-3.30.5-py3-none-manylinux2014_aarch64.whl",
+                                        "digests",
+                                        Map.of("sha256", "e".repeat(64)))))));
+                }
+                if (url.equals("https://registry.npmjs.org/@pnpm%2fexe.linux-arm64/12.1.0")) {
+                    return mapper.valueToTree(Map.of("name",
+                            "@pnpm/exe.linux-arm64",
+                            "version",
+                            "12.1.0",
+                            "dist",
+                            Map.of("integrity",
+                                "sha512-" + "A".repeat(86) + "==")));
+                }
+                if (url.equals("https://registry.npmjs.org/pnpm")) {
+                    return mapper.valueToTree(Map.of("versions",
+                            Map.of("12.1.0",
+                                Map.of("optionalDependencies",
+                                    Map.of("@pnpm/exe.linux-arm64", "12.1.0"),
+                                    "dist",
+                                    Map.of("integrity",
+                                        "sha512-" + "B".repeat(86) + "==")),
+                                "10.4.0",
+                                Map.of("engines",
+                                    Map.of("node", ">=18"),
+                                    "dist",
+                                    Map.of("integrity",
+                                        "sha512-" + "A".repeat(86) + "==")))));
+                }
+                assertTrue(url.startsWith("https://hub.docker.com/v2/namespaces/library/repositories/node/tags?"));
+                return mapper.valueToTree(Map.of("results",
+                        List.of(tag("22.12.1"),
+                            tag("22.14.0-bookworm"),
+                            tag("23.1.0"),
+                            tag("24.0.0-rc.1"))));
+            }
+        };
+        ReflectionTestUtils.setField(catalog, "images", images);
+        ToolchainCache cache = new ToolchainCache();
+        ReflectionTestUtils.setField(cache, "images", images);
+        ReflectionTestUtils.setField(cache, "json", mapper);
+        ReflectionTestUtils.setField(cache,
+            "records",
+            mock(ToolchainCacheMapper.class));
+        ReflectionTestUtils.setField(catalog, "cache", cache);
     }
 
     private BuildPipelineStageDto stage(Resolution pin, String lock) {

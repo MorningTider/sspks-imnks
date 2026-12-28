@@ -3,6 +3,7 @@ package com.morningtider.spk.build.component;
 import com.morningtider.spk.build.component.BuildAdmission.Demand;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.WorkerPoolDto.Report;
 import com.morningtider.spk.build.entity.BuildImageDo;
 import com.morningtider.spk.build.entity.BuildReservationDo.Usage;
 import com.morningtider.spk.build.entity.BuildTaskDo;
@@ -208,6 +209,19 @@ public class WorkerPoolDemand {
         }
         return new Forecast(null,
             reason == null ? "暂无需要扩容的匹配任务" : reason);
+    }
+
+    /**
+     * 手动调低常驻数时，为匹配本机协议和架构的待领任务保留空闲实例。
+     *
+     * @param report 管理器最近一次上报的执行能力
+     * @param now 当前 Unix 毫秒
+     * @return 存在候选构建或镜像预热时为真
+     */
+    public boolean hasPendingWork(Report report, long now) {
+        String platform = report.capacity().targetPlatform();
+        return (preparations.peek(report.offlineImages(), platform, now) != null ||
+            !candidates(report.schema(), platform, 0).isEmpty());
     }
 
     private List<BuildTaskDo> candidates(int schema,

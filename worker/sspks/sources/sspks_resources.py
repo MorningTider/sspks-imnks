@@ -34,6 +34,37 @@ POLICY = ContextVar("resource_policy", default={})
 SOURCE = ContextVar("resource_source", default=None)
 
 
+def _route_id(kind):
+    routes = POLICY.get().get("network") or {}
+    if not isinstance(routes, dict):
+        raise DependencyArchiveError("Invalid network policy.")
+    return routes.get(kind)
+
+
+def _approved(identifier, variable):
+    if not isinstance(identifier, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,64}", identifier):
+        raise DependencyArchiveError("Invalid network route name.")
+    values = [item.strip().partition("=")[2] for item in os.getenv(variable, "").split(",")
+              if item.strip().partition("=")[0] == identifier]
+    if len(values) != 1 or not values[0]:
+        raise DependencyArchiveError(f"Missing or ambiguous Worker route in {variable}.")
+    return values[0]
+
+
+def approved_proxy(kind, default):
+    """Resolve the lease identifier locally. A missing approved route must not fall back to direct."""
+    selected = _route_id(kind)
+    if selected is None:
+        return os.getenv(default, "") if default else ""
+    if selected == "@direct":
+        return ""
+    address = _approved(selected, "SPK_APPROVED_PROXIES")
+    match = re.fullmatch(r"http://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\]):([0-9]{1,5})", address)
+    if not match or not 1 <= int(match[1]) <= 65535:
+        raise DependencyArchiveError("Invalid SPK_APPROVED_PROXIES endpoint.")
+    return address
+
+
 def claimed_inputs(task, claim):
     policy = {**(claim.get("gitFetchSettings") or {}), **(claim.get("resourceFetchSettings") or {})}
     return {**task, "releaseAssets": claim.get("releaseAssets"), "gitFetchSettings": policy or None,

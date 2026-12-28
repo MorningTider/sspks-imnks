@@ -63,14 +63,16 @@ class WorkflowAdaptation {
             BuildPipelineDo revision = revisions.findRevision(project, id);
             if (revision == null ||
                 revision.approvedBy() == null ||
-                !Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion())) continue;
+                revision.packageStep() == null) continue;
+            List<BuildPipelineStageDto> stages = revisions.findStages(id);
+            if (!Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion()) &&
+                stages.stream().noneMatch(ToolchainCatalog::usesPreset)) continue;
             if (report == null) {
                 report = analysis.preview(project, commit, List.of());
                 if (report.analysisTruncated() ||
                     !commit.equals(report.commitSha())) throw changed();
             }
-            BuildPipelineDto base = BuildPipelineDto.from(revision,
-                revisions.findStages(id));
+            BuildPipelineDto base = BuildPipelineDto.from(revision, stages);
             BuildPipelineDto next = relock(base, report);
             if (next != base) replacements.put(id, save(project, next, id));
         }
@@ -173,29 +175,14 @@ class WorkflowAdaptation {
                 .stream()
                 .filter(location ->
                         old.workDirectory().equals(location.workDirectory()) &&
-                        location.templates().contains(old.autoToolchain()))
+                        location
+                            .templates()
+                            .contains(ToolchainCatalog.sourceTemplate(old)))
                 .toList();
             if (locations.size() != 1) throw changed();
             Resolution selected = tools.recheck(old,
                 locations.getFirst().tools());
-            stages.add(new BuildPipelineStageDto(old.name(),
-                    selected.image(),
-                    old.workDirectory(),
-                    old.command(),
-                    old.artifactPath(),
-                    old.executor(),
-                    old.stepKey(),
-                    old.inputSteps(),
-                    old.dependencyArchiveSha256(),
-                    old.dependencyInput(),
-                    old.timeoutSeconds(),
-                    old.cpuPercent(),
-                    old.memoryMiB(),
-                    old.pids(),
-                    old.tmpMiB(),
-                    old.fileMiB(),
-                    old.autoToolchain(),
-                    selected.lock()));
+            stages.add(ToolchainCatalog.bind(old, selected));
         }
         if (stages.equals(base.stages())) return base;
         BuildPipelineStageDto output = stages
@@ -218,7 +205,8 @@ class WorkflowAdaptation {
             base.cleanupAfterUpgrade(),
             base.upgradePolicy(),
             base.packageStep(),
-            base.schemaVersion(),
+            // 新预设可增加资源上限，由保存入口按实际步骤重新计算所需 Worker 协议。
+            null,
             stages,
             null,
             base.payloadIconPath(),

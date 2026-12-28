@@ -177,6 +177,42 @@ class ManagedPoolTest(unittest.TestCase):
         self.reconcile([])
         self.assertEqual(self.metrics["failed"], [])
 
+    def test_drain_reports_actual_exit_early_and_backs_off_on_failed_report(self):
+        now = 0
+        reports = []
+        first, second = Mock(pid=1234), Mock(pid=5678)
+        first.poll.side_effect = lambda: 0 if now >= pool.POLL_SECONDS + 1 else None
+        second.poll.side_effect = lambda: 0 if now >= pool.POLL_SECONDS + 2 else None
+        self.manager.children.update({ONE: first, TWO: second})
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+            self.assertLess(now, 3 * pool.POLL_SECONDS)
+
+        def report(*args, **kwargs):
+            result = self.control(*args, **kwargs)
+            reports.append((now, self.reported))
+            if self.reported == f"{TWO}:5678":
+                raise TimeoutError()
+            if not self.reported:
+                self.manager.stopping = True
+            return result
+
+        with patch.object(pool.time, "monotonic", side_effect=lambda: now), \
+                patch.object(pool.time, "sleep", side_effect=advance), \
+                patch.object(pool, "request", side_effect=report), \
+                patch.object(self.manager.cleanup, "schedule"), patch.object(self.manager, "warn") as warn:
+            self.assertEqual(self.manager.run(), 0)
+        both = f"{ONE}:1234,{TWO}:5678"
+        self.assertEqual(reports, [(0, both), (pool.POLL_SECONDS, both),
+                                   (pool.POLL_SECONDS + 1, f"{TWO}:5678"), (2 * pool.POLL_SECONDS + 1, "")])
+        warn.assert_called_once()
+        for child in (first, second):
+            child.send_signal.assert_called_once_with(pool.signal.SIGUSR1)
+            child.terminate.assert_not_called()
+            child.kill.assert_not_called()
+
     def test_failed_exit_reported_and_recovered_only_after_safe_cleanup(self):
         with patch.object(pool, "spawn") as start:
             start.return_value.pid = 1234

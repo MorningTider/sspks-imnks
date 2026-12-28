@@ -1,6 +1,6 @@
 # 部署、运维与排障
 
-[手册首页](../README.md) · [部署和升级命令](operations.md) · [按症状排查](troubleshooting.md)
+[手册首页](../README.md) · [部署和升级命令](operations.md) · [构建网络与工具目录](network.md) · [按症状排查](troubleshooting.md)
 
 ## 安装或升级
 
@@ -16,6 +16,9 @@
 | 注册第一台执行机 | [Worker 运行方式](worker.md)说明凭证、镜像与租约。先核对预检，再试跑一个任务 |
 | 同一主机开多个实例 | [接入受管实例池](resources.md#接入受管实例池)后在「构建配置 → Worker 与队列」设固定数或常驻数、最大数。核对进程号与回收记录 |
 | 主机资源足够却不扩容 | 查看[调度条件](resources.md#按资源调度)、[架构匹配](worker-architecture.md)以及实际排队任务 |
+| 公司代理或镜像加速配置 | [分别设置六类网络出口](network.md#一分别配置六类出口)，再[核验版本目录](network.md#二核验并切换版本目录)。版本查询与镜像下载独立授权 |
+| 预览超时或需要离线构建 | 查[诊断与恢复](network.md#五诊断与恢复)、[目录缓存](network.md#三同步与复用目录缓存)和目标 Worker 的[实际镜像](worker.md#构建镜像缓存) |
+| 上游升级后工具要求发生变化 | 先核对[新旧配方复核规则](network.md#四预设和修订如何复核)，再看[自动构建设计](../development/automatic-build.md) |
 | 源码或固定依赖下载失败 | 区分[版本检查和取源](resources.md#什么时候下载)、[离线依赖准备](automatic-dependencies.md)和构建脚本内联网 |
 | 统计占用或清理空间 | 从[存储与清理预览](storage.md)核对制品、缓存和日志。缩容释放实例，池缓存按预算单独清理 |
 

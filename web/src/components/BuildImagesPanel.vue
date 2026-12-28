@@ -40,6 +40,8 @@ const states: Record<BuildImage["state"], string> = {
     FAILED: "失败",
 };
 const failures: Record<string, string> = {
+    MIRROR_UNAVAILABLE:
+        "执行节点未授权所选镜像源，请核对网络出口与 Worker 配置。",
     REGISTRY_AUTH: "仓库拒绝访问，请检查构建节点的仓库凭证。",
     REGISTRY_UNAVAILABLE: "镜像仓库暂时无法访问或请求受限，请稍后重试。",
     PULL_FAILED: "镜像下载失败，请检查仓库连接与摘要。",

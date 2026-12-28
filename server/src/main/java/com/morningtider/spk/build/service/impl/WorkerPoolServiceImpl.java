@@ -122,6 +122,10 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         admission.lockQueue();
         WorkerPoolDo row = mapper.find(pool);
         if (row == null || row.getRevision() != policy.revision()) throw new BuildException(BuildErrorCode.BUILD_POLICY_CONFLICT);
+        int reduction =
+            "AUTO".equals(row.getMode()) && "AUTO".equals(policy.mode())
+                ? row.getMinimum() - policy.minimum()
+                : 0;
         row.setMode(policy.mode());
         row.setMinimum(policy.minimum());
         row.setMaximum(policy.maximum());
@@ -136,7 +140,6 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         if (policy.cacheLimitMiB() != null) row.setCacheLimitMiB(policy.cacheLimitMiB());
         if (policy.cacheRetentionDays() != null) row.setCacheRetentionDays(policy.cacheRetentionDays());
         mapper.tune(row);
-        if (mapper.save(row) != 1) throw new BuildException(BuildErrorCode.BUILD_POLICY_CONFLICT);
         long now = System.currentTimeMillis();
         health.event(pool,
             now,
@@ -152,7 +155,8 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                     default -> "排空主机";
                 });
         // 收紧上限立即禁止多余实例领取下一项，等待管理进程确认退出后再注销。
-        shrinkTo(row, mapper.instances(pool), ceiling(row), now);
+        applyLimits(row, reduction, now);
+        if (mapper.save(row) != 1) throw new BuildException(BuildErrorCode.BUILD_POLICY_CONFLICT);
         return policy(mapper.find(pool));
     }
 
@@ -267,21 +271,40 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
         };
     }
 
-    private void shrinkTo(WorkerPoolDo row,
-        List<Instance> instances,
-        int target,
-        long now) {
-        List<Instance> candidates = new ArrayList<>(instances
+    private void applyLimits(WorkerPoolDo row, int reduction, long now) {
+        List<Instance> candidates = new ArrayList<>(mapper
+                .instances(row.getPool())
                 .stream()
                 .filter(i -> !i.retiring())
                 .toList());
-        if (candidates.size() <= target) return;
+        int required = Math.max(0, candidates.size() - ceiling(row));
+        if (required == 0 && reduction <= 0) return;
         candidates.sort(Comparator.comparing((Instance i) ->
                 demand.busy(i.name(), now)).thenComparingLong(Instance::lastBusy));
-        for (int i = 0; i < candidates.size() - target; i++) health.retire(row,
+        for (int i = 0; i < required; i++) health.retire(row,
             candidates.get(i),
             now,
             "策略下调");
+        if (reduction <= required) return;
+        // 上限已排空的名额抵扣本次常驻减量。启动中、重试中的身份不能替代已运行的常驻进程。
+        List<Instance> running = candidates
+            .stream()
+            .skip(required)
+            .filter(i -> i.pid() != null)
+            .toList();
+        int extra = Math.min(reduction - required,
+            running.size() - row.getMinimum());
+        Report report = samples.get(row.getPool());
+        if (extra > 0 &&
+            report != null &&
+            now - row.getLastSeen() <= STALE_MS &&
+            !demand.hasPendingWork(report, now)) {
+            running
+                .stream()
+                .filter(i -> !demand.busy(i.name(), now))
+                .limit(extra)
+                .forEach(i -> health.retire(row, i, now, "手动下调常驻实例数"));
+        }
     }
 
     private void create(WorkerPoolDo row,
@@ -367,6 +390,7 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
             return;
         }
         row.setDemandSince(0);
+        if (members.size() != names.size()) row.setReason("等待在途任务结束及主机确认退出");
         if (!downCooling && names.size() > floor) {
             members
                 .stream()

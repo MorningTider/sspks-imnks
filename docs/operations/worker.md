@@ -2,9 +2,23 @@
 
 [文档导航](../README.md) · [部署与运维](README.md) · [平台部署](operations.md) · [流水线配置](../projects/configuration.md) · [排障](troubleshooting.md)
 
-平台服务负责安排任务、记录状态和接收文件。执行端负责取源、构建、组包和回传。仅启动 [Compose 服务](../../compose.yaml)不会启动独立 Worker。制作首个安装包前，先让一次预检通过。
+Worker 是一次领取一个任务的执行进程。平台保存队列、配方和运行记录，Worker 在执行机上准备源码、镜像和依赖，启动隔离容器，再把日志、产物或失败原因交回平台。宿主机提供计算资源，同一台主机可以运行多个 Worker。一个 Worker 也可能为同一任务先后启动多个容器。
 
-两个执行模式都支持[按目标架构领取任务](worker-architecture.md)。现有配置沿用 `linux/amd64`。ARM64 构建节点需显式设置 `SPK_WORKER_TARGET_PLATFORM=linux/arm64`。
+需要按负载创建、销毁进程时，使用[受管实例池](resources.md#接入受管实例池)。部署时注册主机管理进程。平台计算目标实例数，管理进程执行创建和回收。常驻数设为零时，管理进程仍维持通信。只启动 [Compose 服务](../../compose.yaml)不会启动独立 Worker。
+
+```mermaid
+flowchart LR
+    A[平台队列与实例策略] --> B[主机管理进程同步目标]
+    B -->|缺少实例| C[创建目录并启动 Worker]
+    C --> D[预检与领取任务]
+    D -->|取得租约| E[准备输入与隔离执行]
+    E --> F[续租和回传结果]
+    F -->|仍需保留| D
+    B -->|需要缩容| G[停止接单并等待任务完成]
+    G --> H[进程退出和实例回收]
+```
+
+制作首个安装包前，先确认执行机预检通过，能[按目标架构领取任务](worker-architecture.md)。默认目标为 `linux/amd64`。ARM64 构建节点需显式设置 `SPK_WORKER_TARGET_PLATFORM=linux/arm64`。
 
 ## 选择执行方式
 
@@ -27,7 +41,7 @@
 
 ### 领取能力
 
-[执行端入口](../../worker/build-worker.py)会检查运行环境。具备托管模板基础条件、缺少 Pillow 时，声明的配方版本为 5。安装 Pillow 后普通步骤支持到 17，包含[自动工具链与依赖准备](../development/automatic-build.md)。隔离 BuildKit 还需显式配置和预检，通过后能力值为 18。配方版本只是其中一个条件，还要检查任务执行器、镜像、缓存和资源限制。
+[执行端](../../worker/sspks/runtime/worker.py)在领取前检查运行环境。基础检查失败时声明的配方能力为 0。具备托管模板基础条件、缺少 Pillow 时为 5。安装 Pillow 后普通步骤上报 19，支持公共目录工具链和脚本环境锁。显式配置隔离 BuildKit 并通过预检后上报 20，支持 BuildKit 客户端锁。普通 Worker 即使版本号更高，也不能领取需要 BuildKit 的任务。详见[自动工具链与依赖准备](../development/automatic-build.md)。
 
 ## 注册远程 Worker
 
@@ -51,11 +65,23 @@ Worker 在领任务之前会清理上次异常退出遗留的构建容器和临�
 
 **执行预算**　Java 本机模式也传递构建时限、BuildKit 客户端内存与快照驱动，外层超时按任务预算加 300 秒计算。独立 Worker 需同时满足平台注册能力和本机资源限制。仓库的 systemd 示例保留 66 分钟，升级旧服务时核对已安装单元。已领取的尝试保留当时的额度与 Git 策略。
 
+## 领取时检查网络与缓存
+
+在「系统管理 → 服务连接与代理 → 网络出口」调整选择。平台下发本次租约用到的标识，Worker 从自己的 `SPK_APPROVED_PROXIES` 和 `SPK_TOOLCHAIN_MIRRORS` 查找已授权地址。同机与远程节点都需具备相应授权。平台撤销授权后不会继续下发旧标识。节点缺少配置时应修复授权或改选其他可用出口。测试连接只验证平台侧，实际拉取需在目标 Worker 复核。
+
+| 需要的输入 | 位置与检查方法 |
+| --- | --- |
+| 工具版本和目标摘要 | 平台「构建配置 → 构建环境 → 工具目录」查看核验时间、目标架构和约束。缓存命中只表明平台可以解析版本 |
+| 镜像和镜像层 | 目标执行机的 Docker 引擎。核对引用摘要、镜像配置 ID 和平台。远程主机间不会自动复制镜像层 |
+| 构建依赖 | 对应 Worker 的缓存目录、已校验归档或镜像中的预置文件。按模板、架构及锁文件检查实际内容 |
+
+变更出口后使用新租约验证。普通构建容器断网，代理配置不传给用户脚本。隔离 BuildKit 使用[单独的受控出口](#隔离-buildkit-构建)。具体授权范围、同步机制和错误码见[构建网络与离线复用](network.md)。
+
 ## 拉取源码
 
 [资源获取指南](resources.md)介绍策略继承、缓存、分批恢复、固定 HTTPS 和 Release 输入，以及同一台 Mac 启动多个 Worker。
 
-平台的 HTTPS Git 版本检测和 Worker 源码拉取均支持部署变量 `SPK_GIT_HTTPS_PROXY`，可在平台和 Worker 的环境文件中分别配置，例如 `http://proxy.example.com:3128`。代理配置仅传给 HTTPS Git 子进程，Worker 的本机 API、镜像构建和断网容器均继续使用原有路径。代理如需认证，把配置放在受保护的服务环境文件中。
+选择沿用部署时，平台 HTTPS Git 版本检测和 Worker 源码拉取分别读取各自的 `SPK_GIT_HTTPS_PROXY`，例如 `http://proxy.example.org:3128`。代理地址不应携带凭据。工作台还可选择明确直连或已授权代理。Git 出口只影响 HTTPS Git 子进程，GitHub API 和发行附件单独配置。
 
 构建节点与 GitHub 连接不稳定时，可以在 Worker 环境中配置 `SPK_WORKER_MIRROR_DIRECTORY`。管理员将可信仓库的 bare 镜像保存为 `<仓库 URL 的 SHA-256>.git`，并向 Worker 提供只读权限。镜像包含任务固定提交时优先从本地获取，否则继续使用 GitHub HTTPS。上游版本检测仍使用项目配置的 GitHub API。
 
@@ -67,13 +93,13 @@ Worker 默认先查本地缓存，再用普通和分批 Git 拉取固定提交�
 
 在平台部署环境设置 `SPK_BUILD_IMAGE_REGISTRIES`，以逗号分隔允许的镜像仓库主机名，可附端口。例如 `public.ecr.aws,quay.io`。管理员在「构建配置 → 构建环境 → 镜像缓存」提交包含完整 SHA-256 摘要的镜像引用。已在排队或执行中的同一引用会沿用现有任务。
 
-构建节点首先检查本地缓存。缺少镜像时，执行端使用当前 Docker 配置向仓库拉取指定摘要，核对镜像标识和所选目标平台后保存结果。私有仓库凭证由构建节点自身的 Docker 配置管理。托管流水线和仓库脚本构建使用本地镜像，应用构建容器在断网环境中执行。
+构建节点优先检查本地原始引用。为 Docker Hub 官方镜像指定拉取站点时，再检查同路径和摘要的镜像站引用。均未命中才向所选站点拉取，失败不切换到其他站点。沿用 Docker 引擎时由引擎管理网络和加速。执行端核对镜像标识和所选目标平台后保存结果。私有仓库凭证由构建节点自身的 Docker 配置管理。镜像站只替换 `docker.io/library/` 下的固定摘要引用，见[版本目录与镜像拉取的区别](network.md#二核验并切换版本目录)。
 
 使用多架构索引时，流水线保留配置的仓库摘要，镜像缓存和构建结果记录目标平台所选镜像变体的配置 ID。各阶段日志同时包含配置引用、核验后的配置 ID 和平台。需要从本地索引解析变体的构建节点使用支持 `docker image inspect --platform` 的 Docker API 1.49 或更高版本。普通单平台镜像沿用兼容的本地检查。 [Docker 镜像检查说明](https://docs.docker.com/reference/cli/docker/image/inspect/)
 
 后台显示排队、执行、结果和更新时间，下载、认证或平台校验失败可重新提交。执行端离线后需要等待租约到期。
 
-管理员可在受信构建机用 `docker image inspect --format '{{.Id}}' 镜像引用` 获取完整镜像 ID，用 `docker image save --output image.tar 镜像引用` 导出一个未压缩的 Docker 归档。在「构建镜像缓存 → 导入离线镜像」上传归档并填写完整 ID。执行端核对 Linux amd64、配置摘要和各镜像层的内容摘要，只将校验通过的单镜像导入本地 Docker。归档中携带的标签会被移除。之后在流水线填写同一个完整镜像 ID。镜像 ID 是镜像配置的摘要，可用于离线复现。
+管理员可在受信构建机用 `docker image inspect --format '{{.Id}}' 镜像引用` 获取完整镜像 ID，用 `docker image save --output image.tar 镜像引用` 导出一个未压缩的 Docker 归档。在「构建配置 → 构建环境 → 镜像缓存 → 导入离线镜像」上传归档并填写完整 ID。执行端核对所选 Linux 目标架构、配置摘要和各镜像层的内容摘要，只将校验通过的单镜像导入本地 Docker。归档中携带的标签会被移除。之后在流水线填写同一个完整镜像 ID。镜像 ID 是镜像配置的摘要，可用于离线复现。
 
 在平台服务和执行构建的 Worker 或 Java 本地调度中配置同一个 `SPK_BUILD_IMAGE_ARCHIVES` 绝对路径。systemd 部署可用 `/var/lib/sspks-platform/image-archives`，归档目录由平台服务账号所有，组为 Worker 账号的组，权限为 `2750`。平台将文件保存为 `0640`，Worker 只读。默认每包最大 1 GiB，可用 `SPK_BUILD_IMAGE_ARCHIVE_BYTES` 配合反向代理的请求限制调整。当前归档用于重复准备镜像，部署者可在镜像稳定入库后按磁盘空间清理留存文件。接口为 `POST /api/admin/build-images/offline`，上传原始 `application/x-tar` 内容，并用 `X-Build-Image-Id` 请求头提供完整 ID。
 

@@ -8,6 +8,9 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.component.NetworkRoutes;
+import com.morningtider.spk.platform.component.NetworkRoutes.Check;
+import com.morningtider.spk.platform.component.NetworkRoutes.Test;
 import com.morningtider.spk.platform.component.PlatformSchedules;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
@@ -57,6 +60,9 @@ public class PlatformController {
     private DeploymentProxies proxies;
 
     @Resource
+    private NetworkRoutes routes;
+
+    @Resource
     private AiRecipePricing pricing;
 
     @Resource
@@ -69,6 +75,8 @@ public class PlatformController {
     public record ServiceInfo(List<ServicePolicy.Rate> rates,
         List<AiRecipePricing.DailyBudget> budgets,
         Set<String> proxies,
+        Set<String> imageMirrors,
+        List<Check> networkChecks,
         List<UpstreamWorkflowHttp.Connection> connections,
         List<PlatformSchedules.TriggerStatus> schedules) {}
 
@@ -78,8 +86,16 @@ public class PlatformController {
         return ResultUtils.success(new ServiceInfo(pricing.baselineRates(),
                 pricing.baselineBudgets(),
                 proxies.names(),
+                proxies.mirrors().keySet(),
+                routes.recent(),
                 http.declared(),
                 timers.status()));
+    }
+
+    /** 测试所选业务及出口，不保存策略，不接收请求地址或凭证。 */
+    @PostMapping("/admin/platform/settings/network/probe")
+    public Result<Check> probeNetwork(@Valid @RequestBody Test test) {
+        return ResultUtils.success(routes.probe(test));
     }
 
     /** 测试部署授权的流水线连接。 */
@@ -92,8 +108,10 @@ public class PlatformController {
     @PutMapping("/admin/platform/settings/mirrors")
     public Result<Void> saveMirror(@Valid @RequestBody MirrorRequest request,
         Principal principal) {
-        if (platformSettingsService.automation().services().dependencyProxy() !=
-            null) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+        if (platformSettingsService
+                .automation()
+                .services()
+                .usesDependencyProxy()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
         mirrors.validateMirror(request.origin());
         registered.write(request, principal.getName());
         return ResultUtils.success();
@@ -135,9 +153,10 @@ public class PlatformController {
     /** 展示生效的部署边界。 */
     @GetMapping("/admin/platform/settings/limits")
     public Result<Limits> limits() {
-        boolean selectedProxy =
-            platformSettingsService.automation().services().dependencyProxy() !=
-            null;
+        boolean selectedProxy = platformSettingsService
+            .automation()
+            .services()
+            .usesDependencyProxy();
         return ResultUtils.success(new Limits(buildLimit,
                 RuntimePolicy.PUBLIC_ORIGINS,
                 mirrors.mirrors(),
@@ -205,9 +224,13 @@ public class PlatformController {
             settings.runtime().buildSeconds() > buildLimit) {
             throw new BuildException(BuildErrorCode.BUILD_POLICY_LIMIT);
         }
+        proxies.resolve(settings.services().gitProxy(), null);
+        proxies.resolve(settings.services().githubProxy(), null);
+        proxies.resolve(settings.services().toolchainProxy(), null);
+        if (settings.services().imageMirror() != null) proxies.mirror(settings.services().imageMirror());
         proxies.resolve(settings.services().dependencyProxy(), null);
         proxies.resolve(settings.services().externalProxy(), null);
-        if (settings.services().dependencyProxy() != null &&
+        if (settings.services().usesDependencyProxy() &&
             !registered.bindings().isEmpty()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
         mirrors.validateRoutes(settings.runtime());
         platformSettingsService.saveAutomation(settings, principal.getName());

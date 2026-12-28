@@ -82,10 +82,17 @@ class PlatformMonitorApiTest {
                 "heapUsedBytes",
                 "heapMaxBytes",
                 "threadCount",
-                "uptimeSeconds"),
+                "uptimeSeconds",
+                "memory"),
             fields);
         assertFalse(Instant.parse(sample.get("sampledAt").asText()).isAfter(Instant.now()));
         assertTrue(sample.get("cpuCores").asInt() > 0);
+        JsonNode memory = sample.path("memory");
+        if (memory.path("availableBytes").isNumber()) {
+            long available = memory.get("availableBytes").asLong();
+            assertTrue(available >= 0 &&
+                    available <= sample.get("memoryTotalBytes").asLong());
+        }
         assertTrue(sample.get("diskAvailableBytes").isNumber());
         assertTrue(sample.get("diskTotalBytes").asLong() > 0);
         assertTrue(sample.get("heapUsedBytes").asLong() > 0);

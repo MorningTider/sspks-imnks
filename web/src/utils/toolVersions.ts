@@ -53,7 +53,18 @@ export function compactLock(lock: string) {
         );
 }
 
+export function automaticPresetLock(
+    template: string,
+    lock: string | null,
+    dependency?: string | null,
+) {
+    return lock && !dependency
+        ? { autoToolchain: "preset:" + template, toolchainLock: lock }
+        : undefined;
+}
+
 export function toolchainLabel(mode: string) {
+    if (mode.startsWith("preset:")) return "环境预设 · " + mode.slice(7);
     if (mode === "buildkit") return "BuildKit 客户端";
     if (mode === "script") return "脚本执行环境";
     return mode;

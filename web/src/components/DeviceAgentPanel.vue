@@ -41,6 +41,9 @@ const setupOpen = computed(() => !!operation.value);
 const setupPassword = ref("");
 const productionConfirmed = ref(false);
 const collectorResult = ref<CollectorResult>();
+const updateAvailable = computed(
+    () => collectorResult.value?.state === "UPDATE_AVAILABLE",
+);
 const collectorFailure = ref("");
 const collectorLabels = {
     CURRENT: "已是平台当前版本，未修改文件",
@@ -333,7 +336,7 @@ function clearCollector() {
     collectorFailure.value = "";
 }
 async function confirmCollector(action: CollectorAction, password: string) {
-    clearCollector();
+    collectorFailure.value = "";
     const target = props.device;
     let result: CollectorResult | undefined;
     let failure = "";
@@ -566,10 +569,8 @@ onUnmounted(() => {
                         检查版本
                     </button>
                     <button
-                        :class="{
-                            secondary:
-                                collectorResult?.state !== 'UPDATE_AVAILABLE',
-                        }"
+                        v-if="!collectorResult || updateAvailable"
+                        :class="{ secondary: !updateAvailable }"
                         :disabled="blocked || working"
                         aria-haspopup="dialog"
                         @click="openCollector('upgrade')"

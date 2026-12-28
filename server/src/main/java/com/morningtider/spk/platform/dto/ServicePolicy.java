@@ -36,6 +36,10 @@ public record ServicePolicy(@Min(1) @Max(30) int smtpConnect,
     @NotNull
     @Size(max = 100)
     Set<@NotNull @Pattern(regexp = "[a-zA-Z0-9_-]{1,64}") String> disabledHttp,
+    @Size(max = 64) String gitProxy,
+    @Size(max = 64) String githubProxy,
+    @Size(max = 64) String toolchainProxy,
+    @Size(max = 64) String imageMirror,
     @Size(max = 64) String dependencyProxy,
     @Size(max = 64) String externalProxy,
     @Size(max = 200) List<@NotNull @Valid Rate> rates,
@@ -61,7 +65,17 @@ public record ServicePolicy(@Min(1) @Max(30) int smtpConnect,
             null,
             null,
             null,
+            null,
+            null,
+            null,
+            null,
             null);
+    }
+
+    /** 公共依赖镜像的直连限制与代理选择共用此判断。 */
+    @JsonIgnore
+    public boolean usesDependencyProxy() {
+        return dependencyProxy != null && !"@direct".equals(dependencyProxy);
     }
 
     /** 每百万输入、输出令牌的单价。 */

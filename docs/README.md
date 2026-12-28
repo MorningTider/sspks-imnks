@@ -14,6 +14,19 @@
 | 修改代码、追踪计划或运行回归 | [开发与验证](development/README.md) | 模块测试、发行清单与验收证据 |
 | 准备发版或核对过去的结论 | [发行与升级](releases/README.md) · [历史档案](archive/README.md) | 提交号、版本说明和当时的验证范围 |
 
+## 第一次接手平台
+
+| 阅读顺序 | 看完后可以回答 |
+| --- | --- |
+| 1. [从一次运行理解工程](development/engineering.md) | 项目、修订、运行、任务和 Worker 分别是什么，如何定位同一次执行 |
+| 2. [平台架构和模块职责](development/architecture.md) | 浏览器、服务、数据库、执行机、设备和套件源怎样协作 |
+| 3. [流水线节点](development/workflow-design.md)与[调度](development/scheduling-design.md) | 谁推进节点，哪里会等待、重试或去重 |
+| 4. [Worker 设计](development/worker-design.md)与[资源配置](operations/resources.md) | 何时创建进程，何时阻止扩容，缩容后如何确认资源释放 |
+| 5. [自动构建](development/automatic-build.md)与[网络和目录](operations/network.md) | 怎样识别工具、核验镜像和处理断网 |
+| 6. [工程规范](../AGENTS.md)与[版本升级](releases/1.2.0.md) | 改哪几层、如何回归和怎样回切 |
+
+技术文档中的流程图和时序图使用 Mermaid。GitHub 可直接查看，离线阅读可使用支持 Mermaid 的 Markdown 预览器。每张图旁的表格和文字说明包含状态判定条件。
+
 ## 按输入选择路径
 
 > 首次启用来源策略时，默认只允许流水线构建。已有实例升级前请检查直接导入、手工上传和回退流程，详见[来源策略](platform/source-policy.md)。
@@ -43,6 +56,8 @@
 | 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](projects/usage.md) |
 | 构建与上游 | Git 凭证、调度任务 | [凭证与触发规则](projects/configuration.md) |
 | 构建与上游 | 运行监控、日志检索 | [分阶段排障](operations/troubleshooting.md) |
+| 构建配置 | 构建环境 → 工具目录、环境预设、镜像缓存 | [工具匹配与自动复核](development/automatic-build.md) · [来源授权与离线复用](operations/network.md) |
+| 系统管理 | 服务连接与代理 | [按服务测试和切换出口](operations/network.md) |
 | 构建配置 | 源码与依赖获取、依赖镜像源 | [获取策略与缓存](operations/resources.md) · [构建前准备依赖](operations/automatic-dependencies.md) |
 | 构建配置 | Worker 与队列、构建任务记录 | [实例池与扩缩容](operations/resources.md#上线核验与日常调整) · [架构和能力匹配](operations/worker-architecture.md) |
 | 套件发布 | 校验与发布保护 | [自动验收](verification/automatic-acceptance.md) · [审批与发布](projects/configuration.md#兼容性和审批) |
@@ -51,7 +66,7 @@
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](platform/administration.md) · [AI 修复试构建](projects/recipe-replay.md) |
 | 系统管理 | 平台服务器监控 | [页面刷新与主机、进程和设备监控](operations/monitoring.md) |
 | 系统管理 | 资源与存储 | [用量统计、告警和清理预览](operations/storage.md) |
-| 系统管理 | 账号设置、账号审计、平台事件、通知配置、告警与通知重试、服务连接与代理、保留与归档、部署信息 | [权限、配置和通知](platform/administration.md) |
+| 系统管理 | 账号设置、账号审计、平台事件、通知配置、告警与通知重试、保留与归档、部署信息 | [权限、配置和通知](platform/administration.md) |
 
 ## 按维护工作查找
 
@@ -78,6 +93,9 @@
 
 | 修改内容 | 何时能看到变化 |
 | --- | --- |
+| 在已登记的出口间切换 | 保存后的新请求或新租约。进行中的任务保持原输入 |
+| 更换工具版本目录 | 验证并启用后，下一次预览按新来源查询。历史锁保留 |
+| 修改常驻数量 | 平台保存修订后，池管理器在同步时执行。缩容要等待忙碌实例排空，监控采样可能晚于进程变化 |
 | 项目触发时间 | 保存后查看「调度任务」的下次执行时间 |
 | 流水线步骤或连线 | 保存后启动新运行。已有运行保留当时的快照 |
 | 构建镜像、依赖或组包脚本 | 将新配置写入修订，审批并绑定到流程后重新构建 |

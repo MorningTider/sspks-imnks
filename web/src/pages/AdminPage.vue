@@ -662,6 +662,7 @@ onMounted(() =>
                 <DraftRetentionPanel v-if="section === 'retention'" />
             </template>
             <AdminBuildEnvironmentsPage
+                @navigate="showSection"
                 v-else-if="section === 'build-environments'"
             />
             <WorkflowNotificationSettings

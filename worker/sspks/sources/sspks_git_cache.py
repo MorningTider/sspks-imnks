@@ -17,7 +17,7 @@ from contextlib import ExitStack, contextmanager
 from sspks.sources.sspks_cache import account, byte_limit, managed
 from sspks.runtime.sspks_core import require_active_attempt
 from sspks.build.sspks_dependencies import dependency_log
-from sspks.sources.sspks_resources import private_directory, resource_cache_root
+from sspks.sources.sspks_resources import approved_proxy, private_directory, resource_cache_root
 from sspks.runtime.sspks_workspace import minimum_workspace_bytes
 
 
@@ -26,7 +26,7 @@ def scope_key(task, access, policy):
     identity = [
         task["repository"], task.get("projectId") if access or managed() else None,
         access and [access["username"], access["secret"]],
-        os.getenv("SPK_GIT_HTTPS_PROXY"), os.getenv("SPK_GIT_CA_FILE"),
+        approved_proxy("git", "SPK_GIT_HTTPS_PROXY"), os.getenv("SPK_GIT_CA_FILE"),
         None if policy.get("incremental", True) else task["commitSha"],
     ]
     return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()

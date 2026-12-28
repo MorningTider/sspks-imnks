@@ -26,7 +26,7 @@ public interface WorkerPoolMapper {
     /** 复用本次构建领取的排队时间。 */
     void queueTime(@Param("name") String name,
         @Param("attempt") String attempt);
-    /** 每分钟最多写入一条负载快照。 */
+    /** 进程数或繁忙数变化时立即记录，其余时间按分钟采样。 */
     int sample(@Param("pool") String pool, @Param("point") Trend point);
     /** 每台主机保留最近六十条资源样本。 */
     void trimTrend(String pool);

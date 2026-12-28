@@ -6,6 +6,17 @@ export type PlatformSample = {
     cpuCores: number | null;
     memoryUsedBytes: number | null;
     memoryTotalBytes: number | null;
+    memory?: {
+        source: "MACOS" | "LINUX" | "CGROUP" | null;
+        availableBytes: number | null;
+        fileCacheBytes: number | null;
+        compressedBytes: number | null;
+        pressureLevel: 1 | 2 | 4 | null;
+        stallPercent: number | null;
+        swapUsedBytes: number | null;
+        swapTotalBytes: number | null;
+        workerReserveBytes: number | null;
+    } | null;
     diskAvailableBytes: number | null;
     diskTotalBytes: number | null;
     processCpuPercent: number | null;

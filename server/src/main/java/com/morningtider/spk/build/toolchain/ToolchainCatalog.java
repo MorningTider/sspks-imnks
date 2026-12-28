@@ -53,6 +53,9 @@ public class ToolchainCatalog {
     private TrustedToolImages images;
 
     @Resource
+    private ToolchainCache cache;
+
+    @Resource
     private BuildImageService registries;
 
     @Resource
@@ -83,7 +86,28 @@ public class ToolchainCatalog {
         String tag,
         Map<String, String> versions,
         String source,
-        Environment environment) {}
+        Environment environment,
+        ToolchainCache.Verification cache) {
+        /** 兼容预设、历史锁及无需远程验证的解析结果。 */
+        public Resolution(String template,
+            String platform,
+            String image,
+            String lock,
+            String tag,
+            Map<String, String> versions,
+            String source,
+            Environment environment) {
+            this(template,
+                platform,
+                image,
+                lock,
+                tag,
+                versions,
+                source,
+                environment,
+                null);
+        }
+    }
 
     /** 最近修订上的真实锁定值。 */
     public record Pin(String revisionId,
@@ -117,7 +141,7 @@ public class ToolchainCatalog {
             automatic);
     }
 
-    private boolean publicAllowed(String template) {
+    boolean publicAllowed(String template) {
         String registry = TrustedToolImages.registry(template);
         Set<String> allowed = registries.registries();
         return (publicEnabled &&
@@ -169,22 +193,149 @@ public class ToolchainCatalog {
         return true;
     }
 
+    private static final String PRESET_PREFIX = "preset:";
+
+    /**
+     * 识别按管理员预设自动选型的阶段。原来直接固定的镜像保持原语义。
+     *
+     * @param step 构建阶段
+     * @return 是否保留了自动预设来源
+     */
+    public static boolean usesPreset(BuildPipelineStageDto step) {
+        return (step.autoToolchain() != null &&
+            step.autoToolchain().startsWith(PRESET_PREFIX));
+    }
+
+    /**
+     * 获取源码分析所用模板，不包含工具环境来源。
+     *
+     * @param step 构建阶段
+     * @return 构建模板标识
+     */
+    public static String sourceTemplate(BuildPipelineStageDto step) {
+        return usesPreset(step)
+            ? step.autoToolchain().substring(PRESET_PREFIX.length())
+            : step.autoToolchain();
+    }
+
+    private static String presetLock(String template, Environment environment) {
+        if ((environment.dependency() != null &&
+                !environment.dependency().isBlank()) ||
+            environment.platform() == null ||
+            environment.tools() == null) return null;
+        List<ToolRequirement> declared = new TreeMap<>(environment.tools())
+            .entrySet()
+            .stream()
+            .map(entry ->
+                new ToolRequirement(entry.getKey(), entry.getValue(), "preset"))
+            .toList();
+        StringBuilder lock = new StringBuilder(environment.platform());
+        for (ToolRequirement tool : ToolRequirement.forTemplate(template,
+            declared)) {
+            lock.append(';')
+                .append(tool.tool())
+                .append('=')
+                .append(tool.constraint());
+        }
+        return lock.toString();
+    }
+
+    /**
+     * 保存时从当前授权的预设复算锁，拒绝伪造工具、平台及镜像组合。
+     *
+     * @param step 自动匹配预设的构建步骤
+     * @param environments 本次保存读取的环境快照
+     * @return 归档、已删除预设或已变更的工具版本均不能新建锁
+     */
+    public static boolean presetExists(BuildPipelineStageDto step,
+        List<Environment> environments) {
+        return environments
+            .stream()
+            .anyMatch(environment ->
+                    step.executor().equals(environment.executor()) &&
+                    step.image().equals(environment.image()) &&
+                    step.equals(bind(step,
+                            environment.image(),
+                            presetLock(sourceTemplate(step), environment),
+                            environment)));
+    }
+
+    /**
+     * 自动派生只替换工具镜像和版本，资源上限逐项取旧审批值与新预设中的较小值。
+     *
+     * @param old 原审批步骤
+     * @param selected 工具重选结果
+     * @return 绑定新工具的步骤
+     */
+    public static BuildPipelineStageDto bind(BuildPipelineStageDto old,
+        Resolution selected) {
+        return bind(old,
+            selected.image(),
+            selected.lock(),
+            selected.environment());
+    }
+
+    private static Integer limit(Integer approved, Integer preset) {
+        if (approved == null) return preset;
+        if (preset == null) return approved;
+        return Math.min(approved, preset);
+    }
+
+    private static BuildPipelineStageDto bind(BuildPipelineStageDto old,
+        String image,
+        String lock,
+        Environment preset) {
+        return new BuildPipelineStageDto(old.name(),
+            image,
+            old.workDirectory(),
+            old.command(),
+            old.artifactPath(),
+            old.executor(),
+            old.stepKey(),
+            old.inputSteps(),
+            old.dependencyArchiveSha256(),
+            old.dependencyInput(),
+            limit(old.timeoutSeconds(),
+                preset == null ? null : preset.timeoutSeconds()),
+            limit(old.cpuPercent(),
+                preset == null ? null : preset.cpuPercent()),
+            limit(old.memoryMiB(), preset == null ? null : preset.memoryMiB()),
+            limit(old.pids(), preset == null ? null : preset.pids()),
+            limit(old.tmpMiB(), preset == null ? null : preset.tmpMiB()),
+            limit(old.fileMiB(), preset == null ? null : preset.fileMiB()),
+            old.autoToolchain(),
+            lock);
+    }
+
     /** 校验修订的模式、镜像来源及锁格式。普通步骤不得混入自动锁。 */
     public static boolean validPin(BuildPipelineStageDto step) {
         String template = step.autoToolchain();
         if (template == null) return step.toolchainLock() == null;
         if (usesClientTools(step)) return validClientPin(step);
+        String source = sourceTemplate(step);
+        if (step.stepKey() == null ||
+            step.dependencyInput() != null ||
+            step.dependencyArchiveSha256() != null ||
+            step.executor() == null ||
+            !step.executor().equals(EXECUTORS.get(source))) return false;
+        if (usesPreset(step)) {
+            Map<String, String> pinned = versions(step.toolchainLock());
+            return (step.image() != null &&
+                !pinned.isEmpty() &&
+                matches(rules(new Query(source,
+                            step.toolchainLock().split(";")[0],
+                            List.of())),
+                    pinned));
+        }
+        return validLock(template, step.image(), step.toolchainLock());
+    }
+
+    static boolean validLock(String template, String image, String lock) {
         String repository = TrustedToolImages.repository(template);
         if (repository == null ||
-            step.stepKey() == null ||
-            !EXECUTORS.get(template).equals(step.executor()) ||
-            step.image() == null ||
-            !step
-                .image()
-                .matches(Pattern.quote(repository) + "@sha256:[0-9a-f]{64}") ||
-            step.dependencyInput() != null ||
-            step.dependencyArchiveSha256() != null) return false;
-        Map<String, String> tools = versions(step.toolchainLock());
+            image == null ||
+            !image.matches(Pattern.quote(repository) + "@sha256:[0-9a-f]{64}")) return false;
+        Map<String, String> tools = versions(lock);
         if (!tools.containsKey(TrustedToolImages.tool(template))) return false;
         if (Set.of("composer", "cmake", "dotnet").contains(template) &&
             tools
@@ -195,17 +346,17 @@ public class ToolchainCatalog {
         if (Set.of("composer", "cmake").contains(template)) {
             return (tools
                     .keySet()
-                    .equals(Set.of(template, TrustedToolImages.tool(template))) && step.toolchainLock().contains(";sha256="));
+                    .equals(Set.of(template, TrustedToolImages.tool(template))) && lock.contains(";sha256="));
         }
-        if (step.toolchainLock().contains(";sha256=")) return false;
+        if (lock.contains(";sha256=")) return false;
         if (Set.of("pip", "python").contains(template) && tools.size() != 1) return false;
         if ("cargo".equals(template) && !tools.containsKey("cargo")) return false;
         boolean manager =
             Set.of("npm", "pnpm", "yarn").contains(template) &&
             tools.containsKey(template);
-        boolean binary = step.toolchainLock().contains(";native512=");
+        boolean binary = lock.contains(";native512=");
         if (binary && !"pnpm".equals(template)) return false;
-        if (manager != (step.toolchainLock().contains(";sha512=") || binary)) return false;
+        if (manager != (lock.contains(";sha512=") || binary)) return false;
         if (Set.of("pnpm", "yarn").contains(template) &&
             !tools.containsKey(template)) return false;
         if (Set.of("maven", "gradle").contains(template) &&
@@ -238,12 +389,33 @@ public class ToolchainCatalog {
 
     /** 为新接入的项目优先匹配兼容的管理员环境，再按版本约束查询可信目录。 */
     public Resolution resolve(Query query) {
+        return resolve(query, false);
+    }
+
+    /**
+     * 预设匹配优先。强制刷新时公共目录必须完成在线校验。
+     *
+     * @param query 模板和工具声明
+     * @param refresh 是否忽略历史结果
+     * @return 已匹配的环境及其核验信息
+     */
+    public Resolution resolve(Query query, boolean refresh) {
         List<ToolRequirement> tools = rules(query);
+        Resolution selected = preset(query, tools, false);
+        return selected != null ? selected : cached(query, tools, refresh);
+    }
+
+    private Resolution preset(Query query,
+        List<ToolRequirement> tools,
+        boolean automaticOnly) {
         List<Environment> available = settings
             .automation()
             .environments()
             .stream()
             .filter(e ->
+                    (!automaticOnly ||
+                        e.dependency() == null ||
+                        e.dependency().isBlank()) &&
                     query.platform().equals(e.platform()) &&
                     EXECUTORS.get(query.template()).equals(e.executor()) &&
                     e.tools() != null &&
@@ -260,13 +432,13 @@ public class ToolchainCatalog {
             return new Resolution(query.template(),
                 query.platform(),
                 found.image(),
-                null,
+                presetLock(query.template(), found),
                 found.name(),
                 found.tools(),
                 "PRESET",
                 found);
         }
-        return discover(query, tools);
+        return null;
     }
 
     /** 按新提交复核原来的自动修订。手动镜像永不进入此路径。 */
@@ -275,14 +447,15 @@ public class ToolchainCatalog {
         if (!validPin(old) ||
             old.autoToolchain() == null ||
             usesClientTools(old) ||
-            !publicAllowed(old.autoToolchain())) throw invalid();
+            (!usesPreset(old) && !publicAllowed(old.autoToolchain()))) throw invalid();
         String platform = old.toolchainLock().split(";")[0];
-        Query query = new Query(old.autoToolchain(),
+        String template = sourceTemplate(old);
+        Query query = new Query(template,
             platform,
-            ToolRequirement.forTemplate(old.autoToolchain(), requirements));
+            ToolRequirement.forTemplate(template, requirements));
         List<ToolRequirement> needed = rules(query);
         Map<String, String> current = versions(old.toolchainLock());
-        if (matches(needed, current)) return new Resolution(old.autoToolchain(),
+        if (matches(needed, current)) return new Resolution(template,
             platform,
             old.image(),
             old.toolchainLock(),
@@ -290,7 +463,13 @@ public class ToolchainCatalog {
             current,
             "LOCKED",
             null);
-        return discover(query, needed);
+        if (usesPreset(old)) {
+            // 既有本地预设仅可替换为受信的同类预设，不能隐式获得公共下载权限。
+            Resolution selected = preset(query, needed, true);
+            if (selected == null) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
+            return selected;
+        }
+        return cached(query, needed, false);
     }
 
     private static List<ToolRequirement> rules(Query query) {
@@ -328,7 +507,7 @@ public class ToolchainCatalog {
         return result;
     }
 
-    private static boolean matches(List<ToolRequirement> needed,
+    static boolean matches(List<ToolRequirement> needed,
         Map<String, String> actual) {
         return needed.stream().allMatch(rule -> {
             if (!actual.containsKey(rule.tool()) &&
@@ -337,6 +516,14 @@ public class ToolchainCatalog {
             return ToolVersions.matches(actual.get(rule.tool()),
                 rule.constraint());
         });
+    }
+
+    private Resolution cached(Query query,
+        List<ToolRequirement> rules,
+        boolean refresh) {
+        requirePublic(query.template());
+        return cache.resolve(query, rules, refresh, () ->
+            discover(query, rules));
     }
 
     private Resolution discover(Query query, List<ToolRequirement> rules) {

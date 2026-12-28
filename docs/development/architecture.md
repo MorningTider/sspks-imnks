@@ -2,6 +2,99 @@
 
 [文档导航](../README.md) · [开发与验证](README.md) · [开发规范](../../AGENTS.md) · [启动开发环境](../getting-started/quickstart.md) · [历史设计](../archive/README.md)
 
+SSPKS 将上游项目变成 DSM 可安装、可追溯的 SPK。输入可以是固定提交、已构建的应用归档或现成的 SPK。管理者为项目选择来源和交付规则，平台固化本次运行的输入，执行端按授权工作，发布服务根据制品证据决定哪些版本可以进入套件源。
+
+| 开发时要回答的问题 | 从哪里开始 |
+| --- | --- |
+| 谁接请求、谁真正运行代码、数据放在哪里 | [系统边界与部署拓扑](#系统边界与部署拓扑) · [仓库结构与模块依赖](#仓库结构与模块依赖) |
+| 修改一个上游项目，会改变哪些运行 | [项目与运行的关系](#项目与运行的关系) · [流水线快照](workflow-design.md#修订与运行快照) |
+| 队列里明明有任务，为什么还没开工 | [调度设计](scheduling-design.md) · [Worker 生命周期](worker-design.md) |
+| 构建成功后，设备为什么仍看不到新版本 | [发布时序](#一次发布经过哪些组件) · [发布条件](#从构建结果到正式发布) · [故障恢复](#故障边界与恢复依据) |
+
+## 系统边界与部署拓扑
+
+典型部署包含一个 Spring Boot 服务、一份 SQLite 数据库和制品存储。工作台在浏览器内运行。受管构建主机另有常驻的池管理进程，平台按负载决定实际执行进程数量。它们可以部署在同一台机器，也可以分开。下图按职责划分进程，箭头表示请求发起方或数据写入方。
+
+```mermaid
+flowchart TB
+    Browser["浏览器 · 管理员与项目成员"]
+    External["外部触发方"]
+    subgraph Platform["平台服务 · Spring Boot"]
+        Access["会话、项目授权与 API"]
+        Flow["上游检测、定时调度与流程编排"]
+        Tasks["构建队列、实例策略与租约"]
+        Store["制品检查、审批与发布"]
+        Repo["网页目录与 DSM 套件源"]
+        Device["设备管理与验收记录"]
+        Access --> Flow
+        Flow --> Tasks
+        Flow --> Store
+        Tasks --> Store
+        Store --> Repo
+        Flow --> Device
+    end
+    Browser --> Access
+    External -->|"项目 Webhook"| Access
+    Flow -->|"版本、源码与工具声明"| Upstream["Git、发行站和工具目录"]
+    subgraph Host["受管构建主机"]
+        Pool["常驻池管理器"] -->|"创建、排空和回收"| Worker["零个或多个 Worker 进程"]
+        Worker --> Sandbox["任务工作区与隔离容器"]
+    end
+    Pool -->|"状态同步与实例身份申请"| Tasks
+    Worker -->|"预检、领取、续租与回传"| Tasks
+    Worker -->|"固定提交、镜像和依赖"| Upstream
+    Tasks --> DB[("SQLite · 状态与元数据")]
+    Flow --> DB
+    Store --> DB
+    Store --> Files[("制品、归档与文件证据")]
+    Agent["已配对的 NAS Agent"] -->|"心跳与清单"| Device
+    DSM["DSM 套件中心"] -->|"查询与下载"| Repo
+    Repo --> Files
+    Repo --> Sources["启用的第三方源"]
+```
+
+- **平台服务**持有当前配置、运行状态和审批记录。工作台关闭后，后端仍可检测版本、推进已入队运行、接收心跳和处理通知。页面刷新间隔只影响浏览器重新读取数据的频率。
+- **Worker** 是领取单个任务并回报结果的执行进程。池管理器常驻，执行进程可以缩至零。扩容不会创建新的物理主机。一个执行进程可以先后领取不同项目的任务，某一步启动的构建容器与该进程分开计数。独立执行器和受管池的区别见 [Worker 设计](worker-design.md)。
+- **NAS Agent** 采集设备信息。发布到套件源、主动下发设备操作、Agent 清单同步是三条独立路径。发布成功只改变可供查询的内容，设备侧安装结果需要单独验证。
+- **持久状态**集中在 SQLite 和磁盘。执行端可以横向增加，数据库写入仍按 SQLite 的写锁协调。设计和测试以单个平台服务为起点，不能仅凭运行领取使用条件更新就推定多副本可安全共享数据目录。
+
+## 仓库结构与模块依赖
+
+| 路径 | 职责与主要入口 | 怎样扩展 |
+| --- | --- | --- |
+| [web/src](../../web/src/) | `pages` 组织页面，`components` 负责交互，`api` 声明请求和响应，`utils` 处理共享逻辑 | 新字段同时更新 API 类型、编辑校验、只读展示和旧响应缺省行为 |
+| [server/src/main/java/com/morningtider/spk](../../server/src/main/java/com/morningtider/spk/) | 按业务模块组织。`auth`、`projectaccess` 控制身份与项目范围，`upstream` 管版本及编排，`build` 管配方和执行权 | 先定位拥有该状态的业务服务，跨模块调用明确的服务接口，保留事务边界 |
+| 同一服务中的交付模块 | `artifact` 保存制品，`verification`、`acceptance`、`device` 提供验证和设备能力，`repository` 选择供给版本，`source` 管第三方源 | 变更交付条件时同时核对创建、重试、审批、重新发布和下载接口 |
+| [server/src/main/resources](../../server/src/main/resources/) | `application.yaml`、表结构、Mapper XML 及随平台发行的设备资源 | SQL 变更要兼容旧库，检查首次启动和旧数据升级。随包脚本的版本与平台发行物保持一致 |
+| [worker/sspks](../../worker/sspks/) | `runtime` 管进程与租约，`sources` 获取固定输入，`build` 执行步骤，`packaging`、`upgrade`、`acceptance` 处理交付与检查 | 新增运行文件要更新 [runtime.list](../../worker/runtime.list)。变更执行协议同时修改服务端的领取条件 |
+| [deploy](../../deploy/README.md) 与 [tools](../../tools/) | [deploy.sh](../../deploy/deploy.sh) 是部署入口，平台相关实现位于各子目录。[check.sh](../../tools/check.sh) 汇总开发检查 | 从公共入口验证交付清单，避免引入绕过校验的第二套部署步骤 |
+| [examples](../../examples/README.md) 与 [docs](../README.md) | 可复用配置、用户操作、设计和验证依据 | 具体项目的声明保留在项目侧，样例不参与平台运行时分派 |
+
+以工作台的一次保存为例，`pages/components → api → controller → service/impl → mapper → SQLite`。请求模型在服务端转成业务 DTO，Mapper 处理持久化实体，控制器将结果转换为响应对象。接口和包结构约定见[工程规范](../../AGENTS.md)。后台调度和 HTTP 请求可进入相同业务服务，鉴权后的项目范围、状态前置条件和幂等逻辑需要覆盖两条调用路径。
+
+## 项目与运行的关系
+
+项目保存长期的来源与策略。流水线定义说明何时执行哪些动作，构建配方修订说明某项构建使用哪些执行器、镜像和命令。运行快照将一次触发、输入和选中的修订联系起来。同一上游版本可以被不同入口处理，调查时不能只按版本号查找。
+
+```mermaid
+flowchart LR
+    Project["项目 projectId"] --> Definition["当前流水线 revision"]
+    Project --> Recipe["已审批的构建修订"]
+    Definition --> Entry["入口及根节点"]
+    Entry --> Run["运行 runId"]
+    Candidate["固定提交或附件"] --> Run
+    Run --> Node["运行内节点 nodeId"]
+    Node -->|"构建类节点"| Task["任务 buildId"]
+    Recipe -->|"pipeline_revision_id"| Task
+    Task --> Attempt["每次领取 attemptId"]
+    Task -->|"回传 SPK"| Artifact["制品 artifactId"]
+    Node -->|"导入成品"| Artifact
+    Artifact --> Evidence["验证与审批证据"]
+    Artifact --> Event["发布事件"]
+```
+
+图中连线表示业务关联。有些关联记录在 JSON 快照内。`nodeId` 只在所属执行图内唯一，编辑器里的显示名称也可能重复。脚本或应用构建可以只产生文件或应用归档。矩阵和子流程可能产生多个任务或制品，排障时以各节点及其子运行记录为准。
+
 ## 组件职责与技术选择
 
 平台将版本检测、任务执行、审批和供源分开。判断某一步是否完成，要看负责该步骤的记录。例如 Worker 回传成功后，仍需检查安装包是否通过审批、是否已发布、目标设备是否兼容。
@@ -17,6 +110,19 @@
 [认证配置](../../server/src/main/java/com/morningtider/spk/auth/config/SecurityConfiguration.java)将工作台会话与无会话的 `/api/worker/**` 分开。池管理器可以协调实例与申请身份，执行实例负责预检、领取和回传。[Worker 接口](../../server/src/main/java/com/morningtider/spk/build/controller/BuildWorkerController.java)把执行账号和租约关联。排查时用任务 ID 和尝试记录关联两端日志，避免记录可用于认证的凭证或租约原文。
 
 项目差异保存在项目配置、配方修订、节点参数和验收声明中。扩展平台功能时按输入格式、协议或执行能力划分，避免按仓库名、来源地址或套件 ID 选择特殊实现。参见[工程规范](../../AGENTS.md)和[自动构建能力范围](automatic-build.md)。
+
+### 身份与信任边界
+
+| 请求方 | 进入平台的方式 | 必须保留的边界 |
+| --- | --- | --- |
+| 浏览器 | 工作台会话及 CSRF 令牌 | 管理接口默认要求 `ADMIN`。成员在 `/api/account/` 下的项目空间、审批等入口还要经过具体对象授权。新增写接口应检查未登录、普通成员和跨项目访问 |
+| 外部自动化 | [项目触发器](../../server/src/main/java/com/morningtider/spk/upstream/controller/UpstreamWorkflowTriggerController.java)接收 Bearer 令牌与事件标识 | `/api/public/` 可在没有工作台会话的情况下访问。触发器在业务层核验项目令牌，重复投递要复用事件标识。该令牌不授予管理权限 |
+| 池管理器 | `POOL_MANAGER` 访问 `/api/worker/builds/pool` 和 `/pool/provision` | 负责对账和申请实例凭证。实例管理权限不含领取和提交构建任务的权限 |
+| Worker | `WORKER` 访问预检、领取和指定任务的执行接口 | 领取返回的任务上下文与有效租约共同约束回传。执行账号不授予发布资格，私有来源授权按任务取用 |
+| 上游、镜像和节点脚本 | 经管理员允许的来源和已选配置进入构建 | 固定提交、校验文件与镜像摘要。工具目录选源、镜像下载和 Git 访问分别授权，Docker 加速源不能据此取得版本目录选择权 |
+| DSM 客户端 | `/repository` 与目录返回的下载地址 | 正式目录按设备筛选。验收和渠道链接另有访问条件，不能向日志或公共页面暴露带访问令牌的地址 |
+
+从上游下载的文件可能携带命令和路径。检测阶段只应读取声明、版本和布局。需要执行脚本时，沿构建任务协议进入受控执行环境。变更执行器、挂载、网络或凭证注入时，检查普通脚本、构建步骤及 BuildKit 各自的运行边界，详见 [Worker 设计](worker-design.md)与[项目权限](../projects/project-access.md)。
 
 ## 一次发布经过哪些组件
 
@@ -40,6 +146,42 @@ flowchart LR
 2. [流水线](workflow-design.md)为每次运行保存执行快照。源码路径先固定提交，生成应用归档，再根据组包修订生成安装包。成品 SPK 路径沿用上游包，可直接进入校验。
 3. 运行可以包含多个节点和构建任务。[Worker](worker-design.md) 领取任务后按租约回传状态、日志和文件。同一任务重试会产生新的尝试记录。定位失败时同时保留运行 ID、节点和构建任务 ID。
 4. 审批使用实际产物及其验证记录。公开发布受套件保护、版本规则和审批结果约束。正式目录按请求参数选择兼容版本，随后合并启用的外部条目。
+
+### 从新提交追到 DSM 查询
+
+下面选取一条源码构建、人工审批、正式发布的路径。两个构建任务可以由不同实例领取。图中省略了轮询、续租和传输重试，完整的等待与写回见[流水线时序](workflow-design.md#一次运行如何推进)。
+
+```mermaid
+sequenceDiagram
+    participant U as 上游
+    participant P as 平台编排
+    participant Q as 构建队列与存储
+    participant W as Worker
+    participant A as 审批人
+    participant R as 发布与目录
+    participant D as DSM
+    P->>U: 检查版本并固定提交
+    U-->>P: 版本、提交与附件
+    P->>P: 复核工具声明并保存运行快照
+    P->>Q: 创建应用构建任务
+    W->>Q: 领取可执行任务
+    Q-->>W: 指定修订、提交和租约
+    W->>Q: 回传应用归档
+    P->>Q: 将归档引用绑定到组包任务
+    W->>Q: 领取组包任务
+    W->>Q: 回传 SPK 和构建证据
+    Q-->>P: 草稿 ID
+    P->>P: 校验文件、兼容性和要求的验收证据
+    P-->>A: 等待审批
+    A->>P: 记录对该草稿的决定
+    alt 同意且发布条件仍然成立
+        P->>R: 再检查证据并提交发布事务
+        D->>R: 携机型、架构和 DSM 版本查询
+        R-->>D: 符合条件的目录条目及下载地址
+    else 拒绝或证据失效
+        P->>P: 记录决定或失败原因，不发布该草稿
+    end
+```
 
 ## 从页面找到实现
 
@@ -80,7 +222,9 @@ Agent 通过 HTTPS 主动上报。配对、心跳、页面刷新和平台升级�
 | --- | --- |
 | 项目配置、上游版本、固定资源 | `upstream_projects`、`upstream_observations`、`spk_upstream_resource_revisions` |
 | 检查与补查 | `upstream_workflow_schedules`、`upstream_workflow_schedule_checks`、`upstream_workflow_schedule_retries` |
-| 流程与节点 | `upstream_workflows`、`upstream_workflow_runs`、`upstream_workflow_node_runtimes` |
+| 流程定义与运行状态 | `upstream_workflows`、`upstream_workflow_entries`、`upstream_workflow_runs`、`upstream_workflow_runtime` |
+| 可复用节点模板、脚本类型与端口 | `upstream_workflow_node_templates`、`upstream_workflow_node_runtimes`、`upstream_workflow_node_contracts` |
+| 工具目录选源、匹配缓存和配方锁定 | `spk_toolchain_origin`、`spk_toolchain_cache`、`spk_build_stage_toolchains` |
 | 构建修订、任务、尝试日志 | `spk_build_pipeline_revisions`、`spk_build_tasks`、`spk_build_attempt_logs` |
 | 池策略、实例和伸缩事件 | `spk_worker_pools`、`spk_worker_instances`、`spk_worker_pool_events` |
 | 发布与实机证据 | `spk_artifacts`、`spk_publication_events`、`spk_runtime_checks` |
@@ -95,6 +239,31 @@ FROM spk_schema_comments
 WHERE table_name = 'spk_artifacts'
 ORDER BY column_name;
 ```
+
+### 用运行标识核对数据库
+
+以下查询用于只读排障。`:run_id` 和 `:task_id` 是绑定参数。第一条展开该运行已经持久化的节点，第二条通过任务查询每次领取及其排队耗时。刚入队、尚未写入节点快照的运行仍保留一行，此时节点列为空。
+
+```sql
+SELECT r.id, r.revision, r.state, r.available_at,
+       n.key AS node_id,
+       json_extract(n.value, '$.state') AS node_state,
+       json_extract(n.value, '$.buildId') AS task_id,
+       json_extract(n.value, '$.artifactId') AS artifact_id
+FROM upstream_workflow_runs AS r
+LEFT JOIN upstream_workflow_runtime AS rt ON rt.run_id = r.id
+LEFT JOIN json_each(rt.nodes_json) AS n ON 1 = 1
+WHERE r.id = :run_id;
+
+SELECT t.id, t.pipeline_revision_id, t.state, t.artifact_id,
+       c.attempt_id, c.claimed_at, c.queue_millis
+FROM spk_build_tasks AS t
+LEFT JOIN spk_build_attempt_claims AS c ON c.task_id = t.id
+WHERE t.id = :task_id
+ORDER BY c.claimed_at;
+```
+
+如果查到已有制品，再按 `spk_publication_events.artifact_id` 核对状态变化和操作者。没有任务引用时，先看节点类型、前置条件和审批等待。没有领取记录时，优先查任务状态及 Worker 的版本、目标架构、资源预检与租约。运维导出只取所需列，避免把完整候选快照、参数或脚本日志带出授权范围。
 
 ## 从构建结果到正式发布
 

@@ -1,0 +1,229 @@
+package com.morningtider.spk.platform.component;
+
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import jakarta.annotation.Resource;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.time.Instant;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+/**
+ * 将已保存的业务策略解析为部署授权的出口。测试只连接固定地址，浏览器仅能选择出口标识。
+ */
+@Component
+public class NetworkRoutes {
+
+    @Resource
+    private DeploymentProxies proxies;
+
+    @Resource
+    private PlatformSettingsService settings;
+
+    @Value("${SPK_GIT_HTTPS_PROXY:}")
+    private String gitDefault;
+
+    @Value("${SPK_TOOLCHAIN_HTTPS_PROXY:${SPK_BUILD_DEPENDENCY_HTTPS_PROXY:}}")
+    private String catalogDefault;
+
+    @Value("${SPK_BUILD_DEPENDENCY_HTTPS_PROXY:}")
+    private String dependencyDefault;
+
+    @Value("${SPK_EXTERNAL_HTTPS_PROXY:}")
+    private String externalDefault;
+
+    @Value("${SPK_EXTERNAL_CATALOG_HOSTS:}")
+    private String externalHosts;
+
+    private final Map<Kind, Check> checks = new ConcurrentHashMap<>();
+
+    /** 管理员可测试的六个业务通道。 */
+    public enum Kind {
+        git,
+        github,
+        toolchain,
+        docker,
+        dependency,
+        external,
+    }
+
+    /** 草稿只携带部署标识。 */
+    public record Test(@NotNull Kind kind, @Size(max = 64) String selection) {}
+
+    /** 每个业务仅保留最近一次检测，禁止回显连接错误原文、证书或响应头。 */
+    public record Check(Kind kind,
+        String selection,
+        String target,
+        String result,
+        Integer status,
+        long elapsedMillis,
+        int attempts,
+        Instant at) {}
+
+    /** 工具链目录在每次请求时重读策略。 */
+    public Proxy toolchain(Proxy fallback) {
+        return proxies.resolve(settings.automation().services().toolchainProxy(),
+            fallback);
+    }
+
+    /** 代理切换后，缓存必须按实际出口隔离。 */
+    public String toolchainRoute() {
+        String id = settings.automation().services().toolchainProxy();
+        if (id == null) return "deployment";
+        return "@direct".equals(id) ? "direct" : "proxy:" + id;
+    }
+
+    /** 未指定出口时保留 Git 命令原有部署参数。 */
+    public String git(String fallback) {
+        String id = settings.automation().services().gitProxy();
+        if (id == null) return fallback;
+        Proxy selected = proxies.resolve(id, Proxy.NO_PROXY);
+        if (selected == Proxy.NO_PROXY) return "";
+        InetSocketAddress address = (InetSocketAddress) selected.address();
+        return "http://" + address.getHostString() + ":" + address.getPort();
+    }
+
+    /** GitHub API 与发行附件下载使用同一策略。未指定时保留 JVM 出口。 */
+    public Proxy github() {
+        return proxies.resolve(settings.automation().services().githubProxy(),
+            null);
+    }
+
+    /** 启动以来各通道最近一次手动检测，按业务顺序返回。 */
+    public List<Check> recent() {
+        return checks
+            .values()
+            .stream()
+            .sorted(Comparator.comparing(Check::kind))
+            .toList();
+    }
+
+    private String target(Test test) {
+        return switch (test.kind()) {
+            case git -> "github.com";
+            case github -> "api.github.com";
+            case toolchain -> "hub.docker.com";
+            case docker -> test.selection() == null
+                ? "registry-1.docker.io"
+                : proxies.mirror(test.selection());
+            case dependency -> "registry.npmjs.org";
+            case external -> externalHosts.split(",", -1)[0].strip();
+        };
+    }
+
+    private Proxy route(Test test) {
+        if (test.kind() == Kind.docker) return Proxy.NO_PROXY;
+        if (test.selection() != null) return proxies.resolve(test.selection(),
+            null);
+        String address = switch (test.kind()) {
+            case git -> gitDefault;
+            case toolchain -> catalogDefault;
+            case dependency -> dependencyDefault;
+            case external -> externalDefault;
+            default -> "";
+        };
+        if (address == null || address.isBlank()) return switch (test.kind()) {
+            case github, external -> null;
+            default -> Proxy.NO_PROXY;
+        };
+        URI uri;
+        try {
+            uri = URI.create(address);
+        } catch (IllegalArgumentException ex) {
+            throw new BuildException(BuildErrorCode.NETWORK_ROUTE_INVALID);
+        }
+        if (!"http".equals(uri.getScheme()) ||
+            uri.getHost() == null ||
+            uri.getUserInfo() != null ||
+            uri.getPort() < 1 ||
+            uri.getPort() > 65535 ||
+            !uri.getRawPath().isEmpty() ||
+            uri.getRawQuery() != null ||
+            uri.getRawFragment() != null) throw new BuildException(BuildErrorCode.NETWORK_ROUTE_INVALID);
+        return new Proxy(Proxy.Type.HTTP,
+            InetSocketAddress.createUnresolved(uri.getHost(), uri.getPort()));
+    }
+
+    /** 真实 HTTPS 检测，只对瞬时失败重试一次。Docker 401 只代表服务可达。 */
+    public Check probe(Test test) {
+        long started = System.nanoTime();
+        String host = target(test);
+        Proxy proxy = route(test);
+        int attempts = 0;
+        String result = "未登记第三方目录主机";
+        Integer status = null;
+        if (host.matches("[a-zA-Z0-9.-]+(:[0-9]{1,5})?")) {
+            String path = switch (test.kind()) {
+                case docker -> "/v2/";
+                case github -> "/rate_limit";
+                case toolchain -> "/v2/namespaces/library/repositories/golang/tags?page_size=1";
+                default -> "/";
+            };
+            URI uri = URI.create("https://" + host + path);
+            while (attempts < 2) {
+                attempts++;
+                status = null;
+                try {
+                    status = connect(uri, proxy);
+                    if (status >= 200 && status < 300) result = "可达";
+                    else if (status == 401 || status == 403 || status == 407) result = "可达，需核对授权";
+                    else if (status == 429) result = "请求受限，请稍后重试";
+                    else if (status >= 300 && status < 400) result =
+                        "可达，未跟随重定向";
+                    else result = "上游响应异常";
+                    if (status != 408 && status < 500) break;
+                } catch (SSLException failure) {
+                    result = "TLS 校验失败";
+                    break;
+                } catch (UnknownHostException failure) {
+                    result = "域名解析失败";
+                } catch (SocketTimeoutException failure) {
+                    result = "连接或读取超时";
+                } catch (IOException failure) {
+                    result = "连接失败";
+                }
+            }
+        } else host = "";
+        Check check = new Check(test.kind(),
+            test.selection(),
+            host,
+            result,
+            status,
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
+            attempts,
+            Instant.now());
+        checks.put(test.kind(), check);
+        return check;
+    }
+
+    int connect(URI uri, Proxy proxy) throws IOException {
+        HttpsURLConnection connection = (HttpsURLConnection) (proxy == null
+                ? uri.toURL().openConnection()
+                : uri.toURL().openConnection(proxy));
+        try {
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(3000);
+            connection.setInstanceFollowRedirects(false);
+            connection.setUseCaches(false);
+            connection.setRequestProperty("Accept", "application/json");
+            return connection.getResponseCode();
+        } finally {
+            connection.disconnect();
+        }
+    }
+}

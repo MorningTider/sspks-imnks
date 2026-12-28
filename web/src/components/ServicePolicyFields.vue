@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted } from "vue";
-import type { ServiceInfo, ServicePolicy } from "../api/automation";
+import type {
+    NetworkKind,
+    NetworkCheck,
+    ServiceInfo,
+    ServicePolicy,
+} from "../api/automation";
 import { request } from "../api/request";
 import {
     GITHUB_API_ORIGIN,
@@ -29,10 +34,67 @@ const networkTimers = [
     ["catalogSeconds", "第三方目录", 120],
     ["packageSeconds", "套件下载", 900],
 ] as const;
-const proxyFields = [
-    ["dependencyProxy", "依赖下载"],
-    ["externalProxy", "第三方套件源"],
+const routes = [
+    ["git", "gitProxy", "Git 源码"],
+    ["github", "githubProxy", "GitHub API 与发行附件"],
+    ["toolchain", "toolchainProxy", "工具版本目录"],
+    ["docker", "imageMirror", "Docker 镜像拉取"],
+    ["dependency", "dependencyProxy", "编译依赖下载"],
+    ["external", "externalProxy", "第三方套件源"],
 ] as const;
+const testing = ref<NetworkKind>();
+function routeOptions(kind: NetworkKind) {
+    return (
+        (kind === "docker" ? info.value?.imageMirrors : info.value?.proxies) ??
+        []
+    );
+}
+function unavailable(kind: NetworkKind, selection: string | null) {
+    return (
+        !!info.value &&
+        !!selection &&
+        !(kind !== "docker" && selection === "@direct") &&
+        !routeOptions(kind).includes(selection)
+    );
+}
+function outcome(kind: NetworkKind, selection: string | null) {
+    if (unavailable(kind, selection)) return "部署授权已撤销，请重新选择";
+    if (testing.value === kind) return "正在检测…";
+    const check = info.value?.networkChecks?.find(
+        (c) => c.kind === kind && (c.selection ?? null) === (selection ?? null),
+    );
+    if (!check) return "尚未检测当前出口";
+    const parts = [check.result, check.target];
+    if (check.status) parts.push("HTTP " + check.status);
+    if (check.attempts)
+        parts.push(check.attempts + " 次尝试", check.elapsedMillis + " ms");
+    return [...parts, time(check.at)].filter(Boolean).join(" · ");
+}
+async function testRoute(kind: NetworkKind, selection: string | null) {
+    testing.value = kind;
+    failure.value = "";
+    try {
+        const result = await request<NetworkCheck>(
+            "/api/admin/platform/settings/network/probe",
+            {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ kind, selection }),
+            },
+        );
+        if (result && info.value)
+            info.value.networkChecks = [
+                ...(info.value.networkChecks ?? []).filter(
+                    (c) => c.kind !== kind,
+                ),
+                result,
+            ];
+    } catch (e) {
+        failure.value = e instanceof Error ? e.message : "连接测试失败";
+    } finally {
+        testing.value = undefined;
+    }
+}
 async function refresh() {
     busy.value = true;
     failure.value = "";
@@ -192,20 +254,75 @@ if (props.section !== "monitoring") onMounted(refresh);
                     :max="max"
                     v-model.number="model[key]"
             /></label>
-            <label
-                v-for="[key, name] in section === 'network' ? proxyFields : []"
-                :key="key"
-                >{{ name }}代理<select v-model="model[key]">
-                    <option :value="null">沿用部署出口</option>
-                    <option v-for="id in info?.proxies" :key="id" :value="id">
-                        {{ id }}
-                    </option>
-                </select></label
-            >
         </div>
         <template v-if="section === 'network'">
+            <h3>网络出口</h3>
             <p class="muted">
-                仅可选择部署授权的代理。页面登记的公共镜像需直连。停用 HTTP
+                仅允许选择部署已授权的代理或镜像源。平台与 Worker
+                请登记相同标识。保存后新请求与新任务生效。Docker
+                加速仅替换已锁定摘要的 Docker Hub
+                官方镜像的拉取地址，版本目录单独授权。
+            </p>
+            <div
+                class="network-row"
+                v-for="[kind, key, name] in routes"
+                :key="kind"
+            >
+                <label
+                    >{{ name }}
+                    <select v-model="model[key]" :disabled="busy || !!testing">
+                        <option :value="null">
+                            {{
+                                kind === "docker"
+                                    ? "沿用 Docker 引擎"
+                                    : "沿用部署出口"
+                            }}
+                        </option>
+                        <option v-if="kind !== 'docker'" value="@direct">
+                            直连
+                        </option>
+                        <option
+                            v-if="unavailable(kind, model[key])"
+                            disabled
+                            :value="model[key]"
+                        >
+                            当前出口不可用
+                        </option>
+                        <option
+                            v-for="id in routeOptions(kind)"
+                            :key="id"
+                            :value="id"
+                        >
+                            {{ id }}
+                        </option>
+                    </select>
+                </label>
+                <button
+                    type="button"
+                    :aria-label="'测试连接 · ' + name"
+                    :disabled="
+                        busy ||
+                        !!testing ||
+                        !info ||
+                        unavailable(kind, model[key])
+                    "
+                    @click="testRoute(kind, model[key])"
+                >
+                    测试连接
+                </button>
+                <small class="muted" role="status">{{
+                    outcome(kind, model[key])
+                }}</small>
+            </div>
+            <p class="muted">
+                按当前选择测试平台到代表站点的 HTTPS
+                连接。瞬时失败重试一次，保留本次启动以来最近结果。实际拉取还取决于
+                Worker 和 Docker 引擎网络。
+            </p>
+            <hr />
+            <h3>流水线 HTTP 连接</h3>
+            <p class="muted">
+                页面登记的公共镜像需直连。停用 HTTP
                 连接后，引用它的节点将停止发送请求。
             </p>
             <div v-for="item in info?.connections" :key="item.id" class="row">
@@ -348,7 +465,27 @@ if (props.section !== "monitoring") onMounted(refresh);
     max-width: 26rem;
     margin-top: 16px;
 }
+.network-row {
+    display: grid;
+    grid-template-columns: minmax(12rem, 1fr) auto minmax(12rem, 1.4fr);
+    gap: 12px;
+    align-items: end;
+    margin: 14px 0;
+    overflow-wrap: anywhere;
+}
+.network-row small {
+    line-height: 1.6;
+}
+@media (max-width: 760px) {
+    .network-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .network-row small {
+        grid-column: 1/-1;
+    }
+}
 .credential,
+.network-row label,
 .grid label {
     display: grid;
     min-width: 0;

@@ -2900,7 +2900,7 @@ CREATE TABLE IF NOT EXISTS spk_worker_pool_trend (
     PRIMARY KEY(pool, at)
 );
 INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
-    ('spk_worker_pool_trend', '', '主机资源与进程负载最近六十个分钟样本'),
+    ('spk_worker_pool_trend', '', '主机资源与进程负载最近六十个定期或变化样本'),
     ('spk_worker_pool_trend', 'pool', '归属主机管理名称'),
     ('spk_worker_pool_trend', 'at', '采样时刻，毫秒'),
     ('spk_worker_pool_trend', 'cpu_percent', '主机处理器使用百分比'),
@@ -2909,3 +2909,34 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_worker_pool_trend', 'docker_used_bytes', '容器内存使用字节'),
     ('spk_worker_pool_trend', 'running', '在运行的执行进程数'),
     ('spk_worker_pool_trend', 'busy', '有在途任务的执行进程数');
+
+CREATE TABLE IF NOT EXISTS spk_toolchain_cache (
+    scope TEXT NOT NULL,
+    requirements TEXT NOT NULL CHECK(json_valid(requirements)),
+    image TEXT NOT NULL,
+    toolchain_lock TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    verified_at INTEGER NOT NULL,
+    PRIMARY KEY(scope, requirements)
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_toolchain_cache', '', '已验证的公共工具目录匹配结果，最多保留 128 条'),
+    ('spk_toolchain_cache', 'scope', '经授权的来源与实际网络出口摘要'),
+    ('spk_toolchain_cache', 'requirements', '模板、目标架构及去除证据路径的版本声明'),
+    ('spk_toolchain_cache', 'image', '目标架构的不可变镜像摘要'),
+    ('spk_toolchain_cache', 'toolchain_lock', '已校验的工具版本及补充工具摘要'),
+    ('spk_toolchain_cache', 'tag', '发布标签，仅供展示'),
+    ('spk_toolchain_cache', 'verified_at', '最近在线核验成功的 Unix 毫秒时间');
+
+CREATE TABLE IF NOT EXISTS spk_toolchain_origin (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    selection TEXT NOT NULL,
+    changed_by TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_toolchain_origin','','工具目录管理员选源，独立于 Docker 拉取出口'),
+ ('spk_toolchain_origin','id','固定为 1'),
+ ('spk_toolchain_origin','selection','部署授权 ID 或官方目录'),
+ ('spk_toolchain_origin','changed_by','最近切换的管理员'),
+ ('spk_toolchain_origin','changed_at','切换时间，Unix 毫秒');

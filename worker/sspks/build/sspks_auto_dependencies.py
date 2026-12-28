@@ -31,7 +31,7 @@ from sspks.build.sspks_dependencies import dependency_log
 from sspks.sources.sspks_images import BoundedTarReader
 from sspks.build.sspks_maven import MavenResolver, xml
 from sspks.runtime.sspks_workspace import minimum_workspace_bytes
-from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, resource_cache_root
+from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, resource_cache_root, approved_proxy
 
 
 class DependencyFetchUnavailable(DependencyArchiveError):
@@ -156,9 +156,9 @@ def registry_connections():
             client.close()
 
 
-def https_client(origin, deadline):
+def https_client(origin, deadline, *, kind="dependency"):
     """Only the Worker's optional HTTP CONNECT proxy may relay end-to-end TLS."""
-    address = os.environ.get("SPK_TOOLCHAIN_HTTPS_PROXY", "")
+    address = approved_proxy(kind, "SPK_TOOLCHAIN_HTTPS_PROXY")
     options = {"timeout": remaining(deadline), "context": ssl.create_default_context()}
     if not address:
         return http.client.HTTPSConnection(origin, **options)

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Null;
 import jakarta.validation.constraints.Pattern;
 import java.util.HashSet;
 import java.util.List;
@@ -27,7 +28,42 @@ public record ResourceFetchSettings(@Min(1) @Max(900) Integer timeoutSeconds,
     Boolean adaptive,
     Boolean resume,
     @Pattern(regexp = "exponential|fixed") String backoff,
-    List<String> strategies) {
+    List<String> strategies,
+    @Null WorkerRoutes network) {
+    /** 执行端只收到部署授权标识，不收到地址。项目和节点禁止覆盖。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record WorkerRoutes(String git,
+        String github,
+        String dependency,
+        String imageMirror) {}
+
+    /** 领取时冻结平台出口，旧策略不增加任何字段。 */
+    public ResourceFetchSettings routed(WorkerRoutes routes) {
+        if (routes.git() == null &&
+            routes.github() == null &&
+            routes.dependency() == null &&
+            routes.imageMirror() == null) {
+            if (network == null) return this;
+            routes = null;
+        }
+        return new ResourceFetchSettings(timeoutSeconds,
+            lowSpeedSeconds,
+            maxAttempts,
+            archiveFallback,
+            archiveTimeoutSeconds,
+            cacheEnabled,
+            cacheMaxMiB,
+            incremental,
+            batchEnabled,
+            batchSize,
+            concurrency,
+            adaptive,
+            resume,
+            backoff,
+            strategies,
+            routes);
+    }
+
     private static final List<String> STRATEGIES = List.of("local-cache",
         "git-fetch",
         "git-batch-fetch",
@@ -53,7 +89,8 @@ public record ResourceFetchSettings(@Min(1) @Max(900) Integer timeoutSeconds,
             true,
             true,
             "exponential",
-            STRATEGIES);
+            STRATEGIES,
+            null);
     }
 
     /**

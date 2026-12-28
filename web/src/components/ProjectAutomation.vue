@@ -20,7 +20,11 @@ import {
 } from "../api/upstreamWorkflow";
 import { calendarLabel } from "../utils/workflowCalendar";
 import { readInfoField, writeInfoField } from "../utils/packageInfo";
-import { fixedImage, platformForArchitecture } from "../utils/toolVersions";
+import {
+    automaticPresetLock,
+    fixedImage,
+    platformForArchitecture,
+} from "../utils/toolVersions";
 import {
     readTargetProfile,
     type TargetArchitecture,
@@ -626,6 +630,13 @@ function draft(name: string, override?: string): PipelineDraft {
                   toolchainLock: automatic.lock,
               }
             : {}),
+        ...(!localEnvironment.value && matched.value?.environment
+            ? automaticPresetLock(
+                  selected.template,
+                  matched.value.lock,
+                  env.dependency,
+              )
+            : undefined),
         ...(env.dependency ? { dependencyArchiveSha256: env.dependency } : {}),
         workDirectory: selected.workDirectory,
         artifactPath: selected.artifactPath,
@@ -965,6 +976,12 @@ onMounted(() => load(props.quick));
                                             )
                                             .join("、")
                                     }}
+                                </p>
+                                <p
+                                    v-if="matched.environment && matched.lock"
+                                    class="muted"
+                                >
+                                    新提交将复核工具版本。如有变化，仅可改用符合要求的唯一同架构预设。手动固定镜像可停止自动匹配。
                                 </p>
                                 <p>{{ matched.source }} {{ matched.tag }}</p>
                                 <code>{{ matched.image }}</code>

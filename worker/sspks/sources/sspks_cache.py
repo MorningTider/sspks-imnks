@@ -13,7 +13,7 @@ import stat
 import time
 
 from sspks.runtime.sspks_core import DependencyArchiveError, require_active_attempt
-from sspks.sources.sspks_resources import SOURCE, private_directory, resource_cache_root
+from sspks.sources.sspks_resources import approved_proxy, SOURCE, private_directory, resource_cache_root
 
 MIB = 1024 ** 2
 SWEEP_SECONDS = 60
@@ -60,7 +60,7 @@ def trust_scope(environment):
         "SPK_BUILDKIT_PROXY", "DOCKER_HOST",
     )]
     task = SOURCE.get() or {}
-    scope += [task.get("gitCredentialId"), os.getenv("SPK_GIT_CA_FILE"), os.getenv("SPK_GIT_HTTPS_PROXY")]
+    scope += [task.get("gitCredentialId"), os.getenv("SPK_GIT_CA_FILE"), approved_proxy("git", "SPK_GIT_HTTPS_PROXY")]
     return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
 
 

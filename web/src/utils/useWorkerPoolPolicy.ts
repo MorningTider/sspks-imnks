@@ -132,8 +132,7 @@ export function useWorkerPoolPolicy(
                 throw new Error("未收到已保存的实例策略。请刷新节点核对。");
             saved.value = result;
             reset();
-            message.value =
-                "已保存修订 " + result.revision + "，主机将在下次同步时应用。";
+            message.value = "已保存修订 " + result.revision;
             onSaved();
         } catch (e) {
             error.value = e instanceof Error ? e.message : "无法保存实例策略。";

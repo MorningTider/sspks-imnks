@@ -6,18 +6,45 @@ import RefreshInterval from "../components/RefreshInterval.vue";
 import ResourceTrends from "../components/ResourceTrends.vue";
 import { formatDateTime, formatUptime } from "../utils/dateTime";
 import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
-import { capacity, percent } from "../utils/workerResources";
+import { capacity, percent, pressure } from "../utils/workerResources";
+import type { MetricLine } from "../utils/workerMetrics";
 
 const interval = useRefreshInterval("platform-monitor", 60);
 const monitor = ref<Awaited<ReturnType<typeof readPlatformMonitor>>>();
 const pending = ref(false);
 const error = ref("");
 const now = ref(Date.now());
+const memoryPage = ref(false);
+const source = computed(() => monitor.value?.samples.at(-1)?.memory?.source);
+const pressureLabel = (value: number) =>
+    ["正常", "警告", "严重"][value] ?? "未采样";
 const samples = computed(() =>
-    (monitor.value?.samples ?? []).map(({ sampledAt, ...values }) => ({
-        at: Date.parse(sampledAt),
-        ...values,
-    })),
+    (monitor.value?.samples ?? []).map(({ sampledAt, memory, ...values }) => {
+        const available = memory?.availableBytes ?? null;
+        const total = values.memoryTotalBytes;
+        const reserve = memory?.workerReserveBytes ?? null;
+        const level = memory?.pressureLevel;
+        return {
+            at: Date.parse(sampledAt),
+            ...values,
+            availableBytes: available,
+            estimatedUsedPercent:
+                total == null || available == null
+                    ? null
+                    : (pressure(total - available, total) ?? null),
+            fileCacheBytes: memory?.fileCacheBytes ?? null,
+            compressedBytes: memory?.compressedBytes ?? null,
+            pressureCount: level == null ? null : [1, 2, 4].indexOf(level),
+            stallPercent: memory?.stallPercent ?? null,
+            swapUsedBytes: memory?.swapUsedBytes ?? null,
+            swapTotalBytes: memory?.swapTotalBytes ?? null,
+            workerReserveBytes: reserve,
+            afterReserveBytes:
+                available == null || reserve == null
+                    ? null
+                    : Math.max(0, available - reserve),
+        };
+    }),
 );
 const last = computed(() => samples.value.at(-1));
 const stale = computed(
@@ -29,12 +56,43 @@ const stale = computed(
 );
 const lines = [
     ["cpuPercent", "系统 CPU", percent, "#3168ba"],
-    ["memoryUsedBytes", "系统已用内存", capacity, "#087b74"],
+    ["availableBytes", "估算可用内存", capacity, "#087b74"],
     ["diskAvailableBytes", "制品卷可用空间", capacity, "#227494"],
     ["processCpuPercent", "JVM 进程 CPU", percent, "#6751a8"],
     ["heapUsedBytes", "JVM 已用堆内存", capacity, "#087b74"],
     ["threadCount", "JVM 活跃线程", (n: number) => n + " 个", "#3168ba"],
 ] as const;
+const memoryLines = computed<MetricLine[]>(() => {
+    const result: MetricLine[] = [
+        ["availableBytes", "估算可用内存", capacity, "#087b74"],
+        ["estimatedUsedPercent", "估算内存使用率", percent, "#3168ba"],
+        ["memoryUsedBytes", "已用内存（含缓存）", capacity, "#227494"],
+    ];
+    if (source.value === "CGROUP") return result;
+    result.push(["swapUsedBytes", "已用交换区", capacity, "#6751a8"]);
+    if (source.value === "MACOS") {
+        result.push(
+            ["compressedBytes", "压缩器占用", capacity, "#3168ba"],
+            ["pressureCount", "内存压力", pressureLabel, "#a0470b"],
+        );
+    }
+    if (source.value === "LINUX")
+        result.push(["stallPercent", "内存阻塞时间占比", percent, "#a0470b"]);
+    result.push([
+        "fileCacheBytes",
+        source.value === "MACOS" ? "文件映射页" : "文件缓存",
+        capacity,
+        "#227494",
+    ]);
+    if (samples.value.some((s) => s.workerReserveBytes != null))
+        result.push([
+            "afterReserveBytes",
+            "同机扣除预留后",
+            capacity,
+            "#087b74",
+        ]);
+    return result;
+});
 const summary = computed(() => {
     const s = last.value;
     if (!s) return [];
@@ -45,9 +103,17 @@ const summary = computed(() => {
             detail: s.cpuCores == null ? "核数未知" : s.cpuCores + " 个逻辑核",
         },
         {
-            label: "系统已用内存",
-            value: capacity(s.memoryUsedBytes),
-            detail: "总容量 " + capacity(s.memoryTotalBytes),
+            label:
+                source.value === "CGROUP" ? "容器估算可用内存" : "估算可用内存",
+            value:
+                s.availableBytes == null
+                    ? "未采样"
+                    : capacity(s.availableBytes),
+            detail:
+                "总容量 " +
+                capacity(s.memoryTotalBytes) +
+                " · 估算使用率 " +
+                percent(s.estimatedUsedPercent),
         },
         {
             label: "制品卷可用空间",
@@ -59,6 +125,55 @@ const summary = computed(() => {
             value: formatUptime(s?.uptimeSeconds),
             detail: "JVM 堆上限 " + capacity(s.heapMaxBytes),
         },
+        {
+            label: "已用内存（含缓存）",
+            value: capacity(s.memoryUsedBytes),
+            detail:
+                source.value === "CGROUP"
+                    ? "按容器额度计算"
+                    : (source.value === "MACOS" ? "文件映射页 " : "文件缓存 ") +
+                      capacity(s.fileCacheBytes),
+        },
+        ...(source.value === "CGROUP"
+            ? []
+            : [
+                  source.value === "LINUX"
+                      ? {
+                            label: "内存阻塞时间占比",
+                            value:
+                                s.stallPercent == null
+                                    ? "未采样"
+                                    : percent(s.stallPercent),
+                            detail: "PSI · 最近 10 秒",
+                        }
+                      : {
+                            label: "内存压力",
+                            value:
+                                s.pressureCount == null
+                                    ? "未采样"
+                                    : pressureLabel(s.pressureCount),
+                            detail: "压缩器占用 " + capacity(s.compressedBytes),
+                        },
+                  {
+                      label: "已用交换区",
+                      value:
+                          s.swapUsedBytes == null
+                              ? "未采样"
+                              : capacity(s.swapUsedBytes),
+                      detail: "总容量 " + capacity(s.swapTotalBytes),
+                  },
+                  {
+                      label: "同机扣除预留后",
+                      value:
+                          s.afterReserveBytes == null
+                              ? "未估算"
+                              : capacity(s.afterReserveBytes),
+                      detail:
+                          s.workerReserveBytes == null
+                              ? "未启用资源调度或策略不可用"
+                              : "主机预留 " + capacity(s.workerReserveBytes),
+                  },
+              ]),
     ];
 });
 async function refresh() {
@@ -119,10 +234,49 @@ usePolling(interval, refresh);
         <template v-if="last">
             <MonitorSummary :items="summary" />
             <p class="hint">
-                系统指标以 JVM
-                可见的主机或容器额度为准。已用内存包含系统缓存，磁盘统计制品所在卷。
+                <span v-if="source === 'MACOS'"
+                    >可用内存按 macOS
+                    空闲页、非活跃页和推测页估算。已用内存包含可回收缓存，判断是否紧张请结合内存压力和交换区趋势。</span
+                >
+                <span v-else-if="source === 'LINUX'"
+                    >可用内存取自 Linux MemAvailable。阻塞时间占比表示最近 10
+                    秒内至少有一个任务因内存不足而等待的时间比例。</span
+                >
+                <span v-else-if="source === 'CGROUP'"
+                    >可用内存取容器剩余额度和主机可用内存中的较小值。宿主机的缓存、交换区和
+                    Worker 额度单独统计。</span
+                >
+                <span v-else
+                    >系统指标以 JVM 可见范围为准。估算缺失时保留原始读数。</span
+                >
+                <span v-if="last.workerReserveBytes != null"
+                    >同机余量仅按平台主机估算。实际扩容还会检查各 Worker
+                    主机、Docker 和构建配额。</span
+                >
             </p>
-            <ResourceTrends :samples="samples" :lines="lines" :stale="stale" />
+            <div class="row-actions" role="group" aria-label="监控指标">
+                <button
+                    type="button"
+                    :class="{ secondary: memoryPage }"
+                    :aria-pressed="!memoryPage"
+                    @click="memoryPage = false"
+                >
+                    主机与 JVM
+                </button>
+                <button
+                    type="button"
+                    :class="{ secondary: !memoryPage }"
+                    :aria-pressed="memoryPage"
+                    @click="memoryPage = true"
+                >
+                    内存与交换区
+                </button>
+            </div>
+            <ResourceTrends
+                :samples="samples"
+                :lines="memoryPage ? memoryLines : lines"
+                :stale="stale"
+            />
         </template>
     </section>
 </template>

@@ -444,6 +444,8 @@ test("暂停刷新后，过期心跳不会继续显示在线或允许采用快�
 });
 
 const sha256 = "be".repeat(32);
+const checkButton = />\s*检查版本\s*<\/button>/;
+const upgradeButton = />\s*一键升级采集脚本\s*<\/button>/;
 const testDevice = { ...device, environment: "TEST" };
 function collector(state, snapshotAt = null) {
     return Response.json({ data: { state, snapshotAt, sha256 } });
@@ -455,8 +457,8 @@ test("生产设备检查脚本需单独授权，发现更新后不会自动升�
         post: () => collector("UPDATE_AVAILABLE"),
     });
     const summary = await render();
-    assert.match(summary, />\s*检查版本\s*<\/button>/);
-    assert.match(summary, />\s*一键升级采集脚本\s*<\/button>/);
+    assert.match(summary, checkButton);
+    assert.match(summary, upgradeButton);
     assert.doesNotMatch(summary, /type="password"/);
     state.openCollector("check");
     const dialog = await render();
@@ -490,6 +492,7 @@ test("生产设备检查脚本需单独授权，发现更新后不会自动升�
     await state.reload();
     const checked = await render();
     assert.match(checked, /有可用更新/);
+    assert.match(checked, upgradeButton);
     assert.match(checked, new RegExp(sha256));
     state.openCollector("upgrade");
     await state.confirmSetup();
@@ -546,7 +549,10 @@ test("可直接升级，双击只提交一次，收到验证快照后仅读取�
     assert.equal(requests[1].path, url + "/collector/upgrade");
     assert.equal(requests[1].body.productionConfirmed, false);
     assert.equal(requests[1].body.fingerprint, device.fingerprint);
-    assert.match(await render(), /采集脚本已升级.*新快照/s);
+    const updated = await render();
+    assert.match(updated, /采集脚本已升级.*新快照/s);
+    assert.match(updated, checkButton);
+    assert.doesNotMatch(updated, upgradeButton);
     assert.equal(onSync.mock.callCount(), 0);
     assert.deepEqual(
         onSnapshot.mock.calls.map((c) => c.arguments),
@@ -554,21 +560,32 @@ test("可直接升级，双击只提交一次，收到验证快照后仅读取�
     );
 });
 
-test("检查和升级遇到相同版本均显示未修改文件，不宣称收到新快照", async (t) => {
-    const { state, render, requests } = await panel(t, {
-        initial: active(),
-        post: () => collector("CURRENT"),
-    });
+test("检查或直接升级遇到相同版本时隐藏升级按钮，重新检查有更新时恢复", async (t) => {
     for (const action of ["check", "upgrade"]) {
+        let result = "CURRENT";
+        const { state, render, requests } = await panel(t, {
+            initial: active(),
+            post: () => collector(result),
+        });
         state.openCollector(action);
         state.setupPassword.value = "test";
         state.productionConfirmed.value = true;
         await state.confirmSetup();
         assert.equal(requests.at(-2).path, url + "/collector/" + action);
         assert.equal(requests.at(-2).body.productionConfirmed, true);
+        await state.reload();
         const html = await render();
         assert.match(html, /已是平台当前版本，未修改文件/);
         assert.doesNotMatch(html, /采集脚本已升级|新快照/);
+        assert.match(html, checkButton);
+        assert.doesNotMatch(html, upgradeButton);
+
+        result = "UPDATE_AVAILABLE";
+        state.openCollector("check");
+        state.setupPassword.value = "test";
+        state.productionConfirmed.value = true;
+        await state.confirmSetup();
+        assert.match(await render(), upgradeButton);
     }
 });
 
@@ -605,6 +622,7 @@ test("升级断线或响应不完整时不以在线状态推断成功，不重�
         const html = await render();
         assert.match(html, message);
         assert.doesNotMatch(html, /采集脚本已升级|mock-password/);
+        assert.match(html, upgradeButton);
         assert.equal(onSync.mock.callCount(), 0);
         assert.deepEqual(
             requests.map((r) => r.method),

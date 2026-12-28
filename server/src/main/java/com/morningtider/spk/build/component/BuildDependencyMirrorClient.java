@@ -136,7 +136,8 @@ public class BuildDependencyMirrorClient {
         AutomationSettings snapshot = settings.automation();
         BuildDependencyMirrorClient client = snapshot(snapshot.runtime());
         if (snapshot.services().dependencyProxy() != null) {
-            if (!client.targets.isEmpty()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
+            if (snapshot.services().usesDependencyProxy() &&
+                !client.targets.isEmpty()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
             client.proxy = proxies.resolve(snapshot.services().dependencyProxy(),
                 proxy);
         }

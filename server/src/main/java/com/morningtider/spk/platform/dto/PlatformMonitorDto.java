@@ -25,6 +25,7 @@ public record PlatformMonitorDto(int intervalSeconds, List<Sample> samples) {
      * @param heapMaxBytes JVM 堆内存上限（字节）
      * @param threadCount 存活的平台线程数
      * @param uptimeSeconds JVM 运行时间（秒）
+     * @param memory 主机或容器口径的内存明细
      */
     public record Sample(Instant sampledAt,
         Double cpuPercent,
@@ -37,5 +38,29 @@ public record PlatformMonitorDto(int intervalSeconds, List<Sample> samples) {
         Long heapUsedBytes,
         Long heapMaxBytes,
         Integer threadCount,
-        Long uptimeSeconds) {}
+        Long uptimeSeconds,
+        Memory memory) {}
+
+    /**
+     * 可用内存按系统口径估算，缓存、压缩和交换区各自独立，不可加总。
+     *
+     * @param source 采样来源 MACOS、LINUX 或 CGROUP
+     * @param availableBytes 估算可用内存
+     * @param fileCacheBytes 文件页或文件缓存大小
+     * @param compressedBytes 压缩器实际占用
+     * @param pressureLevel macOS 正常、警告、严重分别为 1、2、4
+     * @param stallPercent Linux PSI 最近 10 秒部分任务因内存阻塞的时间百分比
+     * @param swapUsedBytes 已用交换区
+     * @param swapTotalBytes 交换区容量
+     * @param workerReserveBytes 资源调度已启用时的宿主保留量，仅用于同机估算
+     */
+    public record Memory(String source,
+        Long availableBytes,
+        Long fileCacheBytes,
+        Long compressedBytes,
+        Integer pressureLevel,
+        Double stallPercent,
+        Long swapUsedBytes,
+        Long swapTotalBytes,
+        Long workerReserveBytes) {}
 }

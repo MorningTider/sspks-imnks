@@ -35,6 +35,11 @@ const actual = computed(
 const busy = computed(
     () => props.pool.members.filter((m) => m.pid != null && m.busy).length,
 );
+const draining = computed(
+    () =>
+        props.pool.members.filter((m) => !props.pool.enabled.includes(m.name))
+            .length,
+);
 const limit = computed(() =>
     saved.value.mode === "AUTO"
         ? saved.value.maximum
@@ -384,12 +389,22 @@ const {
                     >
                         {{ conflict ? "载入新修订" : "撤销修改" }}
                     </button>
+                    <span
+                        v-if="!stale && pool.policy.revision === saved.revision"
+                    >
+                        目标实例 {{ pool.enabled.length }} · 实际进程
+                        {{ actual }}
+                        <template v-if="draining">
+                            · 等待退出 {{ draining }}</template
+                        >
+                    </span>
                 </div>
             </fieldset>
             <p class="hint">
                 <template v-if="draft.mode === 'AUTO'"
                     >常驻为 0
-                    时，有可执行任务即可启动首个实例。继续扩容需要启用资源调度、现有实例都忙、队列持续有任务，且资源与并发名额充足。</template
+                    时，有可执行任务即可启动首个实例。继续扩容需要启用资源调度、现有实例都忙、队列持续有任务，且资源与并发名额充足。
+                    手动下调常驻数时，若无匹配任务排队，可直接排空多出的空闲实例。自动缩容仍按空闲回收时间和冷却时间执行。</template
                 >
                 <template
                     v-else-if="draft.mode === 'DRAIN' || draft.fixed === 0"

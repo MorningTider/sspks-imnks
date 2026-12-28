@@ -66,7 +66,21 @@ interface Budget {
     currency: string;
     amount: number;
 }
+export type NetworkKind =
+    "git" | "github" | "toolchain" | "docker" | "dependency" | "external";
+export interface NetworkCheck {
+    kind: NetworkKind;
+    selection: string | null;
+    target: string;
+    result: string;
+    status: number | null;
+    elapsedMillis: number;
+    attempts: number;
+    at: string;
+}
 export interface ServiceInfo {
+    imageMirrors: string[];
+    networkChecks: NetworkCheck[];
     rates: Price[];
     budgets: Budget[];
     proxies: string[];
@@ -96,6 +110,10 @@ export interface ServicePolicy {
     catalogCron: string | null;
     zone: string | null;
     disabledHttp: string[];
+    gitProxy: string | null;
+    githubProxy: string | null;
+    toolchainProxy: string | null;
+    imageMirror: string | null;
     dependencyProxy: string | null;
     externalProxy: string | null;
     rates: Price[] | null;

@@ -392,11 +392,15 @@ class ManagedPool:
         old = {sig: signal.signal(sig, handle_signal)
                for sig in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT)}
         next_check = 0
+        watch_exits = ()
         try:
             while not self.stopping:
                 if self.draining:
                     self.retire(set())
-                if self.draining or time.monotonic() >= next_check:
+                if (self.draining or time.monotonic() >= next_check
+                        or any(child.poll() is not None for child in watch_exits)):
+                    # A confirmed exit wakes the normal inventory path. On failure wait a full poll.
+                    watch_exits = ()
                     try:
                         running = self.inventory()
                         if self.draining:
@@ -404,6 +408,7 @@ class ManagedPool:
                                 break
                         else:
                             self.reconcile(running)
+                            watch_exits = tuple(self.children[name] for name in self.retiring)
                     except CONTROL_ERRORS as error:
                         self.warn(error)
                     if time.monotonic() >= self.next_maintenance:

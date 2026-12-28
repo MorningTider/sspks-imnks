@@ -244,6 +244,10 @@ const automation = {
         maxDeliveries: 1,
         httpSeconds: 3,
         disabledHttp: [],
+        gitProxy: null,
+        githubProxy: null,
+        toolchainProxy: null,
+        imageMirror: null,
         externalProxy: null,
         dependencyProxy: null,
     },
@@ -264,9 +268,18 @@ test("从历史载入某个菜单不会撤销其他菜单的配置", () => {
             ...automation.services,
             zone: "UTC",
             maxDeliveries: 5,
+            gitProxy: "@direct",
+            githubProxy: "approved",
+            toolchainProxy: "approved",
+            imageMirror: "mirror",
             httpSeconds: 60,
         },
     };
+    const routes = mergeSection(automation, changed, "network").services;
+    assert.equal(routes.gitProxy, "@direct");
+    assert.equal(routes.githubProxy, "approved");
+    assert.equal(routes.toolchainProxy, "approved");
+    assert.equal(routes.imageMirror, "mirror");
     const workers = mergeSection(automation, changed, "workers");
     assert.deepEqual(workers, {
         ...automation,
@@ -340,4 +353,54 @@ test("自动化配置按职责分开渲染，旧页保留菜单链接", async ()
         html,
         /Git 总时限|构建镜像缓存|草稿保留预览|全局并发构建上限/,
     );
+});
+
+test("六类出口按部署标识检测，变更选项不会显示旧结果", async (t) => {
+    const services = structuredClone(automation.services);
+    services.toolchainProxy = "approved";
+    const { state, render } = await mount("ServicePolicyFields", {
+        section: "network",
+        modelValue: services,
+    });
+    state.info.value = {
+        proxies: ["approved"],
+        imageMirrors: ["mirror"],
+        connections: [],
+        networkChecks: [],
+    };
+    t.mock.method(globalThis, "fetch", async (path, options) => {
+        if (path === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        assert.equal(path, "/api/admin/platform/settings/network/probe");
+        assert.equal(options.method, "POST");
+        assert.equal(options.headers.get("X-CSRF"), "test");
+        const body = JSON.parse(options.body);
+        assert.deepEqual(body, { kind: "toolchain", selection: "approved" });
+        return Response.json({
+            data: {
+                ...body,
+                result: "可达",
+                target: "hub.docker.com",
+                status: 200,
+                attempts: 2,
+                elapsedMillis: 655,
+                at: "2026-01-01T00:00:00Z",
+            },
+        });
+    });
+    const html = await render();
+    assert.equal(html.match(/测试连接 · /g)?.length, 6);
+    assert.equal(html.match(/value="@direct"/g)?.length, 5);
+    assert.equal(html.match(/value="mirror"/g)?.length, 1);
+    await state.testRoute("toolchain", "approved");
+    assert.match(
+        await render(),
+        /hub.docker.com · HTTP 200 · 2 次尝试 · 655 ms/,
+    );
+    assert.equal(state.outcome("toolchain", "@direct"), "尚未检测当前出口");
+    state.info.value.proxies = [];
+    assert.match(await render(), /部署授权已撤销/);
+    assert.doesNotMatch(await render(), /HTTP 200/);
 });

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import {
     readToolchains,
+    routeLabel,
     resolveToolchain,
     type ToolchainOverview,
     type ToolchainPlatform,
@@ -13,11 +14,27 @@ import {
     toolsByTemplate,
 } from "../utils/toolVersions";
 
+import { requestErrorCode } from "../api/request";
 import AutomationSettingsPanel from "../components/AutomationSettingsPanel.vue";
 import BuildImagesPanel from "../components/BuildImagesPanel.vue";
 import BuildDependencyArchivesPanel from "../components/BuildDependencyArchivesPanel.vue";
 import AdminStoragePage from "./AdminStoragePage.vue";
 
+import ToolchainDirectoryPanel from "../components/ToolchainDirectoryPanel.vue";
+const emit = defineEmits<{ navigate: [id: "network"] }>();
+const directory = ref<InstanceType<typeof ToolchainDirectoryPanel>>();
+const origin = ref("");
+const route = ref("");
+function context(source: string, connection: string) {
+    origin.value = source;
+    route.value = connection;
+}
+function network() {
+    emit("navigate", "network");
+}
+function verified(at: number) {
+    return new Date(at).toLocaleString("zh-CN", { hour12: false });
+}
 const panels = [
     { id: "catalog", label: "工具目录" },
     { id: "presets", label: "环境预设" },
@@ -39,9 +56,11 @@ const error = ref("");
 const previewError = ref("");
 const loading = ref(false);
 const matching = ref(false);
+const cacheNote = ref("");
 const result = ref<ToolchainResolution>();
 const tools = computed(() => toolsByTemplate[template.value] ?? []);
 function lockSource(template: string) {
+    if (template.startsWith("preset:")) return "自动匹配预设";
     return template === "buildkit" || template === "script"
         ? "已审批镜像探测"
         : "工具目录匹配";
@@ -72,7 +91,7 @@ let previewRevision = 0;
 function resetPreview() {
     previewRevision++;
     result.value = undefined;
-    previewError.value = "";
+    previewError.value = cacheNote.value = "";
 }
 watch([template, platform, constraints], resetPreview, {
     deep: true,
@@ -100,7 +119,7 @@ async function load() {
     }
 }
 
-async function preview() {
+async function preview(refresh = false) {
     if (loading.value || matching.value || !tools.value.length) return;
     matching.value = true;
     resetPreview();
@@ -117,10 +136,25 @@ async function preview() {
             template.value,
             platform.value,
             rules,
+            refresh,
         );
-        if (revision === previewRevision) result.value = match;
+        if (revision === previewRevision) {
+            result.value = match;
+            void directory.value?.load();
+        }
     } catch (failure) {
         if (revision !== previewRevision) return;
+        const code = requestErrorCode(failure);
+        if (
+            code &&
+            ["0040093", "0040094", "0040095", "0040098", "0040099"].includes(
+                code,
+            )
+        ) {
+            cacheNote.value = refresh
+                ? "重新检测要求联网核验。可再次点击预览匹配，按当前策略查找可用缓存。"
+                : "没有匹配的环境预设或可离线复用的缓存。请检查查询出口，或配置符合要求的环境预设。";
+        }
         previewError.value =
             failure instanceof Error
                 ? failure.message
@@ -177,7 +211,7 @@ onMounted(load);
                 }}
                 预览不会启动构建或修改流水线。
             </p>
-            <form @submit.prevent="preview">
+            <form @submit.prevent="preview()">
                 <fieldset :disabled="matching">
                     <label
                         >构建模板
@@ -227,9 +261,39 @@ onMounted(load);
                     <code>||</code> 分隔。</small
                 >
             </form>
-            <p v-if="previewError" role="alert" class="error">
-                {{ previewError }}
-            </p>
+            <div v-if="previewError" role="alert" class="error diagnostics">
+                <strong>{{ template }} · {{ platform }} 匹配失败</strong>
+                <p>{{ previewError }}</p>
+                <p v-if="cacheNote">{{ cacheNote }}</p>
+                <p
+                    v-if="
+                        overview.automaticTemplates.includes(template) && route
+                    "
+                >
+                    工具目录
+                    {{ template === "dotnet" ? "mcr.microsoft.com" : origin }} ·
+                    {{ route }}
+                </p>
+                <div class="links">
+                    <button
+                        type="button"
+                        :disabled="matching"
+                        @click="preview(true)"
+                    >
+                        重新检测
+                    </button>
+                    <button type="button" class="secondary" @click="network">
+                        配置网络
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="selectPanel('presets')"
+                    >
+                        查看环境预设
+                    </button>
+                </div>
+            </div>
             <div v-if="result" role="status" class="resolved">
                 <strong
                     >{{
@@ -245,12 +309,47 @@ onMounted(load);
                     >
                 </div>
                 <code>{{ result.image }}</code>
+                <template v-if="result.cache">
+                    <p>
+                        {{
+                            result.cache.state === "STALE"
+                                ? "离线复用"
+                                : result.cache.state === "FRESH"
+                                  ? "本地缓存"
+                                  : "实时查询"
+                        }}
+                        · {{ result.cache.origin }} ·
+                        {{ routeLabel(result.cache.route) }} · 核验于
+                        {{ verified(result.cache.verifiedAt) }}
+                    </p>
+                    <p v-if="result.cache.warning" class="error">
+                        {{ result.cache.warning }}
+                    </p>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="matching"
+                        @click="preview(true)"
+                    >
+                        重新检测
+                    </button>
+                </template>
             </div>
         </template>
     </section>
+    <ToolchainDirectoryPanel
+        v-if="activePanel === 'catalog' && overview"
+        ref="directory"
+        :template="template"
+        :platform="platform"
+        :automatic="overview.automaticTemplates"
+        @context="context"
+        @changed="resetPreview"
+        @network="network"
+    />
     <section class="card catalog" v-if="activePanel === 'catalog' && overview">
         <header class="bar">
-            <h2>构建步骤版本锁 · {{ locks.length }}</h2>
+            <h2>流水线版本锁定记录 · {{ locks.length }}</h2>
             <div class="links">
                 <input
                     v-model="text"
@@ -269,14 +368,16 @@ onMounted(load);
             </div>
         </header>
         <p class="muted">
-            这里显示最近 50 条已保存的匹配或探测结果，无需在此填写版本。BuildKit
+            这里是最近 50
+            条已保存的流水线步骤。名称来自各项目的修订记录，新增项目可直接使用「上游资源
+            → 自动接入」。BuildKit
             客户端只列出运行脚本的工具。项目使用的编译镜像请查看构建日志的「准备并核验工具链」阶段。
         </p>
         <p v-if="!locks.length" role="status">
             {{
                 text.trim()
                     ? "没有匹配的版本锁。"
-                    : "暂无记录。保存自动匹配的工具链或迁移已核验的脚本后，可在此查看版本锁。仅预览、使用预设或手动指定镜像都不会生成记录。"
+                    : "暂无记录。保存自动匹配的工具链或迁移已核验的脚本后，可在此查看版本锁。仅预览和手动指定镜像不会生成记录。"
             }}
         </p>
         <div v-else class="recent">
@@ -328,6 +429,11 @@ onMounted(load);
     </section>
 </template>
 <style scoped>
+.diagnostics {
+    display: grid;
+    gap: 10px;
+    overflow-wrap: anywhere;
+}
 .catalog {
     min-width: 0;
     display: grid;

@@ -1,8 +1,10 @@
 package com.morningtider.spk.platform.service.impl;
 
+import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.PlatformMonitorDto;
 import com.morningtider.spk.platform.dto.PlatformMonitorDto.Sample;
 import com.morningtider.spk.platform.service.PlatformMonitorService;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.storage.component.StorageMonitor;
 import com.morningtider.spk.storage.component.StorageMonitor.Volume;
 import com.sun.management.OperatingSystemMXBean;
@@ -36,6 +38,21 @@ public class PlatformMonitorServiceImpl implements PlatformMonitorService {
     @Resource
     private StorageMonitor storage;
 
+    @Resource
+    private PlatformSettingsService settings;
+
+    private Long reserve() {
+        try {
+            AutomationSettings policy = settings.automation();
+            return policy.resourceScheduling()
+                ? policy.memoryHeadroomMiB() * 1024L * 1024L
+                : null;
+        } catch (org.springframework.dao.DataAccessException
+            | IllegalStateException unavailable) {
+            return null;
+        }
+    }
+
     /**
      * 首次采样等制品目录初始化完毕，后续采样使用平台现有调度器。
      */
@@ -52,21 +69,19 @@ public class PlatformMonitorServiceImpl implements PlatformMonitorService {
                 : null;
         Long total = system == null ? null : read(system::getTotalMemorySize);
         Long free = system == null ? null : read(system::getFreeMemorySize);
-        if (total != null && total <= 0) {
-            total = null;
-        }
-        Long used =
-            total != null && free != null && free >= 0 && free <= total
-                ? total - free
-                : null;
+        PlatformMemory memory = PlatformMemory.read(total,
+            free,
+            system == null ? null : read(system::getTotalSwapSpaceSize),
+            system == null ? null : read(system::getFreeSwapSpaceSize),
+            reserve());
         MemoryUsage heap = read(() ->
             ManagementFactory.getMemoryMXBean().getHeapMemoryUsage());
         Volume disk = read(() -> storage.artifactVolume(0));
         append(new Sample(now,
                 system == null ? null : percent(read(system::getCpuLoad)),
                 Runtime.getRuntime().availableProcessors(),
-                used,
-                total,
+                memory.used(),
+                memory.total(),
                 disk == null ? null : disk.freeBytes(),
                 disk == null ? null : disk.totalBytes(),
                 system == null
@@ -77,7 +92,8 @@ public class PlatformMonitorServiceImpl implements PlatformMonitorService {
                 read(() ->
                     ManagementFactory.getThreadMXBean().getThreadCount()),
                 read(() ->
-                        ManagementFactory.getRuntimeMXBean().getUptime() / 1000)));
+                        ManagementFactory.getRuntimeMXBean().getUptime() / 1000),
+                memory.details()));
     }
 
     private static <T> T read(Supplier<T> metric) {

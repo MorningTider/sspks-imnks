@@ -19,7 +19,7 @@
     <update id="save">
         UPDATE spk_worker_pools SET revision=revision+1, mode=#{mode}, fixed=#{fixed}, minimum=#{minimum},
             maximum=#{maximum}, scale_up_seconds=#{scaleUpSeconds}, idle_seconds=#{idleSeconds},
-            cooldown_seconds=#{cooldownSeconds}, demand_since=0, changed_at=0
+            cooldown_seconds=#{cooldownSeconds}, demand_since=0, changed_at=#{changedAt}, reason=#{reason}
         WHERE pool=#{pool} AND revision=#{revision}
     </update>
     <update id="observe">
@@ -55,10 +55,16 @@
         WHERE pool=(SELECT pool FROM spk_worker_instances WHERE name=#{name})
     </update>
     <insert id="sample">
-        INSERT INTO spk_worker_pool_trend(pool, at, cpu_percent, available_bytes, free_bytes, docker_used_bytes, running, busy)
+        INSERT OR REPLACE INTO spk_worker_pool_trend(pool, at, cpu_percent, available_bytes, free_bytes, docker_used_bytes, running, busy)
         SELECT #{pool}, #{point.at}, #{point.cpuPercent}, #{point.availableBytes}, #{point.freeBytes}, #{point.dockerUsedBytes},
                #{point.running}, #{point.busy}
-        WHERE NOT EXISTS (SELECT 1 FROM spk_worker_pool_trend WHERE pool=#{pool} AND at &gt; #{point.at}-60000)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM (
+                SELECT at, running, busy FROM spk_worker_pool_trend WHERE pool=#{pool} ORDER BY at DESC LIMIT 1
+            ) latest
+            WHERE latest.at &gt; #{point.at}
+               OR (latest.at &gt; #{point.at}-60000 AND latest.running=#{point.running} AND latest.busy=#{point.busy})
+        )
     </insert>
     <delete id="trimTrend">
         DELETE FROM spk_worker_pool_trend WHERE pool=#{pool}

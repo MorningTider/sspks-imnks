@@ -29,6 +29,18 @@ const selected = computed(
             (sample) => sample.at === (pinned.value ?? hovering.value),
         ) ?? latest.value,
 );
+const tracking = computed(() => pinned.value != null || hovering.value != null);
+const lastLabel = computed(() => (props.stale ? "上次" : "最新"));
+const lastTime = computed(() => formatDateTime(latest.value?.at));
+const cursorLabel = computed(() => {
+    if (pinned.value != null) return "已固定";
+    return selected.value === latest.value ? lastLabel.value : "历史";
+});
+const cursorTime = computed(() => {
+    const time = formatDateTime(selected.value?.at);
+    const sameDay = time.slice(0, 10) === lastTime.value.slice(0, 10);
+    return time.slice(sameDay ? 11 : 5);
+});
 const index = computed(() =>
     selected.value ? visible.value.indexOf(selected.value) : -1,
 );
@@ -157,11 +169,14 @@ const charts = computed(() => {
         };
     });
 });
+// 标题始终取最后一个采样点，悬停和固定只更新游标。缺测时不回填旧值。
 const readings = computed(() =>
     charts.value.map((chart) => {
         const value = selected.value?.[chart.key];
+        const last = latest.value?.[chart.key];
         return {
             ...chart,
+            lastText: last == null ? "未上报" : chart.format(last),
             text: value == null ? "未上报" : chart.format(value),
             height: value == null ? undefined : (value * 100) / chart.maximum,
         };
@@ -174,11 +189,7 @@ const readings = computed(() =>
         <div class="trend-heading">
             <div>
                 <h4>资源趋势</h4>
-                <p v-if="latest">
-                    {{ visible.length }} 个采样点 · 北京时间 · 范围截至{{
-                        stale ? "上次" : "最新"
-                    }}采样
-                </p>
+                <p v-if="latest">{{ visible.length }} 个采样点 · 北京时间</p>
             </div>
             <div
                 v-if="latest"
@@ -204,22 +215,14 @@ const readings = computed(() =>
                 </button>
             </div>
         </div>
-        <p v-if="!selected" class="no-data">
+        <p v-if="!latest || !selected" class="no-data">
             暂无资源采样，主机上报后自动更新。
         </p>
         <template v-else>
             <div class="inspection">
                 <span
-                    >{{
-                        pinned != null
-                            ? "已固定"
-                            : hovering != null
-                              ? "查看采样"
-                              : stale
-                                ? "上次采样"
-                                : "最新采样"
-                    }}
-                    <time>{{ formatDateTime(selected.at) }}</time>
+                    >{{ lastLabel }}采样
+                    <time>{{ lastTime }}</time>
                 </span>
                 <button
                     v-if="pinned != null"
@@ -241,8 +244,13 @@ const readings = computed(() =>
                 >
                     <figcaption>
                         <h5>{{ chart.label }}</h5>
-                        <strong>{{ chart.text }}</strong>
-                        <span v-if="chart.graph">峰值 {{ chart.peak }}</span>
+                        <span>
+                            {{ lastLabel }} {{ lastTime.slice(11) }}
+                            <strong>{{ chart.lastText }}</strong>
+                        </span>
+                        <span v-if="chart.graph" class="peak"
+                            >峰值 {{ chart.peak }}</span
+                        >
                     </figcaption>
                     <div v-if="chart.graph" class="chart">
                         <div class="axis" aria-hidden="true">
@@ -297,13 +305,7 @@ const readings = computed(() =>
                                     fill="none"
                                 />
                             </svg>
-                            <span
-                                class="cursor"
-                                :class="{
-                                    tracking:
-                                        pinned != null || hovering != null,
-                                }"
-                            >
+                            <span class="cursor" :class="{ tracking }">
                                 <span
                                     v-if="chart.height != null"
                                     class="point"
@@ -311,10 +313,12 @@ const readings = computed(() =>
                                 ></span>
                             </span>
                             <span
+                                v-if="tracking"
                                 class="clock"
-                                v-if="pinned != null || hovering != null"
+                                aria-hidden="true"
                             >
-                                {{ formatDateTime(selected.at).slice(11) }}
+                                {{ cursorLabel }} {{ cursorTime }} ·
+                                {{ chart.text }}
                             </span>
                         </div>
                         <div class="timeline" aria-hidden="true">
@@ -453,8 +457,11 @@ figcaption strong {
     font-weight: 650;
 }
 figcaption span {
-    margin-left: auto;
     font-size: 12px;
+    white-space: nowrap;
+}
+figcaption .peak {
+    margin-left: auto;
 }
 .chart {
     display: grid;
@@ -531,9 +538,9 @@ figcaption span {
     box-shadow: 0 0 0 1px var(--line);
 }
 .clock {
-    left: clamp(31px, var(--cursor), 100% - 31px);
+    left: var(--cursor);
     bottom: calc(100% + 5px);
-    transform: translateX(-50%);
+    transform: translateX(calc(-1 * var(--cursor)));
     white-space: nowrap;
     color: white;
     background: var(--admin-ink);
@@ -595,7 +602,7 @@ figcaption span {
         padding: 5px 2px;
         font-size: 12px;
     }
-    figcaption span {
+    figcaption .peak {
         margin-left: 0;
     }
     figcaption strong {
@@ -606,6 +613,15 @@ figcaption span {
     }
 }
 @container (max-width:315px) {
+    .chart {
+        padding-top: 44px;
+    }
+    .clock {
+        width: max-content;
+        max-width: 100%;
+        white-space: normal;
+        line-height: 1.3;
+    }
     .timeline span:not(:first-child):not(:last-child) {
         display: none;
     }

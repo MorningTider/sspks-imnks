@@ -1,15 +1,19 @@
 package com.morningtider.spk.build.toolchain;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -18,10 +22,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -49,9 +54,14 @@ public class TrustedToolImages {
         Map.entry("composer", "php"),
         Map.entry("cmake", "gcc"));
 
-    private record CacheEntry(long expires, JsonNode data) {}
+    record Access(String origin, String route, Proxy proxy) {}
 
-    private final Map<String, CacheEntry> cache = new LinkedHashMap<>();
+    private record Lookup(Access access, Map<String, JsonNode> responses) {}
+
+    private final ThreadLocal<Lookup> lookup = new ThreadLocal<>();
+
+    @Resource
+    private NetworkRoutes routes;
 
     @Resource
     private ObjectMapper mapper;
@@ -83,6 +93,14 @@ public class TrustedToolImages {
             : repository.substring(0, repository.indexOf('/'));
     }
 
+    @Resource
+    private MirrorCatalog mirrors;
+
+    String catalogOrigin(String template) {
+        if ("dotnet".equals(template)) return "mcr.microsoft.com";
+        return mirrors.origin();
+    }
+
     private static String prefix(List<ToolRequirement> rules, String tool) {
         for (ToolRequirement rule : rules) {
             if (!tool.equals(rule.tool())) continue;
@@ -99,6 +117,13 @@ public class TrustedToolImages {
         String repo = REPOSITORIES.get(template);
         if (repo == null) return List.of();
         String primary = tool(template);
+        if (mirrors != null && !"hub.docker.com".equals(currentOrigin())) {
+            return mirrors.resolve(currentOrigin(),
+                currentProxy(),
+                template,
+                platform,
+                rules);
+        }
         String filter = prefix(rules, primary);
         if ("composer".equals(template) && filter.isEmpty()) filter = "cli";
         if (Set.of("maven", "gradle").contains(template) &&
@@ -108,10 +133,10 @@ public class TrustedToolImages {
                 prefix(rules, "jdk").split("[.]")[0];
         }
         String url =
-            "https://hub.docker.com/v2/repositories/library/" +
+            "https://hub.docker.com/v2/namespaces/library/repositories/" +
             repo +
-            "/tags?page_size=100&name=" +
-            filter;
+            "/tags?page_size=100" +
+            (filter.isEmpty() ? "" : "&name=" + filter);
         for (int page = 1; page <= 5; page++) {
             JsonNode response = read(url + "&page=" + page);
             if (!response.path("results").isArray()) throw unavailable();
@@ -135,6 +160,22 @@ public class TrustedToolImages {
         String name = row.path("name").asText("");
         if (name.length() > 100 ||
             !"active".equals(row.path("tag_status").asText("active"))) return null;
+        Map<String, String> versions = tagVersions(template, name);
+        if (versions == null) return null;
+        for (JsonNode image : row.path("images")) {
+            String digest = image.path("digest").asText("");
+            if (!"linux".equals(image.path("os").asText()) ||
+                !platform.equals("linux/" + image.path("architecture").asText()) ||
+                !digest.matches("sha256:[0-9a-f]{64}")) continue;
+            return new Candidate(repository(template) + "@" + digest,
+                name,
+                Map.copyOf(versions));
+        }
+        return null;
+    }
+
+    static Map<String, String> tagVersions(String template, String name) {
+        if (name.length() > 100) return null;
         boolean java = Set.of("maven", "gradle").contains(template);
         Matcher match = (java ? JAVA : "composer".equals(template) ? PHP : RELEASE).matcher(name);
         if (!match.matches()) return null;
@@ -144,20 +185,11 @@ public class TrustedToolImages {
                 .filter(c -> c == '.')
                 .count() < 2 &&
             !"go".equals(template)) return null;
-        for (JsonNode image : row.path("images")) {
-            String digest = image.path("digest").asText("");
-            if (!"linux".equals(image.path("os").asText()) ||
-                !platform.equals("linux/" + image.path("architecture").asText()) ||
-                !digest.matches("sha256:[0-9a-f]{64}")) continue;
-            Map<String, String> versions = new LinkedHashMap<>();
-            versions.put(tool(template), version);
-            if (java) versions.put("jdk", match.group(2));
-            if ("cargo".equals(template)) versions.put("cargo", version);
-            return new Candidate(repository(template) + "@" + digest,
-                name,
-                Map.copyOf(versions));
-        }
-        return null;
+        Map<String, String> versions = new LinkedHashMap<>();
+        versions.put(tool(template), version);
+        if (java) versions.put("jdk", match.group(2));
+        if ("cargo".equals(template)) versions.put("cargo", version);
+        return Map.copyOf(versions);
     }
 
     record Manager(String version, String sha512, boolean nativeBinary) {}
@@ -310,28 +342,104 @@ public class TrustedToolImages {
             nativeBinary);
     }
 
-    JsonNode read(String endpoint) {
-        long now = System.nanoTime();
-        synchronized (cache) {
-            CacheEntry entry = cache.get(endpoint);
-            if (entry != null && entry.expires() > now) return entry.data();
-        }
-        HttpsURLConnection connection = null;
-        try {
-            Proxy route = Proxy.NO_PROXY;
-            if (proxy != null && !proxy.isBlank()) {
+    String routeName() {
+        String route = routes.toolchainRoute();
+        if ("deployment".equals(route) && (proxy == null || proxy.isBlank())) return "direct";
+        return route;
+    }
+
+    Access access(String template) {
+        return routeForOrigin(catalogOrigin(template));
+    }
+
+    Access routeForOrigin(String origin) {
+        String name = routes.toolchainRoute();
+        Proxy fallback = Proxy.NO_PROXY;
+        if ("deployment".equals(name) && proxy != null && !proxy.isBlank()) {
+            try {
                 URI uri = URI.create(proxy);
                 if (!"http".equals(uri.getScheme()) ||
                     uri.getHost() == null ||
                     uri.getUserInfo() != null ||
-                    uri.getPort() <= 0) throw unavailable();
-                route = new Proxy(Proxy.Type.HTTP,
+                    uri.getPort() < 1 ||
+                    uri.getPort() > 65535 ||
+                    !uri.getRawPath().isEmpty() ||
+                    uri.getQuery() != null ||
+                    uri.getFragment() != null) throw new BuildException(BuildErrorCode.TOOLCHAIN_PROXY);
+                fallback = new Proxy(Proxy.Type.HTTP,
                     InetSocketAddress.createUnresolved(uri.getHost(),
                         uri.getPort()));
+            } catch (IllegalArgumentException error) {
+                throw new BuildException(BuildErrorCode.TOOLCHAIN_PROXY, error);
             }
+        }
+        Proxy selected = routes.toolchain(fallback);
+        if (!name.equals(routes.toolchainRoute())) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+        return new Access(origin,
+            selected == Proxy.NO_PROXY ? "direct" : name,
+            selected);
+    }
+
+    // 一个解析过程内复用 npm、Packagist 等响应，跨请求仅保留已完成核验的结果。
+    <T> T withAccess(Access access, Supplier<T> action) {
+        lookup.set(new Lookup(access, new LinkedHashMap<>()));
+        try {
+            return action.get();
+        } finally {
+            lookup.remove();
+        }
+    }
+
+    String currentOrigin() {
+        return lookup.get().access().origin();
+    }
+
+    Proxy currentProxy() {
+        return lookup.get().access().proxy();
+    }
+
+    JsonNode read(String endpoint) {
+        Map<String, JsonNode> responses = lookup.get().responses();
+        JsonNode result = responses.get(endpoint);
+        if (result != null) return result;
+        try {
+            result = fetch(endpoint);
+        } catch (BuildException failure) {
+            if (!transientFailure(failure) ||
+                failure
+                    .getErrorCode()
+                    .equals(BuildErrorCode.TOOLCHAIN_RATE_LIMIT.getCode()) ||
+                Thread.currentThread().isInterrupted()) throw failure;
+            result = fetch(endpoint);
+        }
+        if (responses.size() >= 8) responses.remove(responses.keySet().iterator().next());
+        responses.put(endpoint, result);
+        return result;
+    }
+
+    static boolean transientFailure(BuildException failure) {
+        return Set.of(BuildErrorCode.TOOLCHAIN_TIMEOUT.getCode(),
+            BuildErrorCode.TOOLCHAIN_DNS.getCode(),
+            BuildErrorCode.TOOLCHAIN_CONNECT.getCode(),
+            BuildErrorCode.TOOLCHAIN_SERVICE.getCode(),
+            BuildErrorCode.TOOLCHAIN_RATE_LIMIT.getCode()).contains(failure.getErrorCode());
+    }
+
+    static BuildException rejected(int status) {
+        if (status >= 300 && status < 400) return new BuildException(BuildErrorCode.TOOLCHAIN_REDIRECT);
+        if (status == 401 || status == 403 || status == 407) return new BuildException(BuildErrorCode.TOOLCHAIN_AUTH);
+        if (status == 429) return new BuildException(BuildErrorCode.TOOLCHAIN_RATE_LIMIT);
+        if (status == 408 || status == 504) return new BuildException(BuildErrorCode.TOOLCHAIN_TIMEOUT);
+        if (status == 500 || status == 502 || status == 503) return new BuildException(BuildErrorCode.TOOLCHAIN_SERVICE);
+        return unavailable();
+    }
+
+    JsonNode fetch(String endpoint) {
+        HttpsURLConnection connection = null;
+        try {
             connection = (HttpsURLConnection) URI.create(endpoint)
                 .toURL()
-                .openConnection(route);
+                .openConnection(currentProxy());
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(8000);
             connection.setInstanceFollowRedirects(false);
@@ -343,8 +451,9 @@ public class TrustedToolImages {
                       : endpoint.endsWith(".sha256sum")
                         ? "text/plain"
                         : "application/json");
-            if (connection.getResponseCode() != 200 ||
-                connection.getContentLengthLong() > LIMIT) throw unavailable();
+            int status = connection.getResponseCode();
+            if (status != 200) throw rejected(status);
+            if (connection.getContentLengthLong() > LIMIT) throw unavailable();
             try (InputStream stream = connection.getInputStream()) {
                 byte[] bytes = stream.readNBytes(LIMIT + 1);
                 if (bytes.length > LIMIT) throw unavailable();
@@ -358,22 +467,25 @@ public class TrustedToolImages {
                         .put("sha256", checksum.substring(0, 64));
                 } else data = mapper.readTree(bytes);
                 if (data == null || !data.isObject()) throw unavailable();
-                synchronized (cache) {
-                    cache.remove(endpoint);
-                    if (cache.size() >= 24) cache.remove(cache.keySet().iterator().next());
-                    cache.put(endpoint,
-                        new CacheEntry(now + TimeUnit.MINUTES.toNanos(15), data));
-                }
                 return data;
             }
-        } catch (IOException | IllegalArgumentException error) {
-            throw new BuildException(BuildErrorCode.TOOLCHAIN_CATALOG, error);
+        } catch (SocketTimeoutException error) {
+            throw new BuildException(BuildErrorCode.TOOLCHAIN_TIMEOUT, error);
+        } catch (UnknownHostException error) {
+            throw new BuildException(BuildErrorCode.TOOLCHAIN_DNS, error);
+        } catch (SSLException error) {
+            throw new BuildException(BuildErrorCode.TOOLCHAIN_TLS, error);
+        } catch (JsonProcessingException | IllegalArgumentException error) {
+            throw new BuildException(BuildErrorCode.TOOLCHAIN_DATA, error);
+        } catch (IOException error) {
+            if (String.valueOf(error.getMessage()).contains(" 407 ")) throw new BuildException(BuildErrorCode.TOOLCHAIN_AUTH, error);
+            throw new BuildException(BuildErrorCode.TOOLCHAIN_CONNECT, error);
         } finally {
             if (connection != null) connection.disconnect();
         }
     }
 
     private static BuildException unavailable() {
-        return new BuildException(BuildErrorCode.TOOLCHAIN_CATALOG);
+        return new BuildException(BuildErrorCode.TOOLCHAIN_DATA);
     }
 }

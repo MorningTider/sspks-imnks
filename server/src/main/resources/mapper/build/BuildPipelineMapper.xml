@@ -253,7 +253,9 @@
         FROM spk_build_tasks task
         JOIN spk_build_pipeline_revisions revision ON revision.id = task.pipeline_revision_id
         JOIN spk_build_pipeline_stages step ON step.revision_id = revision.id
+        <!-- 预设复核仅在服务端派发前进行。Worker 仍接收固定镜像、原执行器和额度，不启用公共下载协议。 -->
         LEFT JOIN spk_build_stage_toolchains tc ON tc.revision_id=step.revision_id AND tc.position=step.position
+            AND tc.template NOT GLOB 'preset:*'
         LEFT JOIN spk_build_step_limits lim ON lim.revision_id=step.revision_id AND lim.position=step.position
         LEFT JOIN spk_build_stage_dependencies dependency
             ON dependency.revision_id = step.revision_id AND dependency.position = step.position

@@ -163,7 +163,7 @@ test("构建环境的四个管理入口在本页按需打开，切回时保留�
     requests(t, [{ ...overview, locks: [] }, approved]);
     const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
     await state.load();
-    assert.match(await render(), /仅预览、使用预设或手动指定镜像/);
+    assert.match(await render(), /仅预览和手动指定镜像/);
     state.platform.value = "linux/arm64";
     state.template.value = "pnpm";
     await state.preview();
@@ -364,4 +364,48 @@ test("运行对比显示模板、架构、工具变化，摘要不撑开面板",
         state.toolchainChanges(before, { stages: [{ stepKey: "app" }] })[0],
         /固定镜像/,
     );
+});
+
+test("目录查询失败显示实际出口，重新检测区分在线和离线数据", async (t) => {
+    const cache = {
+        state: "STALE",
+        verifiedAt: 1700000000000,
+        route: "proxy:lab",
+        origin: "registry.example",
+        warning: "目录连接超时",
+    };
+    const calls = requests(t, [
+        overview,
+        Response.json({ msg: "无法连接工具目录", errorCode: "0040095" }, { status: 502 }),
+        { ...approved, cache: { ...cache, state: "LIVE", warning: null } },
+        { ...approved, cache },
+    ]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    state.template.value = "pnpm";
+    state.platform.value = "linux/arm64";
+    state.context("registry.example", "代理 lab");
+    await state.preview();
+    const html = await render();
+    for (const part of ["重新检测", "配置网络", "查看环境预设", "代理 lab", "无法连接工具目录", "可离线复用的缓存", "linux/arm64"]) {
+        assert.ok(html.includes(part));
+    }
+    await state.preview(true);
+    assert.equal(calls[2][0], "/api/admin/toolchains/resolve?refresh=true");
+    assert.match(await render(), /实时查询/);
+    await state.preview();
+    assert.match(await render(), /离线复用.*目录连接超时/s);
+});
+
+test("镜像目录探测失败保留原选择，不能将未验证的下载标记为通过", async (t) => {
+    const status = { entries: 1, fresh: 0, stale: 1, offlineHours: 24, ttlMinutes: 15, route: "direct" };
+    const options = { selected: "@official", mirrors: { test: "mirror.example" } };
+    const calls = requests(t, [status, options, { tags: true, architecture: true, digest: false, download: false, failure: "摘要不一致" }]);
+    const { state, render } = await mount("components/ToolchainDirectoryPanel", { template: "go", platform: "linux/amd64", automatic: ["go"] });
+    await state.load();
+    state.selected.value = "test";
+    await state.verify(false);
+    assert.deepEqual(calls.at(-1), ["/api/admin/toolchains/mirrors/test", "POST", { id: "test", template: "go", platform: "linux/amd64" }]);
+    assert.match(await render(), /清单摘要 · 失败.*配置与镜像层下载 · 未检测.*摘要不一致/s);
+    assert.equal(state.active.value, "hub.docker.com");
 });

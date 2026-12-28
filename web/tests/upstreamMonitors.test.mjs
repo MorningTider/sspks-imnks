@@ -744,6 +744,33 @@ for (const [template, output, artifactPath, launch, tool] of [
     });
 }
 
+test("自动接入保留无归档的预设工具锁，重新固定镜像可退出自动选型", async (t) => {
+    const inputs = sourceTools();
+    const environment = inputs[0].environments[0];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        { ...resolution, environment, image: environment.image, source: "PRESET" },
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.match(await render(), /新提交将复核工具版本/);
+    const stage = calls.at(-1)[2].recipe.stages[0];
+    assert.equal(stage.image, environment.image);
+    assert.equal(stage.autoToolchain, "preset:go");
+    assert.equal(stage.toolchainLock, resolution.lock);
+    state.pinImage();
+    const fixed = state.draft(state.preset.value).stages[0];
+    assert.equal(fixed.image, stage.image);
+    assert.equal("autoToolchain" in fixed, false);
+    assert.equal("toolchainLock" in fixed, false);
+});
+
 test("匹配固定预设时不附加自动标记", async (t) => {
     const inputs = sourceTools();
     const environment = inputs[0].environments[0];

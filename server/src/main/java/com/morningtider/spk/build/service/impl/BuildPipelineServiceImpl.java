@@ -14,6 +14,7 @@ import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
+import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
@@ -140,7 +141,16 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
             .stream()
             .anyMatch(step ->
                     step.autoToolchain() != null &&
-                    !ToolchainCatalog.usesClientTools(step));
+                    !ToolchainCatalog.usesClientTools(step) &&
+                    !ToolchainCatalog.usesPreset(step));
+        if (stages.stream().anyMatch(ToolchainCatalog::usesPreset)) {
+            if (packageStep == null || clientTools || buildkit) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+            AutomationSettings policy = policyService.automation();
+            for (BuildPipelineStageDto step : stages) {
+                if (ToolchainCatalog.usesPreset(step) &&
+                    !ToolchainCatalog.presetExists(step, policy.environments())) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
+            }
+        }
         if (publicTools) {
             if (packageStep == null || buildkit || clientTools) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             schemaVersion = BuildPipelineDto.AUTOMATIC_TOOLS;

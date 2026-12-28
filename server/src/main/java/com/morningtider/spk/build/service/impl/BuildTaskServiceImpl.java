@@ -14,6 +14,7 @@ import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.component.BuildAdmission;
 import com.morningtider.spk.build.component.BuildAdmission.Decision;
 import com.morningtider.spk.build.component.BuildTaskDeletion;
+import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptLogDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
@@ -127,6 +128,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private ResourceFetchService resourceFetchService;
+
+    @Resource
+    private WorkerRoutePolicy workerRoutes;
 
     @Resource
     private ObjectMapper objectMapper;
@@ -430,13 +434,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             revision == null || revision.packageInfo().isBlank()
                 ? Objects.requireNonNullElse(applicationTarget, "linux/amd64")
                 : SpkArchitecture.buildPlatform(architecture(revision));
-        if (revision != null &&
-            (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS ||
-                revision.schemaVersion() == BuildPipelineDto.SCRIPT_TOOLS ||
-                revision.schemaVersion() == BuildPipelineDto.BUILDKIT_TOOLS)) {
+        if (revision != null && revision.packageStep() != null) {
             for (BuildPipelineStageDto stage : pipelineMapper.findStages(revision.id())) {
                 if (stage.autoToolchain() == null) continue;
-                if (revision.schemaVersion() == BuildPipelineDto.AUTOMATIC_TOOLS) toolchains.requirePublic(stage.autoToolchain());
+                if (revision.schemaVersion() ==
+                        BuildPipelineDto.AUTOMATIC_TOOLS &&
+                    !ToolchainCatalog.usesPreset(stage)) toolchains.requirePublic(stage.autoToolchain());
                 if (!stage.toolchainLock().startsWith(targetPlatform + ";")) {
                     throw new BuildException(BuildErrorCode.BUILD_TARGET_INVALID);
                 }
@@ -776,8 +779,23 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (claimed == 0) {
             return null;
         }
-        ResourceFetchSettings fetch = resourceFetchService.forTask(task.getProjectId(),
-            task.getId());
+        BuildPipelineDto revision =
+            pipeline == null
+                ? null
+                : BuildPipelineDto.from(pipeline,
+                      pipelineMapper.findTaskStages(task.getId()));
+        BuildScriptDto script = buildTaskMapper.script(task.getId());
+        String sourceArchive = pipelineMapper.findTaskArchive(task.getId(),
+            BuildClaimDto.SOURCE_ARCHIVE_INPUT);
+        String applicationArchive = pipelineMapper.findTaskArchive(task.getId(),
+            BuildClaimDto.APPLICATION_INPUT);
+        ResourceFetchSettings fetch = workerRoutes.forTask(resourceFetchService.forTask(task.getProjectId(), task.getId()),
+            settings.services(),
+            task,
+            revision,
+            script,
+            sourceArchive,
+            applicationArchive);
         buildTaskMapper.saveClaimTiming(task.getId(),
             WorkerLease.token(lease),
             now,
@@ -796,21 +814,16 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         return new BuildClaimDto(BuildTaskDto.from(task),
             lease,
             until,
-            pipeline == null
-                ? null
-                : BuildPipelineDto.from(pipeline,
-                      pipelineMapper.findTaskStages(task.getId())),
+            revision,
             pipeline == null ? null : task.getPackageVersion(),
             pipeline == null ? null : pipeline.packageIcon(),
             requiresNativePackage(task.getProjectId(), pipeline),
-            buildTaskMapper.script(task.getId()),
+            script,
             scriptFiles.configuration(task.getId()),
             scriptValues.configuration(task.getId()),
-            pipelineMapper.findTaskArchive(task.getId(),
-                BuildClaimDto.SOURCE_ARCHIVE_INPUT),
+            sourceArchive,
             producesApplication(task.getId()),
-            pipelineMapper.findTaskArchive(task.getId(),
-                BuildClaimDto.APPLICATION_INPUT),
+            applicationArchive,
             buildTaskMapper.releaseAssets(task.getId()),
             fetch.workerGit(),
             fetch,

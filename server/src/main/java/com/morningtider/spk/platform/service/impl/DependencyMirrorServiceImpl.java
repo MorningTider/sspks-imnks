@@ -59,7 +59,7 @@ public class DependencyMirrorServiceImpl implements DependencyMirrorService {
     @Override
     @Transactional
     public void write(MirrorRequest request, String operator) {
-        if (settings.automation().services().dependencyProxy() != null ||
+        if (settings.automation().services().usesDependencyProxy() ||
             (request.clearToken() &&
                 (request.token() != null || request.version() == null))) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);

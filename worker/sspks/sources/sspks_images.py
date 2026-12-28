@@ -16,17 +16,51 @@ import time
 import zlib
 from pathlib import Path, PurePosixPath
 
-from sspks.sources.sspks_resources import Adapters
+from sspks.sources.sspks_resources import Adapters, _approved, _route_id
 from sspks.runtime.sspks_core import (
     worker_target_platform,
     PINNED_IMAGE,
+    DependencyArchiveError,
 )
 from sspks.runtime.sspks_workspace import (
     minimum_workspace_bytes,
 )
 
 
+def _mirror_reference(image):
+    """Keep the official namespace, repository and digest. Only the approved HTTPS origin may differ."""
+    route = _route_id("imageMirror")
+    if route is None or not image or not image.startswith("docker.io/library/") or not PINNED_IMAGE.fullmatch(image):
+        return image
+    url = _approved(route, "SPK_TOOLCHAIN_MIRRORS")
+    host = url.removeprefix("https://")
+    reference = host + image[len("docker.io"):]
+    if (not url.startswith("https://") or not re.fullmatch("[a-z0-9.-]{1,253}", host)
+            or not re.search(r"\.[a-z][a-z0-9-]*$", host) or host.endswith((".local", ".localhost"))
+            or not PINNED_IMAGE.fullmatch(reference)):
+        raise DependencyArchiveError("Invalid SPK_TOOLCHAIN_MIRRORS endpoint.")
+    return reference
+
+
 def inspect_cached_image(image, *, environment=None, timeout=15):
+    """Prefer a verified official cache hit, then try the current approved mirror."""
+    mirror = _mirror_reference(image)
+    inspected = _inspect_local(image, environment, timeout)
+    if mirror == image or (inspected and inspected[2] == worker_target_platform()):
+        return inspected
+    return _inspect_local(mirror, environment, timeout)
+
+
+def image_reference(image, environment):
+    """Use the same pinned reference for execution that passed local inspection."""
+    mirror = _mirror_reference(image)
+    if mirror == image:
+        return image
+    inspected = _inspect_local(image, environment, 10)
+    return image if inspected and inspected[2] == worker_target_platform() else mirror
+
+
+def _inspect_local(image, environment, timeout):
     """Read the cached image configuration, resolving an index to the selected target."""
     base = ["docker", "image", "inspect"]
     fields = ["--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image]
@@ -212,7 +246,7 @@ def _registry_image(image, workspace, *, timeout):
         inspected = inspect_cached_image(image)
         if not inspected:
             pulled = subprocess.run(
-                ["docker", "pull", "--platform", worker_target_platform(), image],
+                ["docker", "pull", "--platform", worker_target_platform(), _mirror_reference(image)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout,
             )
             if pulled.returncode != 0:
@@ -229,6 +263,8 @@ def _registry_image(image, workspace, *, timeout):
         if inspected[2] != worker_target_platform():
             return {"failure": "WRONG_PLATFORM"}
         return {"actualImageId": inspected[1]}
+    except DependencyArchiveError:
+        return {"failure": "MIRROR_UNAVAILABLE"}
     except subprocess.TimeoutExpired:
         return {"failure": "PULL_TIMEOUT"}
     except (OSError, UnicodeError):

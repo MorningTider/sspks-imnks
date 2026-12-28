@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.build.component.BuildAdmission;
 import com.morningtider.spk.build.component.BuildAdmission.Decision;
 import com.morningtider.spk.build.component.BuildImageArchiveStore;
+import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.entity.BuildImageDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -52,6 +53,7 @@ public class BuildImageServiceImpl implements BuildImageService {
         "PULL_TIMEOUT",
         "REGISTRY_UNAVAILABLE",
         "REGISTRY_AUTH",
+        "MIRROR_UNAVAILABLE",
         "WRONG_PLATFORM",
         "VERIFY_FAILED",
         "WORKER_ERROR",
@@ -71,6 +73,9 @@ public class BuildImageServiceImpl implements BuildImageService {
 
     @Resource
     private ResourceFetchService resourceFetchService;
+
+    @Resource
+    private WorkerRoutePolicy workerRoutes;
 
     @Resource
     private BuildImageMapper mapper;
@@ -203,7 +208,9 @@ public class BuildImageServiceImpl implements BuildImageService {
         return new BuildImageDto.Claim(queued.getId(),
             queued.getImage(),
             lease,
-            resourceFetchService.read(null, null).effective());
+            workerRoutes.forImage(resourceFetchService.read(null, null).effective(),
+                platformSettings.automation().services(),
+                queued.getImage()));
     }
 
     @Override

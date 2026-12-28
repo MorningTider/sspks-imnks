@@ -2,6 +2,7 @@ package com.morningtider.spk.build.scheduling;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
+import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
@@ -65,6 +66,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_WORKER_HOST_ID",
         "SPK_TOOLCHAIN_PUBLIC_ENABLED",
         "SPK_TOOLCHAIN_HTTPS_PROXY",
+        "SPK_APPROVED_PROXIES",
+        "SPK_TOOLCHAIN_MIRRORS",
         "SPK_BUILD_IMAGE_REGISTRIES",
         "SPK_WORKER_DEPENDENCY_ROOT",
         "SPK_WORKER_RESOURCE_ROOT",
@@ -90,6 +93,9 @@ public class PythonBuildExecutor implements BuildExecutor {
 
     @Resource
     private BuildScriptFileService scriptFiles;
+
+    @Resource
+    private WorkerRoutePolicy workerRoutes;
 
     @Resource
     private BuildEnvironmentMonitor environmentMonitor;
@@ -158,7 +164,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 schema,
                 capacity,
                 objectMapper,
-                scriptFiles);
+                scriptFiles,
+                workerRoutes);
         } finally {
             if (!ready) {
                 try {
@@ -291,7 +298,14 @@ public class PythonBuildExecutor implements BuildExecutor {
         int schemaVersion,
         BuildCapacity capacity,
         ObjectMapper objectMapper,
-        BuildScriptFileService scriptFiles) implements Session {
+        BuildScriptFileService scriptFiles,
+        WorkerRoutePolicy workerRoutes) implements Session {
+        private ResourceFetchSettings checked(ResourceFetchSettings fetch) {
+            return fetch == null || fetch.network() == null
+                ? fetch
+                : workerRoutes.checked(fetch);
+        }
+
         @Override
         public Result execute(BuildClaimDto claim,
             GitRepositoryAccessDto access) throws InterruptedException {
@@ -322,7 +336,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.applicationArchive(),
                             claim.releaseAssets(),
                             claim.gitFetchSettings(),
-                            claim.resourceFetchSettings(),
+                            checked(claim.resourceFetchSettings()),
                             claim.executionBudget()));
                 }
                 if (!helper.waitFor(claim.executionBudget().buildSeconds() + 300L,
@@ -428,7 +442,7 @@ public class PythonBuildExecutor implements BuildExecutor {
                 try (OutputStream input = helper.getOutputStream()) {
                     objectMapper.writeValue(input,
                         new ImageInput(image.image(),
-                            image.resourceFetchSettings()));
+                            checked(image.resourceFetchSettings())));
                 }
                 if (helper.waitFor(5, TimeUnit.MINUTES) &&
                     helper.exitValue() == 0) {

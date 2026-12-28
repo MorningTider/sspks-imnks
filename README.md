@@ -1,12 +1,18 @@
 # SSPKS-IMNKS
 
-**套件工作台 1.0.0** · [发行说明](docs/releases/1.0.0.md) · [后续计划与待办](docs/development/v1-follow-up.md)
+**套件工作台 1.2.0** · [发行说明](docs/releases/1.2.0.md) · [后续计划与待办](docs/development/v1-follow-up.md)
 
 [English](README.en.md) · [文档导航](docs/README.md) · [快速开始](docs/getting-started/quickstart.md) · [开发计划与进度](docs/development/roadmap.md) · [故障排查](docs/operations/troubleshooting.md)
 
 SSPKS 是面向群晖 DSM 7 的自建套件源和 SPK 发布平台。管理员可以跟踪上游项目，用流水线构建和校验安装包，审批后发布到网页目录和 DSM 套件中心。已有第三方源也可以按规则聚合，保留原站下载地址。
 
 本页对应当前分支。核对正式版功能时，请结合[发行记录](docs/releases/README.md)和目标主机的实际修订。
+
+## 一次构建是怎样完成的
+
+控制台把上游版本、目标架构和项目声明交给平台。平台分析所需工具，固定提交、镜像摘要和构建步骤。调度器检查队列、并发额度和资源，执行机按目标创建 Worker 进程。Worker 领取任务、在隔离环境执行并回传文件。工作台按流程继续组包、验收和审批。发布后，DSM 套件中心才能按兼容性查到该版本。
+
+[整体架构](docs/development/architecture.md) · [流水线与节点设计](docs/development/workflow-design.md) · [调度与准入](docs/development/scheduling-design.md) · [Worker 创建与回收](docs/development/worker-design.md) · [网络与版本目录](docs/operations/network.md) · [接手开发](docs/development/engineering.md)
 
 ## 从这里开始
 

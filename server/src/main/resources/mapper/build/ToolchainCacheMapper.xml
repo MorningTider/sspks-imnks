@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.ToolchainCacheMapper">
+    <sql id="records">
+        SELECT scope, requirements, image, toolchain_lock, tag, verified_at FROM spk_toolchain_cache
+    </sql>
+    <select id="find" resultType="com.morningtider.spk.build.entity.ToolchainCacheDo">
+        <include refid="records"/> WHERE scope=#{scope} AND requirements=#{requirements}
+    </select>
+    <select id="all" resultType="com.morningtider.spk.build.entity.ToolchainCacheDo">
+        <include refid="records"/> ORDER BY verified_at, rowid
+    </select>
+    <insert id="save">
+        INSERT INTO spk_toolchain_cache(scope, requirements, image, toolchain_lock, tag, verified_at)
+        VALUES(#{scope}, #{requirements}, #{image}, #{toolchainLock}, #{tag}, #{verifiedAt})
+        ON CONFLICT(scope,requirements) DO UPDATE SET image=excluded.image, toolchain_lock=excluded.toolchain_lock,
+            tag=excluded.tag, verified_at=excluded.verified_at
+        WHERE excluded.verified_at &gt;= spk_toolchain_cache.verified_at
+    </insert>
+    <delete id="invalidate">
+        DELETE FROM spk_toolchain_cache WHERE scope=#{scope} AND requirements=#{requirements} AND verified_at=#{verifiedAt}
+            AND image=#{image} AND toolchain_lock=#{toolchainLock} AND tag=#{tag}
+    </delete>
+    <delete id="trim">
+        DELETE FROM spk_toolchain_cache WHERE rowid IN (
+            SELECT rowid FROM spk_toolchain_cache ORDER BY verified_at DESC, rowid DESC LIMIT -1 OFFSET 128
+        )
+    </delete>
+</mapper>

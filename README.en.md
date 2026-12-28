@@ -1,12 +1,18 @@
 # SSPKS-IMNKS
 
-**SPK Workbench 1.0.0** · [Release notes](docs/releases/1.0.0.md) · [Follow-up plan](docs/development/v1-follow-up.md)
+**SPK Workbench 1.2.0** · [Release notes](docs/releases/1.2.0.md) · [Follow-up plan](docs/development/v1-follow-up.md)
 
 [简体中文](README.md) · [Documentation index](docs/README.md)
 
 SSPKS is a self-hosted package repository and release workbench for Synology DSM 7. Track upstream versions, build applications, package and verify SPKs, review releases, and serve compatible versions to Package Center. The platform can also aggregate public third-party catalogs while leaving downloads on their original hosts.
 
 These guides describe the current branch. Check the [release history](docs/releases/README.md) and the installed revision before upgrading.
+
+## How a release runs
+
+The platform reads upstream declarations, selects tools for the target architecture, and freezes inputs for a workflow run. Scheduling checks the queue and available resources. A host manager creates Worker processes as needed, then drains and removes surplus instances. Each Worker claims a task, renews its lease and returns evidence and artifacts. Verification, review and publication follow the project's workflow.
+
+The Chinese technical guides cover the [system architecture](docs/development/architecture.md), [workflow nodes](docs/development/workflow-design.md), [scheduling](docs/development/scheduling-design.md), [Worker lifecycle](docs/development/worker-design.md), [network and catalog settings](docs/operations/network.md) and [development walkthrough](docs/development/engineering.md).
 
 ## Start locally
 

@@ -269,6 +269,14 @@ class ManagedPoolHttpTest {
                 .longValue());
         // 已有一个繁忙实例。等待窗口未满足前禁止创建，满足后只增加一个。
         enqueue();
+        int threshold = policies.automation().cpuPressurePercent();
+        jdbc.update("UPDATE spk_worker_pools SET demand_since=1, changed_at=1 WHERE pool='first'");
+        JsonNode hot = data(mvc.perform(report(HOST, worker + ":2323", threshold)));
+        assertEquals(1, hot.required("enabled").size());
+        assertTrue(overview().required("reason").asText().contains("CPU 繁忙"));
+        assertEquals(0L,
+            jdbc.queryForObject("SELECT demand_since FROM spk_worker_pools WHERE pool='first'",
+                Long.class));
         assertEquals(1, sync(worker + ":2323").size());
         jdbc.update("UPDATE spk_worker_pools SET demand_since=1, changed_at=1 WHERE pool='first'");
         assertEquals(2, sync(worker + ":2323").size());
@@ -542,6 +550,97 @@ class ManagedPoolHttpTest {
     }
 
     @Test
+    void loweringResidentFloorDrainsIdleProcessAndSamplesConfirmedExitImmediately() throws Exception {
+        sync("");
+        save("AUTO", 2, 4, 0).andExpect(status().isOk());
+        String first = sync("").required(0).asText();
+        String second = sync(first + ":100")
+            .required(1)
+            .asText();
+        String both = first + ":100," + second + ":200";
+        sync(both);
+        jdbc.update("UPDATE spk_worker_instances SET last_busy=last_busy-1 WHERE name=?",
+            first);
+        save("AUTO", 1, 2, 1).andExpect(status().isOk());
+        JsonNode pending = overview();
+        assertEquals(2, pending.required("members").size());
+        assertEquals(1, pending.required("enabled").size());
+        assertTrue(pending.required("reason").asText().contains("手动下调常驻"));
+        assertEquals(second, sync(both).required(0).asText());
+        JsonNode before = overview().required("trend");
+        assertEquals(2,
+            before
+                .required(before.size() - 1)
+                .required("running")
+                .asInt());
+
+        assertEquals(1, sync(second + ":200").size());
+        JsonNode done = overview();
+        assertEquals(1, done.required("members").size());
+        assertEquals(1,
+            done.required("stats").required("destroyed").intValue());
+        JsonNode after = done.required("trend");
+        assertEquals(1,
+            after
+                .required(after.size() - 1)
+                .required("running")
+                .asInt());
+        sync(second + ":200");
+        assertEquals(after, overview().required("trend"));
+        save("AUTO", 0, 2, 2).andExpect(status().isOk());
+        assertTrue(sync(second + ":200").isEmpty());
+        sync("");
+        assertTrue(overview().required("members").isEmpty());
+    }
+
+    @Test
+    void simultaneousLimitReductionDoesNotDoubleCountOrDrainBurstCapacity() throws Exception {
+        sync("");
+        save("AUTO", 3, 4, 0).andExpect(status().isOk());
+        String first = sync("").required(0).asText();
+        String second = sync(first + ":100")
+            .required(1)
+            .asText();
+        String third = sync(first + ":100," + second + ":200")
+            .required(2)
+            .asText();
+        sync(first + ":100," + second + ":200," + third + ":300");
+        // 已有一个弹性名额。下调上限和常驻各一，不能重复排空。
+        jdbc.update("UPDATE spk_worker_pools SET minimum=2");
+        save("AUTO", 1, 2, 1).andExpect(status().isOk());
+        assertEquals(2, overview().required("enabled").size());
+        save("AUTO", 1, 2, 2).andExpect(status().isOk());
+        assertEquals(2, overview().required("enabled").size());
+    }
+
+    @Test
+    void reducingFloorKeepsCapacityForQueuedAndLeasedWork() throws Exception {
+        sync("");
+        save("AUTO", 1, 2, 0).andExpect(status().isOk());
+        String worker = sync("").required(0).asText();
+        String process = worker + ":100";
+        sync(process);
+        enqueue();
+        save("AUTO", 0, 2, 1).andExpect(status().isOk());
+        assertEquals(worker, sync(process).required(0).asText());
+        save("AUTO", 1, 2, 2).andExpect(status().isOk());
+        jdbc.update("UPDATE spk_build_tasks SET state='RUNNING',lease_id=?,lease_until=?",
+            worker + "~" + UUID.randomUUID(),
+            System.currentTimeMillis() + 60000);
+        save("AUTO", 0, 2, 3).andExpect(status().isOk());
+        assertEquals(worker, sync(process).required(0).asText());
+        JsonNode trend = overview().required("trend");
+        assertEquals(1,
+            trend
+                .required(trend.size() - 1)
+                .required("busy")
+                .asInt());
+        assertEquals(0,
+            jdbc.queryForObject("SELECT count(*) FROM spk_worker_pool_events WHERE action='排空'",
+                Integer.class));
+    }
+
+    @Test
     void idleWindowResidentFloorAndVersionChecks() throws Exception {
         sync("");
         save("AUTO", 2, 1, 0).andExpect(status().isBadRequest());
@@ -552,10 +651,13 @@ class ManagedPoolHttpTest {
             .required(1)
             .asText();
         String both = first + ":100," + second + ":200";
+        // 第二个实例尚未确认启动，不能把唯一已就绪的实例排空。
         save("AUTO", 1, 2, 1).andExpect(status().isOk());
         assertEquals(2, sync(both).size());
         jdbc.update("UPDATE spk_worker_instances SET last_busy=1 WHERE name=?",
             first);
+        assertEquals(2, sync(both).size());
+        jdbc.update("UPDATE spk_worker_pools SET changed_at=1");
         assertEquals(second, sync(both).required(0).asText());
         assertEquals(1, sync(second + ":200").size());
         jdbc.update("UPDATE spk_worker_instances SET last_busy=1");

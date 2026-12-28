@@ -25,6 +25,7 @@ import {
 } from "../api/toolchainResolution";
 import { readInfoField, writeInfoField } from "../utils/packageInfo";
 import {
+    automaticPresetLock,
     platformForArchitecture,
     toolchainLabel,
     versionLockLabel,
@@ -781,8 +782,16 @@ async function matchTools(step: StepDraft, item: RecipeCandidate) {
         if (match.environment.executor !== step.executor)
             throw new Error("预设与当前执行器不匹配，请手动指定镜像。");
         copyEnvironment(step, match.environment);
+        const pin = automaticPresetLock(
+            item.template,
+            match.lock,
+            match.environment.dependency,
+        );
+        if (pin) Object.assign(step, pin);
         notice.value =
-            "已套用固定预设 " + match.environment.name + "，请核对后保存修订。";
+            (pin ? "已自动匹配预设 " : "已套用固定预设 ") +
+            match.environment.name +
+            "，请核对后保存修订。";
     } else {
         step.image = match.image;
         step.autoToolchain = item.template;
@@ -797,7 +806,7 @@ async function selectLayout(step: StepDraft, item: RecipeCandidate) {
     }
     if (
         step.autoToolchain &&
-        (step.autoToolchain !== item.template ||
+        (step.autoToolchain.replace(/^preset:/, "") !== item.template ||
             step.workDirectory !== item.workDirectory)
     ) {
         error.value =
@@ -2291,6 +2300,12 @@ usePolling(
                                 <small
                                     v-else-if="step.autoToolchain === 'script'"
                                     >每次运行前核对脚本执行环境。原有归档输入保持不变。</small
+                                >
+                                <small
+                                    v-else-if="
+                                        step.autoToolchain.startsWith('preset:')
+                                    "
+                                    >新提交将复核声明版本。只有同平台、无固定归档的唯一合格预设可用于自动更新。</small
                                 >
                                 <small v-else
                                     >新提交会复核版本。改用固定镜像将停止自动准备工具，请确认镜像内的工具齐全。</small
