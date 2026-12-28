@@ -139,7 +139,25 @@ public enum DeviceErrorCode implements ServiceCode {
         "SSH 账号的 ~/.sspks-agent 目录为空，但组或其他用户也有访问权限。需要将该目录权限收紧至 0700"),
     SETUP_SHARED_DEVICE("0100049",
         HttpStatus.BAD_GATEWAY,
-        "当前设备的 Agent 子目录为空，但组或其他用户也有访问权限。需要将该目录权限收紧至 0700");
+        "当前设备的 Agent 子目录为空，但组或其他用户也有访问权限。需要将该目录权限收紧至 0700"),
+    COLLECTOR_OFFLINE("0100050",
+        HttpStatus.CONFLICT,
+        "请先通过工作台完成 Agent 配对并确认在线"),
+    COLLECTOR_UNMANAGED("0100051",
+        HttpStatus.CONFLICT,
+        "未找到当前设备的受管 Agent 进程，无法更新采集脚本"),
+    COLLECTOR_RESTORED("0100052",
+        HttpStatus.BAD_GATEWAY,
+        "采集脚本升级未通过验证，已保留原脚本。请核对设备采集权限和回连状态"),
+    COLLECTOR_RECOVERY("0100053",
+        HttpStatus.BAD_GATEWAY,
+        "采集脚本自动恢复失败，已保留备份。请暂停升级并核查设备状态"),
+    COLLECTOR_UNCONFIRMED("0100054",
+        HttpStatus.BAD_GATEWAY,
+        "无法确认采集脚本升级结果。请重新检查版本，并核对最近一次完整清单"),
+    COLLECTOR_OCCUPIED("0100055",
+        HttpStatus.CONFLICT,
+        "设备正在验收，请在验收结束后再维护采集脚本");
 
     private final String code;
     private final HttpStatus status;

@@ -12,6 +12,14 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface DeviceMapper extends BaseMapper<DeviceDo> {
     /**
+     * 确认当前设备及同一主机指纹下的其他连接均未被验收占用。
+     *
+     * @param id 设备标识
+     * @return 可发起采集脚本维护时为真
+     */
+    boolean availableForMaintenance(@Param("id") String id);
+
+    /**
      * 同时核对配置修订和快照时间，避免较早读出的记录覆盖并发到达的 Agent 清单。
      *
      * @param row 本次修订

@@ -443,6 +443,221 @@ test("暂停刷新后，过期心跳不会继续显示在线或允许采用快�
     assert.equal(state.ready.value, true);
 });
 
+const sha256 = "be".repeat(32);
+const testDevice = { ...device, environment: "TEST" };
+function collector(state, snapshotAt = null) {
+    return Response.json({ data: { state, snapshotAt, sha256 } });
+}
+test("生产设备检查脚本需单独授权，发现更新后不会自动升级或切换来源", async (t) => {
+    const { state, requests, render, onSync, onSnapshot } = await panel(t, {
+        initial: { ...active(), snapshotAt: null },
+        target: { ...device, snapshot: { source: "SSH" } },
+        post: () => collector("UPDATE_AVAILABLE"),
+    });
+    const summary = await render();
+    assert.match(summary, />\s*检查版本\s*<\/button>/);
+    assert.match(summary, />\s*一键升级采集脚本\s*<\/button>/);
+    assert.doesNotMatch(summary, /type="password"/);
+    state.openCollector("check");
+    const dialog = await render();
+    assert.match(dialog, /生产 · 示例设备/);
+    assert.match(dialog, /demo@nas.invalid · 1022/);
+    assert.match(dialog, /SSH 指纹 trusted/);
+    assert.match(dialog, /~\/.sspks-agent\/a\+b\/inventory.sh/);
+    assert.match(dialog, /只比较脚本版本，不写入文件/);
+    assert.doesNotMatch(dialog, /检查安装环境|收紧空目录/);
+    state.setupPassword.value = "mock-password";
+    await state.confirmSetup();
+    assert.equal(requests.length, 1);
+    state.productionConfirmed.value = true;
+    state.repairEmpty.value = true;
+    await state.confirmSetup();
+    assert.equal(state.setupPassword.value, "");
+    assert.equal(state.productionConfirmed.value, false);
+    assert.deepEqual(requests[1], {
+        method: "POST",
+        path: url + "/collector/check",
+        body: {
+            username: device.username,
+            host: device.host,
+            port: device.port,
+            environment: "PRODUCTION",
+            productionConfirmed: true,
+            fingerprint: "trusted",
+            password: "mock-password",
+        },
+    });
+    await state.reload();
+    const checked = await render();
+    assert.match(checked, /有可用更新/);
+    assert.match(checked, new RegExp(sha256));
+    state.openCollector("upgrade");
+    await state.confirmSetup();
+    state.setupPassword.value = "another-password";
+    await state.confirmSetup();
+    state.productionConfirmed.value = true;
+    state.closeSetup();
+    assert.equal(state.setupPassword.value, "");
+    assert.equal(state.productionConfirmed.value, false);
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET", "POST", "GET", "GET"],
+    );
+    assert.equal(onSync.mock.callCount(), 0);
+    assert.equal(onSnapshot.mock.callCount(), 0);
+});
+
+test("可直接升级，双击只提交一次，收到验证快照后仅读取已采用的 Agent 清单", async (t) => {
+    const result = Promise.withResolvers();
+    const sample = Date.now() - 60_000;
+    const target = {
+        ...testDevice,
+        snapshot: { source: "AGENT" },
+        connectedHost: "Agent",
+        lastSyncAt: sample,
+        lastAttemptAt: sample,
+        status: "ONLINE",
+    };
+    const { state, status, requests, render, onSync, onSnapshot } = await panel(
+        t,
+        {
+            target,
+            initial: { ...active(), snapshotAt: sample },
+            post: () => result.promise,
+        },
+    );
+    state.openCollector("upgrade");
+    const dialog = await render();
+    assert.match(dialog, /版本不同时才替换采集脚本/);
+    assert.doesNotMatch(dialog, /type="checkbox"/);
+    state.setupPassword.value = "test";
+    const submit = state.confirmSetup();
+    assert.equal(state.setupPassword.value, "");
+    assert.match(await render(), /正在核对脚本/);
+    await state.confirmSetup();
+    await state.reload();
+    status.current = active();
+    result.resolve(collector("UPDATED", status.current.snapshotAt));
+    await submit;
+    assert.deepEqual(
+        requests.map((r) => r.method),
+        ["GET", "POST", "GET"],
+    );
+    assert.equal(requests[1].path, url + "/collector/upgrade");
+    assert.equal(requests[1].body.productionConfirmed, false);
+    assert.equal(requests[1].body.fingerprint, device.fingerprint);
+    assert.match(await render(), /采集脚本已升级.*新快照/s);
+    assert.equal(onSync.mock.callCount(), 0);
+    assert.deepEqual(
+        onSnapshot.mock.calls.map((c) => c.arguments),
+        [[device.id]],
+    );
+});
+
+test("检查和升级遇到相同版本均显示未修改文件，不宣称收到新快照", async (t) => {
+    const { state, render, requests } = await panel(t, {
+        initial: active(),
+        post: () => collector("CURRENT"),
+    });
+    for (const action of ["check", "upgrade"]) {
+        state.openCollector(action);
+        state.setupPassword.value = "test";
+        state.productionConfirmed.value = true;
+        await state.confirmSetup();
+        assert.equal(requests.at(-2).path, url + "/collector/" + action);
+        assert.equal(requests.at(-2).body.productionConfirmed, true);
+        const html = await render();
+        assert.match(html, /已是平台当前版本，未修改文件/);
+        assert.doesNotMatch(html, /采集脚本已升级|新快照/);
+    }
+});
+
+test("升级断线或响应不完整时不以在线状态推断成功，不重发请求或泄露密码", async (t) => {
+    for (const [post, message] of [
+        [
+            () => {
+                throw new TypeError("断线");
+            },
+            /无法确认升级结果/,
+        ],
+        [() => collector("UPDATED"), /请重新检查版本/],
+        [
+            () => Response.json({ msg: "mock-password" }, { status: 403 }),
+            /无法确认升级结果/,
+        ],
+        [
+            () =>
+                Response.json(
+                    { msg: "非受管目录", errorCode: "0100051" },
+                    { status: 409 },
+                ),
+            /非受管目录/,
+        ],
+    ]) {
+        const { state, render, requests, onSync } = await panel(t, {
+            initial: active(),
+            target: testDevice,
+            post,
+        });
+        state.openCollector("upgrade");
+        state.setupPassword.value = "mock-password";
+        await state.confirmSetup();
+        const html = await render();
+        assert.match(html, message);
+        assert.doesNotMatch(html, /采集脚本已升级|mock-password/);
+        assert.equal(onSync.mock.callCount(), 0);
+        assert.deepEqual(
+            requests.map((r) => r.method),
+            ["GET", "POST", "GET"],
+        );
+    }
+});
+
+test("仅已配对、在线、启用、已信任且空闲的设备可打开采集脚本授权", async (t) => {
+    for (const fixture of [
+        { initial: waiting },
+        { initial: offline },
+        { initial: { ...active(), lastSeenAt: Date.now() - 181_000 } },
+        { target: { ...device, enabled: false } },
+        { target: { ...device, credentialConfigured: false } },
+        { target: { ...device, fingerprint: null } },
+        { blocked: true },
+    ]) {
+        const { state, requests } = await panel(t, {
+            initial: active(),
+            ...fixture,
+        });
+        state.openCollector("check");
+        state.openCollector("upgrade");
+        assert.equal(state.setupOpen.value, false);
+        assert.equal(requests.length, 1);
+    }
+});
+
+test("授权时心跳过期会阻止提交，重新配对后不沿用上一客户端的检查结果", async (t) => {
+    const initial = { ...active(), pairedAt: Date.now() - 60000 };
+    const { state, render, requests, status } = await panel(t, {
+        initial,
+        target: testDevice,
+        post: () => collector("UPDATE_AVAILABLE"),
+    });
+    state.openCollector("check");
+    state.setupPassword.value = "test";
+    state.now.value = initial.lastSeenAt + 181_000;
+    await state.confirmSetup();
+    assert.equal(requests.length, 1);
+    assert.match(await render(), /关闭弹窗并刷新 Agent 状态/);
+    state.closeSetup();
+    await state.reload();
+    state.openCollector("check");
+    state.setupPassword.value = "test";
+    await state.confirmSetup();
+    assert.match(await render(), /有可用更新/);
+    status.current = { ...active(), pairedAt: Date.now() };
+    await state.reload();
+    assert.doesNotMatch(await render(), /有可用更新|SHA-256/);
+});
+
 test("已采用的 Agent 收到新清单自动读取，纯心跳不触发同步，不写设备", async (t) => {
     const sample = Date.now() - 60000;
     const target = {

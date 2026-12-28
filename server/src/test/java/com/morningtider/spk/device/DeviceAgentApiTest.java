@@ -34,7 +34,9 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -473,7 +475,7 @@ class DeviceAgentApiTest {
 
     @Test
     void acceptanceOwnsSampleUntilDeviceLockIsReleased() throws Exception {
-        confirmation();
+        ObjectNode approval = confirmation();
         DeviceDo configured = devices.selectById(id);
         configured.setSyncMinutes(1);
         devices.updateById(configured);
@@ -504,6 +506,9 @@ class DeviceAgentApiTest {
         task.setChecksJson("[]");
         task.setState("PREFLIGHT");
         tasks.insert(task);
+        mvc.perform(collector("upgrade", approval))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0100055"));
         assertTrue(devices.due(now).isEmpty());
         assertNull(devices.dueDevice(id, now));
         assertNull(devices.finishSsh(pending, now, true));
@@ -589,6 +594,141 @@ class DeviceAgentApiTest {
         return auth(post(admin + "/setup"))
             .contentType(MediaType.APPLICATION_JSON)
             .content(confirmation.toString());
+    }
+
+    private MockHttpServletRequestBuilder collector(String action,
+        ObjectNode approval) {
+        return auth(post(admin + "/collector/" + action))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(approval.toString());
+    }
+
+    private String verifyCollectorPayload(byte[] input,
+        boolean upgrade) throws Exception {
+        String text = new String(input, StandardCharsets.UTF_8);
+        String prefix =
+            new ClassPathResource("device/setup_agent.py").getContentAsString(StandardCharsets.UTF_8) + "\ncollector('";
+        assertTrue(text.startsWith(prefix));
+        assertTrue(text.endsWith("')\n"));
+        JsonNode payload = json.readTree(Base64.getDecoder().decode(text.substring(prefix.length(), text.length() - 3)));
+        assertEquals(upgrade ? 6 : 4, payload.size());
+        assertEquals(upgrade, payload.get("upgrade").asBoolean());
+        assertEquals(id, payload.get("device").asText());
+        assertEquals("https://agent.example", payload.get("url").asText());
+        String inventory = new ClassPathResource("device/inventory.sh").getContentAsString(StandardCharsets.UTF_8);
+        String expected = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(inventory.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(expected, payload.get("sha256").asText());
+        if (upgrade) {
+            assertEquals(inventory, payload.get("inventory").asText());
+            assertEquals(new ClassPathResource("device/sspks_agent.py").getContentAsString(StandardCharsets.UTF_8),
+                payload.get("agent").asText());
+        }
+        return expected;
+    }
+
+    @Test
+    void collectorNeverConnectsImplicitlyOrWithChangedAuthority() throws Exception {
+        ObjectNode approval = confirmation();
+        ssh.hook = input -> {
+            throw new AssertionError("未授权时禁止连接设备");
+        };
+        mvc.perform(collector("upgrade", approval)).andExpect(status().isConflict());
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        mvc.perform(collector("check", approval)).andExpect(status().isConflict());
+        response(send(agent + "/report", TOKEN, sample(System.currentTimeMillis())));
+        response(auth(get(admin)));
+        response(auth(get(BASE + "/" + id)));
+        for (String action : List.of("check", "upgrade")) {
+            mvc.perform(collector(action,
+                    approval.deepCopy().put("inventory", "foreign"))).andExpect(status().isBadRequest());
+            mvc.perform(collector(action,
+                    approval.deepCopy().put("productionConfirmed", false))).andExpect(status().isForbidden());
+            mvc.perform(collector(action,
+                    approval.deepCopy().put("fingerprint", "other"))).andExpect(status().isForbidden());
+            mvc.perform(collector(action, approval.deepCopy().put("password", "wrong"))).andExpect(status().isForbidden());
+            mvc.perform(post(admin + "/collector/" + action)
+                    .session(session)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(approval.toString())).andExpect(status().isForbidden());
+        }
+    }
+
+    @Test
+    void collectorUsesBundledFilesAndRequiresNewResourceReportWithoutChangingSource() throws Exception {
+        ObjectNode approval = confirmation();
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        long at = System.currentTimeMillis() - 5000;
+        response(send(agent + "/report", TOKEN, sample(at)));
+        ssh.hook = input -> {
+            verifyCollectorPayload(input, false);
+            return 32;
+        };
+        JsonNode check = response(collector("check", approval));
+        assertEquals("UPDATE_AVAILABLE", check.get("state").asText());
+        assertEquals(at, check.get("snapshotAt").asLong());
+        ssh.hook = input -> {
+            assertEquals(check.get("sha256").asText(),
+                verifyCollectorPayload(input, true));
+            assertThrows(DeviceException.class, () -> agents.issue(id));
+            agents.report(id,
+                AgentCredential.digest(TOKEN),
+                List.of("heartbeat", "inventory-v1"),
+                System.currentTimeMillis(),
+                SAMPLE.replace("END", "RESOURCES|12.5|8000|3000|0.12|50\nEND"));
+            return 33;
+        };
+        JsonNode updated = response(collector("upgrade", approval));
+        assertEquals("UPDATED", updated.get("state").asText());
+        assertTrue(updated.get("snapshotAt").asLong() > at);
+        assertNull(inventory.get(id).snapshot());
+        assertEquals(AgentCredential.digest(TOKEN),
+            records.selectById(id).getTokenDigest());
+        ssh.hook = input -> 0;
+        for (String action : List.of("check", "upgrade")) {
+            JsonNode current = response(collector(action, approval));
+            assertEquals("CURRENT", current.get("state").asText());
+            assertEquals(updated.get("snapshotAt"), current.get("snapshotAt"));
+        }
+    }
+
+    @Test
+    void failedCollectorUpgradeAndUnverifiedReportsNeverCountAsSuccess() throws Exception {
+        ObjectNode approval = confirmation();
+        response(send(agent + "/pair", issue(), key(TOKEN)));
+        response(send(agent + "/report",
+                TOKEN,
+                sample(System.currentTimeMillis() - 5000)));
+        for (Map.Entry<Integer, String> entry : Map.of(34,
+            "0100051",
+            35,
+            "0100052",
+            36,
+            "0100053",
+            37,
+            "0100024",
+            33,
+            "0100054",
+            -1,
+            "0100054").entrySet()) {
+            ssh.hook = input -> entry.getKey();
+            mvc.perform(collector("upgrade", approval)).andExpect(jsonPath("$.errorCode").value(entry.getValue()));
+        }
+        ssh.hook = input -> {
+            agents.report(id,
+                AgentCredential.digest(TOKEN),
+                List.of("heartbeat", "inventory-v1"),
+                System.currentTimeMillis(),
+                SAMPLE);
+            return 33;
+        };
+        mvc.perform(collector("upgrade", approval)).andExpect(jsonPath("$.errorCode").value("0100054"));
+        ssh.hook = input -> {
+            DeviceDo changed = devices.selectById(id);
+            changed.setRevision(changed.getRevision() + 1);
+            devices.updateById(changed);
+            return 0;
+        };
+        mvc.perform(collector("check", approval)).andExpect(status().isConflict());
     }
 
     private String code(byte[] input) throws Exception {

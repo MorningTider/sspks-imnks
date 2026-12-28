@@ -119,8 +119,10 @@ usePolling(
             <template v-else>
                 <MonitorSummary :items="summary" />
                 <p v-if="!last" class="hint">
-                    当前清单没有系统指标。SSH 在下次采集时使用新脚本，旧版 Agent
-                    需更新 inventory.sh。未上报的指标不会按零显示。
+                    当前清单没有系统指标。SSH
+                    在下次采集时使用新脚本。通过平台配置的 Agent
+                    在线后，可在上方「NAS Agent」中检查版本，一键升级采集脚本
+                    inventory.sh。未上报的指标不会按零显示。
                 </p>
                 <p v-else class="hint">
                     保留当前来源最近 60

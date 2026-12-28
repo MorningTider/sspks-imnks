@@ -158,6 +158,21 @@ export const agentStatus = (id: string) =>
     send<DeviceAgent>(endpoint(id) + "/agent");
 export const checkAgent = (id: string) =>
     request<void>(endpoint(id) + "/agent/check", { method: "POST" });
+function agentAuthorization(
+    device: Device,
+    password: string,
+    productionConfirmed: boolean,
+) {
+    return {
+        username: device.username,
+        host: device.host,
+        port: device.port,
+        fingerprint: device.fingerprint,
+        environment: device.environment,
+        password,
+        productionConfirmed,
+    };
+}
 export const setupAgent = (
     device: Device,
     password: string,
@@ -168,16 +183,41 @@ export const setupAgent = (
             "/agent/setup" +
             (repairEmpty ? "?repairEmpty=true" : ""),
         "POST",
-        {
-            username: device.username,
-            host: device.host,
-            port: device.port,
-            fingerprint: device.fingerprint,
-            environment: device.environment,
+        agentAuthorization(
+            device,
             password,
-            productionConfirmed: device.environment === "PRODUCTION",
-        },
+            device.environment === "PRODUCTION",
+        ),
     );
+export type CollectorAction = "check" | "upgrade";
+export interface CollectorResult {
+    state: "CURRENT" | "UPDATE_AVAILABLE" | "UPDATED";
+    sha256: string;
+    snapshotAt: number | null;
+}
+export async function manageCollector(
+    device: Device,
+    action: CollectorAction,
+    password: string,
+    productionConfirmed: boolean,
+) {
+    const result = await send<CollectorResult>(
+        endpoint(device.id) + "/agent/collector/" + action,
+        "POST",
+        agentAuthorization(device, password, productionConfirmed),
+    );
+    if (
+        (result.state !== "CURRENT" &&
+            result.state !==
+                (action === "check" ? "UPDATE_AVAILABLE" : "UPDATED")) ||
+        !/^[0-9a-f]{64}$/i.test(result.sha256) ||
+        (result.state === "UPDATED" &&
+            (!Number.isSafeInteger(result.snapshotAt) ||
+                (result.snapshotAt ?? 0) <= 0))
+    )
+        throw new Error("平台未返回有效的采集脚本版本，请重新检查版本。");
+    return result;
+}
 export const pairAgent = (id: string) =>
     send<PairCode>(endpoint(id) + "/agent/pair", "POST");
 export const detachAgent = (id: string) =>

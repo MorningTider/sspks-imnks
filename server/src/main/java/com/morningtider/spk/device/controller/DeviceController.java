@@ -6,6 +6,7 @@ import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.device.component.DeviceResourceHistory;
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
 import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
+import com.morningtider.spk.device.dto.DeviceCollectorDto;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInputDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
@@ -16,6 +17,7 @@ import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.device.service.DeviceSupplyService;
 import com.morningtider.spk.device.vo.DeviceAgentPairVo;
 import com.morningtider.spk.device.vo.DeviceAgentStatusVo;
+import com.morningtider.spk.device.vo.DeviceCollectorVo;
 import com.morningtider.spk.device.vo.DevicePackageVo;
 import com.morningtider.spk.device.vo.DeviceProbeVo;
 import com.morningtider.spk.device.vo.DeviceRequest;
@@ -113,6 +115,45 @@ public class DeviceController {
                 actor.getName(),
                 request.authorization(),
                 repairEmpty));
+    }
+
+    /**
+     * 核对受管 Agent 的采集脚本，不发起升级。
+     *
+     * @param id 设备标识
+     * @param request 已确认的设备和本次管理员授权
+     * @param actor 当前工作台账号
+     * @return 比对结果
+     */
+    @PostMapping("/{id}/agent/collector/check")
+    public Result<DeviceCollectorVo> checkCollector(@PathVariable String id,
+        @RequestBody TerminalVo.Open request,
+        Principal actor) {
+        return collectorView(agents.collector(id,
+                actor.getName(),
+                request.authorization(),
+                false));
+    }
+
+    /**
+     * 通过受信连接将在线 Agent 的采集脚本升级到本平台版本。
+     *
+     * @param id 设备标识
+     * @param request 已确认的设备和本次管理员授权
+     * @param actor 当前工作台账号
+     * @return 经回连验证的结果或版本一致状态
+     */
+    @PostMapping("/{id}/agent/collector/upgrade")
+    public Result<DeviceCollectorVo> upgradeCollector(@PathVariable String id,
+        @RequestBody TerminalVo.Open request,
+        Principal actor) {
+        return collectorView(agents.collector(id, actor.getName(), request.authorization(), true));
+    }
+
+    private Result<DeviceCollectorVo> collectorView(DeviceCollectorDto result) {
+        return ResultUtils.success(new DeviceCollectorVo(result.state().name(),
+                result.sha256(),
+                result.snapshotAt()));
     }
 
     private Result<DeviceAgentStatusVo> agentView(DeviceAgentStatusDto a) {

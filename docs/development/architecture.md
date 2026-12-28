@@ -54,7 +54,14 @@ flowchart LR
 | SPK 检查、存储与状态 | [安装包列表](../../web/src/pages/AdminPackagesPage.vue) · [版本详情](../../web/src/components/PackageVersionDialog.vue) | [包存储](../../server/src/main/java/com/morningtider/spk/artifact/service/impl/PackageStoreImpl.java) · [兼容性](../../server/src/main/java/com/morningtider/spk/artifact/support/DsmCompatibility.java) |
 | DSM 目录与保留策略 | [目录入口](../../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java) | [正式源](../../server/src/main/java/com/morningtider/spk/repository/service/impl/DsmRepositoryServiceImpl.java) · [分类](../../server/src/main/java/com/morningtider/spk/repository/dto/DsmCategoryDto.java) · [清理](../../server/src/main/java/com/morningtider/spk/repository/service/impl/RepositoryRetentionServiceImpl.java) |
 | 第三方源 | [第三方套件源](../../web/src/components/ExternalCatalogPanel.vue) | [source](../../server/src/main/java/com/morningtider/spk/source/) · [实时读取](../../server/src/main/java/com/morningtider/spk/source/component/LiveDirectoryReader.java) |
+| NAS Agent 配置和采集脚本维护 | [设备详情](../../web/src/components/DeviceAgentPanel.vue) | [设备模块](../../server/src/main/java/com/morningtider/spk/device/) · [受管目录与脚本](../../server/src/main/resources/device/) |
 | 系统设置与外部集成 | [系统设置](../../web/src/components/PlatformSettingsPanel.vue) | [platform](../../server/src/main/java/com/morningtider/spk/platform/) · [ai](../../server/src/main/java/com/morningtider/spk/ai/) · [mcp](../../server/src/main/java/com/morningtider/spk/mcp/) |
+
+### NAS Agent 采集脚本维护
+
+Agent 通过 HTTPS 主动上报。配对、心跳、页面刷新和平台升级都不能触发远程改写。管理员在工作台分别授权版本检查和升级，服务端通过已信任的 SSH 连接核对当前设备的受管目录，只允许使用本次平台发行包中的 `inventory.sh`。手动部署的路径不在维护范围内。
+
+检查只比对摘要，升级遇到相同摘要跳过写入。替换脚本时保留运行进程、设备令牌和原清单来源，用新的完整上报验证采集。采集失败须保护原文件，连接中断时不能从平台请求结果推断远端文件状态，应重新检查。参见[操作步骤](../verification/device-agent.md#更新监控采集脚本)及[本地回归](../verification/device-agent.md#本地回归)。
 
 ## Worker 模块
 

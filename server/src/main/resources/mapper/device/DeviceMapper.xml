@@ -18,6 +18,9 @@
             WHERE t.state IN ('PREFLIGHT','INSTALLING','RECONCILING')
               AND (t.device_id=d.id OR t.device_key=coalesce(nullif(d.fingerprint,''),'agent-' || d.id)))
     </sql>
+    <select id="availableForMaintenance" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM spk_devices d WHERE d.id=#{id} AND <include refid="acceptanceUnlocked"/>)
+    </select>
     <sql id="dueCondition">
         d.enabled=1 AND d.fingerprint IS NOT NULL AND d.ciphertext IS NOT NULL
           AND d.sync_minutes>0 AND (d.last_attempt_at IS NULL

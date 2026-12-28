@@ -23,6 +23,8 @@ INSTALLER = (DEVICE / "setup_agent.py").read_text(encoding="utf-8")
 BOOTSTRAP = (DEVICE / "agent_python.sh").read_text(encoding="utf-8").replace(" /", ' "$HOME"/')
 AGENT = (HERE / "tools/sspks_agent.py").read_text(encoding="utf-8")
 INVENTORY = "DSM|synology_example|7.2-64570\nSPACE|1000\nPORTS|1\nPKG|example|Example|1.0-1|RUNNING|80\nEND\n"
+UPDATED = INVENTORY.replace("END\n", "RESOURCES|0.00|1024|0|0.53|78\nEND\n")
+NEW_SCRIPT = "# 监控\ncat <<'TEST'\n" + UPDATED + "TEST\n"
 CODE = "pair_" + "q" * 43
 
 # 仅替换测试子进程的轮询等待。用私有目录的标志文件退出，不扫描进程或按名称发信号。
@@ -180,6 +182,20 @@ class SetupAgentTest(unittest.TestCase):
             self.wait_for((self.state / "test-ready").is_file, "后台进程未进入轮询")
             self.assertTrue(self.running())
 
+    def collector(self, expected, upgrade=False, inventory=NEW_SCRIPT, prelude="", **options):
+        data = dict(device=self.device, url="https://127.0.0.1:" + str(self.server.server_port),
+                    sha256=hashlib.sha256(inventory.encode("utf-8")).hexdigest(), upgrade=upgrade)
+        if upgrade:
+            data.update(agent=AGENT, inventory=inventory)
+        data.update(options)
+        encoded = base64.b64encode(json.dumps(data).encode("utf-8")).decode("ascii")
+        self.invoke("collector('" + encoded + "')", expected, prelude)
+
+    def state_snapshot(self):
+        # Preserve inode and modification time in the assertion without logging credentials.
+        return {p.name: (p.stat().st_ino, p.stat().st_mode, p.stat().st_mtime_ns,
+                         hashlib.sha256(p.read_bytes()).hexdigest()) for p in self.state.iterdir()}
+
     def wait_for(self, condition, message):
         deadline = time.monotonic() + 3
         while not condition():
@@ -206,6 +222,169 @@ class SetupAgentTest(unittest.TestCase):
         self.wait_for(lambda: not self.running(), "测试子进程未释放独占锁")
         stop.unlink()
         (self.state / "test-ready").unlink(missing_ok=True)
+
+    def test_collector_check_is_read_only_and_upgrade_is_idempotent_without_restarting(self):
+        self.collector(34)
+        self.assertFalse(self.state.parent.exists())
+        self.install()
+        script = self.state / "inventory.sh"
+        script.chmod(0o700)
+        before = self.state_snapshot()
+        self.collector(32, prelude="os.access = lambda path, mode: not (mode & os.W_OK)")
+        self.collector(0, inventory=script.read_text())
+        self.assertEqual(self.state_snapshot(), before)
+        self.assertEqual(len(self.server.requests), 2)
+        self.collector(33, upgrade=True)
+        self.assertEqual(script.read_text(), NEW_SCRIPT)
+        self.assertEqual(script.stat().st_mode & 0o7777, 0o700)
+        self.assertNotEqual(script.stat().st_ino, before["inventory.sh"][0])
+        before.pop("inventory.sh")
+        after = self.state_snapshot()
+        self.assertEqual({k: v for k, v in after.items() if k != "inventory.sh"}, before)
+        self.collector(0)
+        self.collector(0, upgrade=True)
+        self.assertEqual(self.state_snapshot(), after)
+        self.assertEqual([op for op, _ in self.server.requests], ["pair", "report", "report"])
+        self.assertEqual(self.server.requests[-1][1]["inventory"], UPDATED)
+        (self.state / "test-tick").touch()
+        self.wait_for(lambda: len(self.server.requests) > 3, "后台进程没有继续上报")
+        self.assertEqual(self.server.requests[3][1]["inventory"], UPDATED)
+        self.assertTrue(self.running())
+
+    def test_collector_rejects_unmanaged_offline_pending_and_concurrent_updates(self):
+        self.install()
+        before = self.state_snapshot()
+        self.collector(12, upgrade=True, url="https://127.0.0.1:1")
+        self.collector(34, upgrade=True, device=str(uuid.uuid4()))
+        with (self.state / ".lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.collector(37)
+            self.collector(37, upgrade=True)
+        pending = self.state / "pending.json"
+        pending.touch()
+        self.collector(34, upgrade=True)
+        pending.unlink()
+        self.assertEqual(self.state_snapshot(), before)
+        self.stop_runner()
+        self.collector(34, upgrade=True)
+        (self.state / ".runner").unlink()
+        self.collector(34)
+        self.assertFalse((self.state / ".runner").exists())
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_collector_checks_file_identity_and_existing_pairing(self):
+        self.install()
+        for name in ("inventory.sh", "sspks_agent.py", "agent.json", ".lock", ".runner", "ca.pem"):
+            with self.subTest(name=name):
+                path = self.state / name
+                moved = path.rename(self.home / "saved")
+                try:
+                    path.symlink_to(moved)
+                    self.collector(29, upgrade=True)
+                finally:
+                    path.unlink(missing_ok=True)
+                    moved.rename(path)
+        script = self.state / "inventory.sh"
+        os.link(script, self.home / "other")
+        self.collector(23, upgrade=True)
+        (self.home / "other").unlink()
+        script.chmod(0o666)
+        self.collector(11, upgrade=True)
+        script.chmod(0o600)
+        state = self.state / "agent.json"
+        original = json.loads(state.read_text())
+        for change in ({"device": str(uuid.uuid4())}, {"token": "invalid"}, {"ca": str(self.home / "outside")}):
+            state.write_text(json.dumps({**original, **change}))
+            self.collector(12, upgrade=True)
+        self.assertEqual(len(self.server.requests), 2)
+
+    def test_collector_uses_only_bundled_client_and_accepts_unavailable_counters(self):
+        self.install()
+        program = self.state / "sspks_agent.py"
+        program.write_text('raise SystemExit(91)\n')
+        (self.state / "inventory.sh").write_text("touch old-script-ran\nexit 1\n")
+        sparse = NEW_SCRIPT.replace("0.00|1024|0|0.53|78", "||||")
+        self.collector(33, upgrade=True, inventory=sparse)
+        self.assertFalse((self.state / "old-script-ran").exists())
+        self.assertEqual(program.read_text(), 'raise SystemExit(91)\n')
+        self.assertIn("RESOURCES|||||\nEND\n", self.server.requests[-1][1]["inventory"])
+
+    def test_collector_never_publishes_invalid_timed_out_or_unacknowledged_script(self):
+        self.install()
+        before = self.state_snapshot()
+        for invalid in ("echo private-test-detail >&2\nexit 1\n", NEW_SCRIPT.replace(UPDATED, INVENTORY),
+                        NEW_SCRIPT.replace("0.00|1024", "1"), NEW_SCRIPT.replace("0.00", "unknown"),
+                        NEW_SCRIPT.replace("END\n", "RESOURCES|||||\nEND\n")):
+            self.collector(35, upgrade=True, inventory=invalid)
+        self.collector(35, upgrade=True, sha256="0" * 64, inventory="touch bad-digest\n")
+        self.collector(35, upgrade=True, prelude="""
+def interrupt(*args, **kwargs):
+    signal.raise_signal(signal.SIGALRM)
+socket.create_connection = interrupt
+""")
+        self.assertEqual(len(self.server.requests), 2)
+        self.server.reject_report = True
+        self.collector(35, upgrade=True)
+        self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(self.state_snapshot(), before)
+        self.assertTrue(self.running())
+
+    def test_collector_rechecks_the_live_lock_and_preserves_intervening_edits_after_report(self):
+        self.install()
+        before = self.state_snapshot()
+        race = """
+_load = load_agent
+def race_after_report(program):
+    agent = _load(program)
+    send = agent.send
+    def send_and_swap(*args):
+        send(*args)
+        swap()
+    agent.send = send_and_swap
+    return agent
+load_agent = race_after_report
+"""
+        try:
+            self.collector(35, upgrade=True, prelude=race + """
+def swap():
+    Path(".runner").rename("active")
+    Path(".runner").touch()
+""")
+        finally:
+            (self.state / "active").replace(self.state / ".runner")
+        self.assertEqual(self.state_snapshot(), before)
+        self.collector(35, upgrade=True, prelude=race + """
+def swap():
+    Path("inventory.sh").write_text("# concurrent change")
+""")
+        self.assertEqual((self.state / "inventory.sh").read_text(), "# concurrent change")
+        self.assertFalse((self.state / ".inventory.sh.previous").exists())
+        self.assertEqual(len(self.server.requests), 4)
+        self.assertTrue(self.running())
+
+    def test_collector_atomic_commit_rollback_and_recovery_evidence(self):
+        self.install()
+        before = self.state_snapshot()
+        broken = """
+_replace = os.replace
+def fail_after_rename(source, target):
+    if Path(target) == Path('inventory.sh'):
+        if Path(source) == Path('.inventory.sh.previous'):
+            if fail_restore:
+                raise OSError(errno.EIO, 'private-test-detail')
+        else:
+            _replace(source, target)
+            raise OSError(errno.EIO, 'private-test-detail')
+    _replace(source, target)
+os.replace = fail_after_rename
+"""
+        self.collector(35, upgrade=True, prelude=broken + "fail_restore = False")
+        self.assertEqual(self.state_snapshot(), before)
+        self.collector(36, upgrade=True, prelude=broken + "fail_restore = True")
+        self.assertEqual(self.state_snapshot()[".inventory.sh.previous"], before["inventory.sh"])
+        self.collector(36, upgrade=True)
+        self.assertEqual(self.state_snapshot()[".inventory.sh.previous"], before["inventory.sh"])
+        self.assertTrue(self.running())
 
     def test_dsm_userspace_transport_pairs_and_reports_without_exposing_token(self):
         # Only relay opaque TLS records. This fixture must never receive a token on argv.

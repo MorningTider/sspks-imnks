@@ -8,6 +8,9 @@ import {
     pairAgent,
     detachAgent,
     setupAgent,
+    manageCollector,
+    type CollectorAction,
+    type CollectorResult,
     type DeviceAgent,
     type Device,
     type PairCode,
@@ -33,14 +36,23 @@ const ticket = ref<PairCode>();
 const problem = ref("");
 const working = ref(false);
 const expanded = ref(false);
-const setupOpen = ref(false);
+const operation = ref<"setup" | CollectorAction>();
+const setupOpen = computed(() => !!operation.value);
 const setupPassword = ref("");
+const productionConfirmed = ref(false);
+const collectorResult = ref<CollectorResult>();
+const collectorFailure = ref("");
+const collectorLabels = {
+    CURRENT: "已是平台当前版本，未修改文件",
+    UPDATE_AVAILABLE: "有可用更新",
+    UPDATED: "采集脚本已升级",
+};
 const setupFailure = ref("");
 const setupErrorCode = ref<string>();
 const repairEmpty = ref(false);
 const canRepairEmpty = computed(
     () =>
-        setupOpen.value &&
+        operation.value === "setup" &&
         agent.value?.paired === false &&
         (setupErrorCode.value === "0100048" ||
             setupErrorCode.value === "0100049"),
@@ -49,18 +61,59 @@ const checking = ref(false);
 const checked = ref(false);
 const notice = ref("");
 const now = ref(Date.now());
-const canSetup = computed(
+const trusted = computed(
     () =>
-        !!agent.value &&
-        !agent.value.online &&
-        !problem.value &&
-        props.device.enabled &&
         props.device.credentialConfigured &&
         !!props.device.username &&
         !!props.device.fingerprint,
 );
 const following = computed(() => followsAgent(props.device));
 const staleHeartbeat = computed(() => heartbeatExpired(agent.value, now.value));
+const canSetup = computed(
+    () =>
+        !!agent.value &&
+        !agent.value.online &&
+        !problem.value &&
+        props.device.enabled &&
+        trusted.value,
+);
+const online = computed(
+    () =>
+        agent.value?.paired &&
+        agent.value.online &&
+        !staleHeartbeat.value &&
+        !problem.value &&
+        props.device.enabled,
+);
+const canSubmit = computed(
+    () =>
+        setupOpen.value &&
+        !!setupPassword.value &&
+        !props.blocked &&
+        !working.value &&
+        (operation.value === "setup"
+            ? canSetup.value
+            : online.value &&
+              trusted.value &&
+              (props.device.environment !== "PRODUCTION" ||
+                  productionConfirmed.value)),
+);
+const dialogTitle = computed(() => {
+    if (operation.value === "check") return "检查采集脚本版本";
+    if (operation.value === "upgrade") return "一键升级采集脚本";
+    return agent.value?.paired ? "重新启动 NAS Agent" : "一键配置 NAS Agent";
+});
+const submitLabel = computed(() => {
+    if (operation.value === "check")
+        return working.value ? "正在检查版本…" : "确认检查版本";
+    if (operation.value === "upgrade")
+        return working.value ? "正在核对脚本并等待新快照…" : "确认升级采集脚本";
+    if (working.value && !checking.value) return "正在连接并等待新快照…";
+    if (agent.value?.paired) return "确认重新启动";
+    return canRepairEmpty.value && repairEmpty.value
+        ? "收紧空目录权限并启动"
+        : "确认配置并启动";
+});
 const ready = computed(
     () =>
         props.device.enabled &&
@@ -103,11 +156,27 @@ const interval = useRefreshInterval("nas-agent");
 watch(ready, (value) => emit("available", props.device.id, value), {
     immediate: true,
 });
+// 监控刷新会替换设备对象。只有连接目标变化才使采集脚本授权失效。
+const targetFields = [
+    "id",
+    "enabled",
+    "environment",
+    "username",
+    "host",
+    "port",
+    "fingerprint",
+    "credentialConfigured",
+    "authType",
+] as const;
 watch(
     () => props.device,
-    () => {
-        closeSetup();
+    (current, previous) => {
         notice.value = "";
+        const changed = targetFields.some(
+            (key) => current[key] !== previous[key],
+        );
+        if (changed || operation.value === "setup") closeSetup();
+        if (changed) clearCollector();
     },
     { flush: "sync" },
 );
@@ -132,6 +201,11 @@ function setStatus(result: DeviceAgent) {
         result.online !== agent.value?.online
     )
         notice.value = "";
+    if (
+        result.paired !== agent.value?.paired ||
+        result.pairedAt !== agent.value?.pairedAt
+    )
+        clearCollector();
     agent.value = result;
     now.value = Date.now();
     problem.value = "";
@@ -173,11 +247,25 @@ function reload() {
 function openSetup() {
     if (disposed || working.value || props.blocked || !canSetup.value) return;
     notice.value = "";
-    setupOpen.value = true;
+    operation.value = "setup";
+}
+function openCollector(action: CollectorAction) {
+    if (
+        disposed ||
+        working.value ||
+        props.blocked ||
+        setupOpen.value ||
+        !online.value ||
+        !trusted.value
+    )
+        return;
+    notice.value = "";
+    operation.value = action;
 }
 function closeSetup() {
-    setupOpen.value = false;
+    operation.value = undefined;
     setupPassword.value = "";
+    productionConfirmed.value = false;
     resetSetupFeedback();
 }
 function resetSetupFeedback() {
@@ -188,7 +276,7 @@ function resetSetupFeedback() {
 }
 async function checkEnvironment() {
     if (
-        !setupOpen.value ||
+        operation.value !== "setup" ||
         !canSetup.value ||
         props.blocked ||
         working.value ||
@@ -240,22 +328,61 @@ async function checkAfterFailure(
     setupFailure.value = reason;
     setupErrorCode.value = errorCode;
 }
-async function confirmSetup() {
-    if (
-        !setupOpen.value ||
-        !setupPassword.value ||
-        !canSetup.value ||
-        props.blocked ||
-        working.value ||
-        disposed
-    )
-        return;
+function clearCollector() {
+    collectorResult.value = undefined;
+    collectorFailure.value = "";
+}
+async function confirmCollector(action: CollectorAction, password: string) {
+    clearCollector();
     const target = props.device;
+    let result: CollectorResult | undefined;
+    let failure = "";
+    try {
+        result = await manageCollector(
+            target,
+            action,
+            password,
+            productionConfirmed.value,
+        );
+    } catch (error) {
+        failure =
+            error instanceof Error &&
+            !(error instanceof TypeError) &&
+            !(error instanceof SyntaxError) &&
+            !error.message.includes(password)
+                ? error.message
+                : action === "upgrade"
+                  ? "无法确认升级结果，请先点击「检查版本」核对采集脚本。"
+                  : "未能检查采集脚本版本，请检查连接后重试。";
+    }
+    if (disposed || operation.value !== action) return;
+    // 仅重读 Agent 状态。在线或快照更新都不能代替升级接口的明确确认。
+    const current = await agentStatus(target.id).catch(() => null);
+    if (disposed || operation.value !== action) return;
+    closeSetup();
+    collectorResult.value = result;
+    if (current) {
+        setStatus(current);
+        checkInventory();
+    } else problem.value = "无法读取 Agent 连接状态，请点击「刷新状态」。";
+    collectorFailure.value = failure;
+}
+async function confirmSetup() {
+    if (!operation.value || !canSubmit.value || disposed) return;
     const repair = canRepairEmpty.value && repairEmpty.value;
     const password = setupPassword.value;
     setupPassword.value = "";
     resetSetupFeedback();
     working.value = true;
+    try {
+        if (operation.value === "setup") await configureAgent(password, repair);
+        else await confirmCollector(operation.value, password);
+    } finally {
+        working.value = false;
+    }
+}
+async function configureAgent(password: string, repair: boolean) {
+    const target = props.device;
     try {
         const status = await setupAgent(target, password, repair);
         if (disposed || props.device !== target) return;
@@ -273,8 +400,6 @@ async function confirmSetup() {
                 ? error.message
                 : "无法确认配置结果，请检查 NAS 上的启动状态后重试。";
         await checkAfterFailure(target, reason, requestErrorCode(error));
-    } finally {
-        working.value = false;
     }
 }
 function toggle() {
@@ -421,6 +546,49 @@ onUnmounted(() => {
         <p v-else-if="agent && !agent.paired && device.enabled && !canSetup">
             配置 SSH 并信任主机指纹后可一键配置，也可展开「手动配对」。
         </p>
+        <div v-if="online" class="agent-row collector">
+            <strong>采集脚本</strong>
+            <template v-if="trusted">
+                <span v-if="collectorResult" role="status">
+                    {{ collectorLabels[collectorResult.state] }}
+                    <template v-if="collectorResult.state === 'UPDATED'">
+                        · 新快照 {{ time(collectorResult.snapshotAt) }}
+                    </template>
+                </span>
+                <span v-else>适用于平台部署的 Agent</span>
+                <div class="agent-row actions">
+                    <button
+                        class="secondary"
+                        :disabled="blocked || working"
+                        aria-haspopup="dialog"
+                        @click="openCollector('check')"
+                    >
+                        检查版本
+                    </button>
+                    <button
+                        :class="{
+                            secondary:
+                                collectorResult?.state !== 'UPDATE_AVAILABLE',
+                        }"
+                        :disabled="blocked || working"
+                        aria-haspopup="dialog"
+                        @click="openCollector('upgrade')"
+                    >
+                        一键升级采集脚本
+                    </button>
+                </div>
+            </template>
+            <span v-else
+                >在平台配置 SSH 并信任主机指纹后，可检查或升级受管脚本。</span
+            >
+        </div>
+        <p v-if="collectorFailure" class="error" role="alert">
+            {{ collectorFailure }}
+        </p>
+        <details v-if="collectorResult">
+            <summary>平台采集脚本 SHA-256</summary>
+            <code class="line">{{ collectorResult.sha256 }}</code>
+        </details>
         <div v-if="expanded" class="details">
             <p>
                 设备 ID <code>{{ device.id }}</code>
@@ -494,7 +662,7 @@ onUnmounted(() => {
             @update:model-value="closeSetup"
             compact
             :busy="working"
-            :title="agent?.paired ? '重新启动 NAS Agent' : '一键配置 NAS Agent'"
+            :title="dialogTitle"
         >
             <form class="setup" @submit.prevent="confirmSetup">
                 <div
@@ -513,54 +681,93 @@ onUnmounted(() => {
                         >{{ device.username }}@{{ device.host }} ·
                         {{ device.port }}</code
                     >
-                </div>
-                <p v-if="agent?.paired">
-                    通过已信任的 SSH 连接重新启动
-                    <code>~/.sspks-agent/{{ device.id }}/</code>
-                    中的 Agent。手动配对的客户端请在 NAS 上启动。
-                </p>
-                <p v-else>
-                    通过已信任的 SSH 连接将 Agent 写入该账号的
-                    <code>~/.sspks-agent/{{ device.id }}/</code>
-                    并启动。新建的 Agent 目录自动设为 0700。NAS
-                    重启后，可在此点击「重新启动」。
-                    <strong v-if="pending">未使用的配对码将失效。</strong>
-                </p>
-                <p>
-                    Agent
-                    以普通用户身份每分钟上报只读清单，不安装套件、不提权。启动成功后将采用新快照。
-                </p>
-                <div class="agent-row">
-                    <button
-                        class="secondary"
-                        type="button"
-                        :disabled="working || blocked || !canSetup"
-                        @click="checkEnvironment"
-                    >
-                        {{ checking ? "检查中…" : "检查安装环境" }}
-                    </button>
-                    <span v-if="checked" role="status"
-                        >Python 和目录权限检查通过，未写入文件。</span
-                    >
-                    <span v-else
-                        >仅检查 Python 和目录权限，不会配对或启动。</span
+                    <code v-if="operation !== 'setup'"
+                        >SSH 指纹 {{ device.fingerprint }}</code
                     >
                 </div>
-                <p v-if="setupFailure" class="error" role="alert">
-                    {{ setupFailure }}
-                </p>
-                <label v-if="canRepairEmpty" class="repair">
-                    <input
-                        v-model="repairEmpty"
-                        type="checkbox"
-                        :disabled="working || blocked"
-                    />
-                    <span>
-                        允许将属于此 SSH 账号的空 Agent 目录权限收紧至
-                        0700，仅该账号可访问。
-                        不修改家目录、符号链接或已有文件。
-                    </span>
-                </label>
+                <template v-if="operation !== 'setup'">
+                    <p>
+                        平台通过已信任的 SSH 连接核对
+                        <code>~/.sspks-agent/{{ device.id }}/inventory.sh</code
+                        >。
+                        <template v-if="operation === 'check'">
+                            只比较脚本版本，不写入文件。
+                        </template>
+                        <template v-else>
+                            版本不同时才替换采集脚本并验证新快照。保留原有配对和清单来源。
+                        </template>
+                    </p>
+                    <p v-if="!online" class="error" role="alert">
+                        请先关闭弹窗并刷新 Agent 状态，确认在线后重试。
+                    </p>
+                    <label
+                        v-if="device.environment === 'PRODUCTION'"
+                        class="repair"
+                    >
+                        <input
+                            type="checkbox"
+                            v-model="productionConfirmed"
+                            required
+                            :disabled="working || blocked"
+                        />
+                        <span
+                            >我已核对目标，确认在此生产设备上{{
+                                operation === "check"
+                                    ? "检查版本"
+                                    : "升级采集脚本"
+                            }}。</span
+                        >
+                    </label>
+                </template>
+                <template v-else>
+                    <p v-if="agent?.paired">
+                        通过已信任的 SSH 连接重新启动
+                        <code>~/.sspks-agent/{{ device.id }}/</code>
+                        中的 Agent。手动配对的客户端请在 NAS 上启动。
+                    </p>
+                    <p v-else>
+                        通过已信任的 SSH 连接将 Agent 写入该账号的
+                        <code>~/.sspks-agent/{{ device.id }}/</code>
+                        并启动。新建的 Agent 目录自动设为 0700。NAS
+                        重启后，可在此点击「重新启动」。
+                        <strong v-if="pending">未使用的配对码将失效。</strong>
+                    </p>
+                    <p>
+                        Agent
+                        以普通用户身份每分钟上报只读清单，不安装套件、不提权。启动成功后将采用新快照。
+                    </p>
+                    <div class="agent-row">
+                        <button
+                            class="secondary"
+                            type="button"
+                            :disabled="working || blocked || !canSetup"
+                            @click="checkEnvironment"
+                        >
+                            {{ checking ? "检查中…" : "检查安装环境" }}
+                        </button>
+                        <span v-if="checked" role="status"
+                            >Python 和目录权限检查通过，未写入文件。</span
+                        >
+                        <span v-else
+                            >仅检查 Python 和目录权限，不会配对或启动。</span
+                        >
+                    </div>
+                    <p v-if="setupFailure" class="error" role="alert">
+                        {{ setupFailure }}
+                    </p>
+                    <label v-if="canRepairEmpty" class="repair">
+                        <input
+                            v-model="repairEmpty"
+                            type="checkbox"
+                            :disabled="working || blocked"
+                        />
+                        <span>
+                            允许将属于此 SSH 账号的空 Agent 目录权限收紧至
+                            0700，仅该账号可访问。
+                            不修改家目录、符号链接或已有文件。
+                        </span>
+                    </label>
+                </template>
                 <label>
                     当前工作台管理员密码
                     <input
@@ -572,21 +779,8 @@ onUnmounted(() => {
                         :disabled="working"
                     />
                 </label>
-                <button
-                    type="submit"
-                    :disabled="
-                        working || blocked || !setupPassword || !canSetup
-                    "
-                >
-                    {{
-                        working && !checking
-                            ? "正在连接并等待新快照…"
-                            : agent?.paired
-                              ? "确认重新启动"
-                              : canRepairEmpty && repairEmpty
-                                ? "收紧空目录权限并启动"
-                                : "确认配置并启动"
-                    }}
+                <button type="submit" :disabled="!canSubmit">
+                    {{ submitLabel }}
                 </button>
             </form>
         </AdminFormDialog>
@@ -660,9 +854,13 @@ onUnmounted(() => {
     border: 0;
     background: transparent;
 }
+.collector,
 .details {
     margin-top: 12px;
     border-top: 1px solid #d5e4e5;
+}
+.collector {
+    padding-top: 12px;
 }
 .details p {
     margin: 10px 0;

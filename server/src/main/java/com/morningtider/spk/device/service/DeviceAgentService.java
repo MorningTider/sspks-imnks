@@ -2,6 +2,7 @@ package com.morningtider.spk.device.service;
 
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
 import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
+import com.morningtider.spk.device.dto.DeviceCollectorDto;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.terminal.dto.TerminalDto.Authorization;
 import java.util.List;
@@ -17,6 +18,20 @@ public interface DeviceAgentService {
      * @return 已脱敏状态
      */
     DeviceAgentStatusDto status(String id);
+
+    /**
+     * 对在线受管 Agent 检查脚本内容，或在授权后更新至平台内置版本。
+     *
+     * @param id 设备标识
+     * @param actor 当前工作台账号
+     * @param authorization 重新认证和目标确认
+     * @param upgrade 是否允许替换有差异的脚本
+     * @return 操作结果与清单时间
+     */
+    DeviceCollectorDto collector(String id,
+        String actor,
+        Authorization authorization,
+        boolean upgrade);
 
     /**
      * 通过已信任的 SSH 连接配置采集程序，确认首次上报后才返回。

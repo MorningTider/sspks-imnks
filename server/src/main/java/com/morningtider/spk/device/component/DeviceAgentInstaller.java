@@ -3,6 +3,7 @@ package com.morningtider.spk.device.component;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.device.dto.DeviceCollectorDto.State;
 import com.morningtider.spk.device.entity.DeviceDo;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
@@ -15,11 +16,14 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
@@ -107,18 +111,74 @@ public class DeviceAgentInstaller {
         if (repairEmpty && !code.isEmpty()) {
             config.put("repairEmpty", true);
         }
+        int status = execute(target, source.installer(), "install", config);
+        if (status != 0) throw new DeviceException(error(status));
+    }
+
+    /**
+     * 只允许内置采集脚本。比对时仅发送目标摘要和身份信息，升级不签发新的配对码。
+     *
+     * @param target 经管理员重新确认的设备
+     * @param upgrade 是否允许替换不同版本
+     * @return 设备执行结果和当前平台脚本摘要，成功升级仍需复核回连
+     */
+    public CollectorResult collector(DeviceDo target, boolean upgrade) {
+        try {
+            String inventory = script("inventory.sh");
+            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(inventory.getBytes(StandardCharsets.UTF_8)));
+            ObjectNode config = json
+                .createObjectNode()
+                .put("device", target.getId())
+                .put("url", root(endpoint))
+                .put("sha256", digest)
+                .put("upgrade", upgrade);
+            if (upgrade) {
+                config
+                    .put("inventory", inventory)
+                    .put("agent", script("sspks_agent.py"));
+            }
+            int status = execute(target,
+                script("setup_agent.py"),
+                "collector",
+                config);
+            if (status == 0) return new CollectorResult(State.CURRENT, digest);
+            if (!upgrade && status == 32) return new CollectorResult(State.UPDATE_AVAILABLE,
+                digest);
+            if (upgrade && status == 33) return new CollectorResult(State.UPDATED,
+                digest);
+            throw new DeviceException(switch (status) {
+                    case 34 -> DeviceErrorCode.COLLECTOR_UNMANAGED;
+                    case 35 -> DeviceErrorCode.COLLECTOR_RESTORED;
+                    case 36 -> DeviceErrorCode.COLLECTOR_RECOVERY;
+                    case 37 -> DeviceErrorCode.SETUP_BUSY;
+                    case -1, 32, 33 -> DeviceErrorCode.COLLECTOR_UNCONFIRMED;
+                    default -> error(status);
+                });
+        } catch (IOException | NoSuchAlgorithmException failure) {
+            throw new DeviceException(DeviceErrorCode.SETUP_FAILED, failure);
+        }
+    }
+
+    private int execute(DeviceDo target,
+        String installer,
+        String action,
+        ObjectNode config) {
         try {
             String encoded = Base64.getEncoder().encodeToString(json.writeValueAsBytes(config));
-            byte[] input = (source.installer() +
-                "\ninstall('" +
+            byte[] input = (installer +
+                "\n" +
+                action +
+                "('" +
                 encoded +
                 "')\n").getBytes(StandardCharsets.UTF_8);
-            int status = ssh.installAgent(target, input);
-            if (status != 0) throw new DeviceException(error(status));
+            return ssh.installAgent(target, input);
         } catch (JsonProcessingException failure) {
             throw new DeviceException(DeviceErrorCode.SETUP_FAILED, failure);
         }
     }
+
+    /** SSH 比对或替换结果，仅含约定状态和平台版本摘要。 */
+    public record CollectorResult(State state, String sha256) {}
 
     private static String script(String name) throws IOException {
         return new ClassPathResource("device/" + name).getContentAsString(StandardCharsets.UTF_8);

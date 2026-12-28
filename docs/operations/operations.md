@@ -123,6 +123,7 @@ export PLATFORM_ORIGIN="${PLATFORM_ORIGIN:?请填写当前下载链接的协议�
 
 - 访问 `/api/health`，再打开网页目录和 `/#admin`。重启会使原会话失效，请重新登录。
 - 核对「运行监控」和「调度任务」。确认执行端在线、节点能力符合配方、下一次触发时刻符合时区。
+- 平台升级不会改写 NAS Agent。对一键配置的设备，在「群晖服务器」详情中[检查版本，按需升级采集脚本](../verification/device-agent.md#更新监控采集脚本)，核对新快照。
 - 从 NAS 路径核对[目录、下载和续传](../platform/publishing.md#验证目录和下载)。使用第三方聚合时重新预览，内存中的备用目录不会随重启保留。
 - 旧地址需要继续提供下载时，可参考 [Nginx 子路径配置](../../deploy/nginx/nginx-public-source.conf)。等新地址实际可达后再切换对外链接。
 

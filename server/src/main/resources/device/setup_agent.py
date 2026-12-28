@@ -1,7 +1,9 @@
-"""Via trusted SSH stdin only. The server appends check(device) or install(base64_json)."""
+"""Via trusted SSH stdin only. The server appends check(device), install(...) or collector(...)."""
 import base64
+import contextlib
 import errno
 import fcntl
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -75,7 +77,7 @@ def secure_empty(path, info, parent, is_base, allowed):
         os.close(fd)
 
 
-def state_directory(device, create=False, repair_empty=False):
+def state_directory(device, create=False, repair_empty=False, read_only=False):
     if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", device):
         raise SystemExit(12)
     home = Path(os.environ.get("HOME", ""))
@@ -100,6 +102,8 @@ def state_directory(device, create=False, repair_empty=False):
         try:
             info = path.lstat()
         except FileNotFoundError:
+            if read_only:
+                return None
             writable(path.parent)
             if not create:
                 return None
@@ -120,7 +124,8 @@ def state_directory(device, create=False, repair_empty=False):
         if not os.access(path, os.X_OK):
             raise SystemExit(25)
         parent = info
-    writable(directory)
+    if not read_only:
+        writable(directory)
     return directory
 
 
@@ -143,6 +148,13 @@ def replace(path, text):
         Path(temporary).unlink(missing_ok=True)
 
 
+def load_agent(program):
+    spec = importlib.util.spec_from_file_location("sspks_agent", program)
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+    return agent
+
+
 def configure(data, directory, runner):
     program = directory / "sspks_agent.py"
     current = directory / "agent.json"
@@ -152,9 +164,7 @@ def configure(data, directory, runner):
         raise SystemExit(12)
     replace(program, data["agent"])
     replace(directory / "inventory.sh", data["inventory"])
-    spec = importlib.util.spec_from_file_location("sspks_agent", program)
-    agent = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(agent)
+    agent = load_agent(program)
     try:
         agent.endpoint(config)
         with agent.locked(directory):
@@ -241,3 +251,197 @@ def install(encoded):
             configure(data, directory, lock.fileno())
     except OSError as error:
         raise SystemExit(storage_error(error))
+
+
+def private_file(path, stream=None):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise SystemExit(29)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise SystemExit(23)
+    if info.st_uid != os.getuid():
+        raise SystemExit(24)
+    if info.st_mode & 0o7077 or not info.st_mode & stat.S_IRUSR:
+        raise SystemExit(11)
+    if stream is not None and not os.path.samestat(info, os.fstat(stream.fileno())):
+        raise SystemExit(34)
+    return info
+
+
+@contextlib.contextmanager
+def open_private(path):
+    before = private_file(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not os.path.samestat(before, private_file(path, stream)):
+            raise SystemExit(34)
+        yield stream
+
+
+def pairing(data, directory, runner, lock):
+    # All file operations are relative to the pinned device directory. Recheck its
+    # public name and the two live locks before sending credentials or publishing.
+    if state_directory(data["device"], read_only=True) != directory or not directory.samefile("."):
+        raise SystemExit(34)
+    private_file(Path(".lock"), lock)
+    private_file(Path(".runner"), runner)
+    try:
+        fcntl.flock(runner, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        pass  # Only an exclusive lock held by the existing runner qualifies.
+    else:
+        raise SystemExit(34)
+    if os.path.lexists("pending.json"):
+        raise SystemExit(34)
+    private_file(Path("sspks_agent.py"))
+    with open_private(Path("agent.json")) as current:
+        state = json.load(current)
+    if (not isinstance(state, dict) or state.get("device") != data["device"]
+            or state.get("url") != data["url"] or not isinstance(state.get("token"), str)
+            or not re.fullmatch(r"agent_[A-Za-z0-9_-]{43}", state["token"])):
+        raise SystemExit(12)
+    if state.get("ca") is not None:
+        if state["ca"] != str(directory / "ca.pem"):
+            raise SystemExit(12)
+        private_file(Path("ca.pem"))
+        state["ca"] = "ca.pem"
+    return state
+
+
+def fingerprint(path):
+    digest = hashlib.sha256()
+    with open_private(path) as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+        return private_file(path, stream), digest.hexdigest()
+
+
+def check_resources(body):
+    # The report endpoint accepts legacy inventory without this optional row.
+    # A new collector must emit the row even if individual counters are missing.
+    rows = body["inventory"].splitlines()
+    if len(rows) < 5 or rows[-1] != "END" or any(row.startswith("RESOURCES|") for row in rows[:-2]):
+        raise SystemExit(35)
+    fields = rows[-2].split("|")
+    decimal = r"[0-9]{1,9}(?:\.[0-9]{1,6})?"
+    formats = (decimal, r"[0-9]{1,15}", r"[0-9]{1,15}", decimal, r"[0-9]{1,12}")
+    if (len(fields) != 6 or fields[0] != "RESOURCES"
+            or any(value and not re.fullmatch(pattern, value) for value, pattern in zip(fields[1:], formats))):
+        raise SystemExit(35)
+
+
+def publish(candidate, staged, original, verify):
+    target, backup = Path("inventory.sh"), Path(".inventory.sh.previous")
+    # Keep the old inode and its permissions recoverable, even if rollback fails.
+    os.link(target, backup, follow_symlinks=False)
+    try:
+        if not os.path.samestat(backup.lstat(), original) or not os.path.samestat(target.lstat(), original):
+            raise SystemExit(36)
+        os.replace(candidate, target)
+        verify(target, staged)
+        backup.unlink()
+    except (Exception, SystemExit):
+        try:
+            current = target.lstat()
+            if not os.path.samestat(backup.lstat(), original):
+                return 36
+            if os.path.samestat(current, staged):
+                os.replace(backup, target)
+            elif os.path.samestat(current, original):
+                backup.unlink()
+            else:
+                return 36  # Never clobber another writer's file.
+            if not os.path.samestat(target.lstat(), original):
+                return 36
+        except OSError:
+            return 36
+        return 35
+    return 33
+
+
+def upgrade_collector(data, active_pairing, state, original, old_digest):
+    target = Path("inventory.sh")
+
+    def verify(path, expected):
+        info, digest = fingerprint(path)
+        if (not os.path.samestat(info, expected) or info.st_mode != original.st_mode
+                or digest != data["sha256"] or active_pairing() != state):
+            raise SystemExit(35)
+
+    writable(Path("."))
+    with tempfile.TemporaryDirectory(dir=".") as temporary:
+        program = Path(temporary) / "sspks_agent.py"
+        candidate = program.with_name("inventory.sh")
+        source = data["agent"].encode("utf-8")
+        with program.open("xb") as stream:
+            stream.write(source)
+        with candidate.open("xb") as stream:
+            stream.write(data["inventory"].encode("utf-8"))
+            stream.flush()
+            os.fchmod(stream.fileno(), stat.S_IMODE(original.st_mode))
+            os.fsync(stream.fileno())
+        staged = private_file(candidate)
+        try:
+            verify(candidate, staged)
+            # Import only the bundled client from the new private directory.
+            # The running client collects before taking .lock, so keep even a
+            # locally valid candidate out of its path until HTTPS acknowledges it.
+            if fingerprint(program)[1] != hashlib.sha256(source).hexdigest():
+                return 35
+            agent = load_agent(program)
+            body = agent.collect()
+            check_resources(body)
+            verify(candidate, staged)
+            agent.send(state, "report", body, state["token"])
+            verify(candidate, staged)
+            current, digest = fingerprint(target)
+            if (not os.path.samestat(current, original) or current.st_mode != original.st_mode
+                    or digest != old_digest):
+                return 35
+        except (Exception, SystemExit):
+            return 35
+        # Leave the short rename/restore section outside the network timeout.
+        signal.alarm(0)
+        return publish(candidate, staged, original, verify)
+
+
+def collector(encoded):
+    """Check the managed script by digest, or install a validated update in place."""
+    for signum in (signal.SIGALRM, signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, timeout)
+    signal.alarm(95)
+    os.umask(0o077)
+    try:
+        data = json.loads(base64.b64decode(encoded, validate=True))
+        if type(data["upgrade"]) is not bool or not re.fullmatch(r"[0-9a-f]{64}", data["sha256"]):
+            raise SystemExit(12)
+        directory = state_directory(data["device"], read_only=True)
+        if directory is None:
+            raise SystemExit(34)
+        os.chdir(directory)
+        with open_private(Path(".runner")) as runner, open_private(Path(".lock")) as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit(37)
+            if os.path.lexists(".inventory.sh.previous"):
+                raise SystemExit(36)
+
+            def active_pairing():
+                return pairing(data, directory, runner, lock)
+
+            state = active_pairing()
+            original, digest = fingerprint(Path("inventory.sh"))
+            if digest == data["sha256"]:
+                return
+            if not data["upgrade"]:
+                raise SystemExit(32)
+            if not isinstance(data["agent"], str) or not isinstance(data["inventory"], str):
+                raise SystemExit(12)
+            raise SystemExit(upgrade_collector(data, active_pairing, state, original, digest))
+    except FileNotFoundError:
+        raise SystemExit(34)
+    except OSError as error:
+        raise SystemExit(storage_error(error))
+    except (KeyError, ValueError, TypeError):
+        raise SystemExit(12)

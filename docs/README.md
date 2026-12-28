@@ -36,7 +36,7 @@
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](platform/source-policy.md) · [比较两个 SPK](platform/artifact-diff.md) |
 | 构建与上游 | 多架构组包、运行依赖 | [多架构统一发布](platform/multi-architecture.md) · [发布前依赖检查](platform/dependency-availability.md) · [测试机安装计划和回退](verification/test-plan.md) |
 | 设备管理 | 验收任务 | [流水线实机验收和审批](verification/acceptance-workflow.md) · [隔离测试机执行器](verification/nas-execution.md) · [菜单可见性](verification/menu-verification.md) |
-| 设备管理 | 群晖服务器 → 服务器详情 | [设备连接与同步](verification/device-connection.md) · [Agent 一键配置与手动配对](verification/device-agent.md) · [套件清单、预检和命令行](verification/device-preflight.md) |
+| 设备管理 | 群晖服务器 → 服务器详情 | [设备连接与同步](verification/device-connection.md) · [Agent 一键配置与手动配对](verification/device-agent.md) · [检查和升级采集脚本](verification/device-agent.md#更新监控采集脚本) · [套件清单、预检和命令行](verification/device-preflight.md) |
 | 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](verification/lifecycle.md) · [迁移已有组包修订](verification/lifecycle-migration.md) · [声明式数据库升级验收](verification/schema-verification.md) · [四个项目的升级风险](verification/upgrade-risk-review.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](platform/sources.md) · [健康检查](platform/feed-health.md) |
 | 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](projects/workflow-library.md) · [Git 导入、同步与冲突处理](projects/workflow-git.md) |

@@ -10,6 +10,7 @@ import com.morningtider.spk.device.component.DsmInventory;
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
 import com.morningtider.spk.device.dto.DeviceAgentRevoked;
 import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
+import com.morningtider.spk.device.dto.DeviceCollectorDto;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.entity.DeviceAgentDo;
@@ -95,21 +96,93 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
             agent.getRotatedAt());
     }
 
+    private DeviceDo authorizeMaintenance(String id,
+        String actor,
+        Authorization authorization) {
+        DeviceDo target = targets.selectById(id);
+        if (!sshAuthorization.authorized(actor, target, authorization, false)) throw new DeviceException(DeviceErrorCode.SETUP_DENIED);
+        return target;
+    }
+
+    private void checkRevision(String id, long revision) {
+        DeviceDo current = targets.selectById(id);
+        if (current == null || current.getRevision() != revision) throw new DeviceException(DeviceErrorCode.CHANGED);
+    }
+
+    @Override
+    public DeviceCollectorDto collector(String id,
+        String actor,
+        Authorization authorization,
+        boolean upgrade) {
+        DeviceDo target = authorizeMaintenance(id, actor, authorization);
+        long revision = target.getRevision();
+        if (!configuring.add(id)) throw new DeviceException(DeviceErrorCode.SETUP_BUSY);
+        try {
+            DeviceAgentDo before = records.selectById(id);
+            if (before == null ||
+                before.getTokenDigest() == null ||
+                !fresh(before.getLastSeenAt(), System.currentTimeMillis())) {
+                throw new DeviceException(DeviceErrorCode.COLLECTOR_OFFLINE);
+            }
+            checkRevision(id, revision);
+            if (!targets.availableForMaintenance(id)) throw new DeviceException(DeviceErrorCode.COLLECTOR_OCCUPIED);
+            // 设备会在 SSH 调用期间通过原配对提交清单，不能持有数据库写锁。
+            long started = System.currentTimeMillis();
+            DeviceAgentInstaller.CollectorResult result = installer.collector(target,
+                upgrade);
+            checkRevision(id, revision);
+            DeviceAgentDo after = records.selectById(id);
+            if (after == null ||
+                !Objects.equals(after.getPairedAt(), before.getPairedAt()) ||
+                after.getTokenDigest() == null) {
+                throw new DeviceException(DeviceErrorCode.CHANGED);
+            }
+            if (result.state() == DeviceCollectorDto.State.UPDATED) {
+                verifyCollectorReport(before, after, started);
+            }
+            return new DeviceCollectorDto(result.state(),
+                result.sha256(),
+                after.getSnapshotAt());
+        } finally {
+            configuring.remove(id);
+        }
+    }
+
+    private void verifyCollectorReport(DeviceAgentDo before,
+        DeviceAgentDo after,
+        long started) {
+        if (after.getLastSeenAt() == null ||
+            after.getLastSeenAt() < started ||
+            !fresh(after.getSnapshotAt(), System.currentTimeMillis()) ||
+            (before.getSnapshotAt() != null &&
+                after.getSnapshotAt() <= before.getSnapshotAt()) ||
+            after.getSnapshotJson() == null) {
+            throw new DeviceException(DeviceErrorCode.COLLECTOR_UNCONFIRMED);
+        }
+        try {
+            if (json
+                    .readValue(after.getSnapshotJson(), DeviceSnapshotDto.class)
+                    .resources() == null) {
+                throw new DeviceException(DeviceErrorCode.COLLECTOR_UNCONFIRMED);
+            }
+        } catch (JsonProcessingException e) {
+            throw new DeviceException(DeviceErrorCode.COLLECTOR_UNCONFIRMED, e);
+        }
+    }
+
     @Override
     public DeviceAgentStatusDto setup(String id,
         String actor,
         Authorization authorization,
         boolean repairEmpty) {
-        DeviceDo target = targets.selectById(id);
-        if (!sshAuthorization.authorized(actor, target, authorization, false)) throw new DeviceException(DeviceErrorCode.SETUP_DENIED);
+        DeviceDo target = authorizeMaintenance(id, actor, authorization);
         if (!configuring.add(id)) throw new DeviceException(DeviceErrorCode.SETUP_BUSY);
         try {
             DeviceAgentStatusDto before = status(id);
             if (before.online()) throw new DeviceException(DeviceErrorCode.SETUP_RUNNING);
             if (repairEmpty && before.paired()) throw new DeviceException(DeviceErrorCode.SETUP_DENIED);
             DeviceAgentInstaller.Source source = installer.prepare();
-            DeviceDo current = targets.selectById(id);
-            if (current == null || current.getRevision() != target.getRevision()) throw new DeviceException(DeviceErrorCode.CHANGED);
+            checkRevision(id, target.getRevision());
             // 回调需要独立消耗配对码和写入快照，等待 SSH 时不得持有数据库事务。
             String code = before.paired() ? "" : issueCode(id).code();
             try {
