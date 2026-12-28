@@ -24,6 +24,7 @@ import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInventoryDto;
 import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
+import com.morningtider.spk.device.dto.DeviceResourcesDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.entity.DeviceDo;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
@@ -52,6 +53,7 @@ import org.springframework.test.context.support.DependencyInjectionTestExecution
 import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -323,6 +325,76 @@ class DeviceApiTest {
     }
 
     @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void resourceTrendFollowsCommittedInventoryOnlyAndIsolatedSources() throws Exception {
+        String id = create("telemetry.example");
+        String other = create("second.example");
+        String path = BASE + "/" + id;
+        String proof = AgentCredential.digest("agent_" + "c".repeat(43));
+        long at = System.currentTimeMillis() - 90000;
+        String sample =
+            "DSM|synology_rtd1296_220j|7.2-64570\nSPACE|1000\nPORTS|1\nRESOURCES|25|8192|2048|1.25|90\nEND\n";
+        List<String> capabilities = List.of("heartbeat", "inventory-v1");
+        try {
+            service.trust(id, PIN);
+            agents.pair(id,
+                AgentCredential.digest(agents.issue(id).code()),
+                proof);
+            agents.report(id, proof, capabilities, at, sample);
+            assertFalse(detail(id).has("resourceTrend"));
+            assertTrue(detail(id).get("snapshot").isNull());
+            agents.sync(id);
+            agents.sync(id);
+            agents.report(id, proof, List.of("heartbeat"), null, null);
+            assertEquals(1, detail(id).get("resourceTrend").size());
+            for (int i = 1; i <= 60; i++) {
+                agents.report(id, proof, capabilities, at + i * 1000L, sample);
+            }
+            JsonNode current = detail(id);
+            assertEquals(60, current.get("resourceTrend").size());
+            assertEquals(at + 1000,
+                current.at("/resourceTrend/0/sampledAt").asLong());
+            assertEquals(at + 60000,
+                current.at("/resourceTrend/59/sampledAt").asLong());
+            assertEquals(1024000L,
+                current.at("/resourceTrend/59/freeBytes").asLong());
+            assertEquals(25.0,
+                current.at("/snapshot/resources/cpuPercent").asDouble());
+            assertEquals(current.at("/snapshot/resources"),
+                current.at("/resourceTrend/59/resources"));
+            assertFalse(detail(other).has("resourceTrend"));
+            assertEquals(current, detail(id));
+            service.sync(id);
+            JsonNode sshReading = detail(id);
+            assertEquals("SSH", sshReading.at("/snapshot/source").asText());
+            assertEquals(1, sshReading.get("resourceTrend").size());
+            assertEquals(12.5,
+                sshReading
+                    .at("/resourceTrend/0/resources/cpuPercent")
+                    .asDouble());
+            ssh.error = DeviceErrorCode.AUTH;
+            service.sync(id);
+            assertEquals(sshReading.get("resourceTrend"),
+                detail(id).get("resourceTrend"));
+            success(put(path), config("moved.example"));
+            assertFalse(detail(id).has("resourceTrend"));
+            assertTrue(detail(id).at("/snapshot/resources").isNull());
+            service.sync(id);
+            assertFalse(detail(id).has("resourceTrend"));
+            assertTrue(detail(id).at("/snapshot/resources").isNull());
+            success(put(path), config("moved.example").put("enabled", false));
+            assertFalse(detail(id).has("resourceTrend"));
+        } finally {
+            service.delete(id);
+            service.delete(other);
+        }
+    }
+
+    private JsonNode detail(String id) throws Exception {
+        return success(get(BASE + "/" + id), json.createObjectNode());
+    }
+
+    @Test
     void manualSshFinishesAcrossAgentRefreshAndKeepsConcurrentSampleOnFailure() throws Exception {
         String id = create("nas.example");
         service.trust(id, PIN);
@@ -490,7 +562,9 @@ class DeviceApiTest {
                             "Suite",
                             "1.2-3",
                             "RUNNING",
-                            List.of(80)))));
+                            List.of(80))),
+                    "SSH",
+                    new DeviceResourcesDto(12.5, 2097152L, 1048576L, 0.25, 90L)));
         }
     }
 }

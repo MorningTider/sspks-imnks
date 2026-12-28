@@ -3,11 +3,13 @@ package com.morningtider.spk.device.controller;
 import com.morningtider.spk.acceptance.execution.AgentBridge;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.device.component.DeviceResourceHistory;
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
 import com.morningtider.spk.device.dto.DeviceAgentStatusDto;
 import com.morningtider.spk.device.dto.DeviceDto;
 import com.morningtider.spk.device.dto.DeviceInputDto;
 import com.morningtider.spk.device.dto.DeviceProbeDto;
+import com.morningtider.spk.device.dto.DeviceResourceSampleDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.service.DeviceAgentService;
 import com.morningtider.spk.device.service.DeviceService;
@@ -44,6 +46,9 @@ public class DeviceController {
 
     @Resource
     private DeviceService devices;
+
+    @Resource
+    private DeviceResourceHistory resources;
 
     @Resource
     private DeviceAgentService agents;
@@ -170,11 +175,12 @@ public class DeviceController {
      * 读取单台设备已采用的清单，不发起采集或切换采集通道。
      *
      * @param id 设备标识
-     * @return 与列表相同的脱敏设备信息
+     * @return 脱敏设备信息及已采用清单的近期资源读数
      */
     @GetMapping("/{id}")
     public Result<DeviceVo> detail(@PathVariable String id) {
-        return ResultUtils.success(view(devices.get(id)));
+        DeviceDto device = devices.get(id);
+        return ResultUtils.success(view(device, resources.recent(device)));
     }
 
     /**
@@ -268,6 +274,10 @@ public class DeviceController {
     }
 
     private DeviceVo view(DeviceDto d) {
+        return view(d, List.of());
+    }
+
+    private DeviceVo view(DeviceDto d, List<DeviceResourceSampleDto> trend) {
         DeviceSnapshotDto s = d.snapshot();
         DeviceSnapshotVo snapshot =
             s == null
@@ -287,7 +297,10 @@ public class DeviceController {
                                   p.status(),
                                   p.ports()))
                           .toList(),
-                      s.source());
+                      s.source(),
+                      d.enabled() && d.lastAttemptAt() != null
+                          ? s.resources()
+                          : null);
         return new DeviceVo(d.id(),
             d.name(),
             d.environment(),
@@ -313,6 +326,7 @@ public class DeviceController {
                     ? "AGENT"
                     : "UNPAIRED"
                 : "SSH",
-            snapshot);
+            snapshot,
+            trend);
     }
 }

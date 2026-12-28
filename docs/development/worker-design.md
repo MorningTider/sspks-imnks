@@ -53,6 +53,14 @@ sequenceDiagram
 
 查看[池管理接口](../../server/src/main/java/com/morningtider/spk/build/controller/WorkerPoolController.java)、[主机上报接口](../../server/src/main/java/com/morningtider/spk/build/controller/PoolManagerController.java)、[执行接口](../../server/src/main/java/com/morningtider/spk/build/controller/BuildWorkerController.java)和[实例表更新条件](../../server/src/main/resources/mapper/build/WorkerPoolMapper.xml)。
 
+## 进程采样
+
+每个 Worker 在自己的解释器内维护两次采样之间的进程 CPU 时间与单调时钟差值，两者相除再乘 100 得到 CPU 百分比。第一次预检从采样器初始化开始计时，单个逻辑核满载为 100%。Linux 读取 `/proc/self/status` 的 `VmRSS`，macOS 读取 Mach 的 `resident_size`，统一上报字节。两项只覆盖 Python 执行进程本身，排除子进程和容器。主机与 Docker 统计仍可跨实例共享缓存，进程读数只保存在本实例中。
+
+受管、固定池和独立 HTTP Worker 在预检及有效构建心跳中附带可选的 `processSample` 表单字段。它与 `resources` 分开，旧服务可以忽略。执行中由采样线程准备数据，续租线程每份最多取一次，超过 30 秒的待发送读数丢弃。本机模式将同样的 JSON 原子发布为 `process.json`，服务端读取时移走。某项无法采集则传 `null`，两项都缺失则不发。无效进程样本不阻塞预检、续租或排空，也不改变任务准入。
+
+`GET /api/admin/builds/workers` 按认证身份返回升序的 `processTrend`。每个点包含平台接收时间 `at`（毫秒）、`cpuPercent` 和 `rssBytes`。同一分钟保留最新点，末项就是最近一次进程读数。没有新读数的心跳只更新在线状态，超过 90 秒的读数按过期处理。每个身份在内存中最多保存 60 个有采样的分钟，不填补缺口，不写数据库。注销受管身份或平台重启会清空趋势。旧版 Worker 仍能执行任务，升级后才会产生新读数。
+
 ## 平台怎样确定本轮数量
 
 1. **核对实况。** 在写事务内同步 PID、失败、租约和排空进度。管理器心跳超过 45 秒未更新时，受管身份不能申请新任务。恢复后重新计算持续排队时间。
@@ -86,6 +94,7 @@ sequenceDiagram
 
 ## 如何验证一次变更
 
+- [进程采样测试](../../worker/tests/test_worker_monitor.py)覆盖 RSS、CPU 时间差、缺测与旧协议重试。[节点监控测试](../../server/src/test/java/com/morningtider/spk/build/component/BuildEnvironmentMonitorTest.java)核对同机不同身份、时间戳和容量上限。[本机交换测试](../../server/src/test/java/com/morningtider/spk/build/scheduling/PythonResourceSampleTest.java)验证读数只消费一次。
 - [池 HTTP 回归](../../server/src/test/java/com/morningtider/spk/build/ManagedPoolHttpTest.java)覆盖从零启动、跨主机拒绝、资源压力、启动退避、策略冲突和退出后注销。[需求预测测试](../../server/src/test/java/com/morningtider/spk/build/WorkerPoolDemandTest.java)覆盖预热、架构匹配和跨池额度。
 - [进程测试](../../worker/tests/test_managed_pool.py)覆盖目录锁、子进程异常和清理。[缓存测试](../../worker/tests/test_shared_cache.py)检查并发写入与共享资源保留。
 - 实机复核用独立测试库和回环端口。固定平台 PID，记录管理器 PID 与每次实例身份。在零常驻时提交一个可用的镜像预热任务，等它完成并缩回零。把常驻调成 2，再降为 1，最后排空。应能看到不同 PID、不同实例身份、退出后身份注销及清理完成。

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { usePolling } from "../utils/useRefreshInterval";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import {
@@ -13,6 +14,8 @@ const props = defineProps<{
     project: string;
     run: string;
     state: WorkflowRun["state"];
+    refreshSeconds: number;
+    changed: number;
 }>();
 const rows = ref<WorkflowNotificationDelivery[]>([]);
 const error = ref("");
@@ -29,22 +32,11 @@ const recipient = ref("");
 const resending = ref(false);
 const retryError = ref("");
 const notice = ref("");
-let timer: ReturnType<typeof setTimeout>;
 let disposed = false;
 let refreshing = false;
 
-function planRefresh() {
-    if (disposed || document.visibilityState !== "visible") return;
-    const terminal = ["FAILED", "SUCCEEDED", "CANCELLED"].includes(props.state);
-    const sending = rows.value.some(
-        (row) => row.state === "QUEUED" || row.state === "SENDING",
-    );
-    timer = setTimeout(refresh, terminal && !sending ? 30000 : 8000);
-}
-
 async function refresh() {
     if (refreshing || disposed) return;
-    clearTimeout(timer);
     refreshing = true;
     try {
         const records = await listWorkflowNotificationDeliveries(
@@ -58,13 +50,7 @@ async function refresh() {
         if (!disposed) error.value = "无法读取通知投递记录。";
     } finally {
         refreshing = false;
-        planRefresh();
     }
-}
-
-function onVisibility() {
-    clearTimeout(timer);
-    if (document.visibilityState === "visible") void refresh();
 }
 
 function openRetry(row: WorkflowNotificationDelivery) {
@@ -97,14 +83,14 @@ async function retry() {
     }
 }
 
-onMounted(() => {
-    refresh();
-    document.addEventListener("visibilitychange", onVisibility);
-});
+onMounted(refresh);
+usePolling(
+    computed(() => props.refreshSeconds),
+    refresh,
+);
+watch(() => props.changed, refresh);
 onUnmounted(() => {
     disposed = true;
-    clearTimeout(timer);
-    document.removeEventListener("visibilitychange", onVisibility);
 });
 </script>
 

@@ -8,6 +8,7 @@ import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.ProcessSample;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
@@ -89,6 +90,7 @@ public class BuildWorkerController {
      * @param dockerCacheBytes 构建缓存占用估值
      * @param dockerReclaimableBytes 构建缓存预计可回收量
      * @param resources 主机和 Docker 实时采样，旧客户端可省略
+     * @param processSample 执行进程的 CPU 和常驻内存，可省略
      * @param principal 通过节点认证的执行账号
      * @return 报告确认
      */
@@ -104,6 +106,7 @@ public class BuildWorkerController {
         @RequestParam(required = false) Long dockerCacheBytes,
         @RequestParam(required = false) Long dockerReclaimableBytes,
         @RequestParam(required = false) String resources,
+        @RequestParam(required = false) String processSample,
         Principal principal) {
         DockerUsage docker =
             dockerStatus == null &&
@@ -124,7 +127,8 @@ public class BuildWorkerController {
                 availableMemoryBytes,
                 minimumAvailableMemoryBytes,
                 docker,
-                Resources.parse(resources)));
+                Resources.parse(resources)),
+            ProcessSample.parse(processSample));
         return ResultUtils.success();
     }
 
@@ -282,6 +286,7 @@ public class BuildWorkerController {
      * @param phase 正在执行的阶段，旧 Worker 可省略
      * @param logTail 最近的脱敏日志片段
      * @param resources 运行中的主机和本租约任务采样
+     * @param processSample 本次心跳新取得的执行进程采样，可省略
      * @param principal 已认证的节点账号
      * @return 心跳确认
      */
@@ -291,12 +296,16 @@ public class BuildWorkerController {
         @RequestParam(required = false) String phase,
         @RequestParam(required = false) String logTail,
         @RequestParam(required = false) String resources,
+        @RequestParam(required = false) String processSample,
         Principal principal) {
         String scoped = WorkerLease.scope(principal.getName(), leaseId);
         Resources sample = Resources.parse(resources);
         String visible = buildTaskService.heartbeat(id, scoped, phase, logTail);
         if (phase != null) logStream.publish(id, phase, visible, false);
-        environmentMonitor.active(principal.getName(), id, sample);
+        environmentMonitor.active(principal.getName(),
+            id,
+            sample,
+            ProcessSample.parse(processSample));
         if (sample != null) admission.sample(id, scoped, sample);
         return ResultUtils.success();
     }

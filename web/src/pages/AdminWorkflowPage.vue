@@ -9,6 +9,8 @@ import { nodeFailureHint, traceNodeId } from "../utils/workflowTrace";
 import { formatDateTime } from "../utils/dateTime";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
+import RefreshInterval from "../components/RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import WorkflowPackageVersionFields from "../components/WorkflowPackageVersionFields.vue";
 import WorkflowChangelogFields from "../components/WorkflowChangelogFields.vue";
 import WorkflowChildRuns from "../components/WorkflowChildRuns.vue";
@@ -2856,43 +2858,30 @@ onMounted(async () => {
 
 watch(projectId, (id) => emit("editorState", Boolean(id)));
 
-watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
-    if (!id || !currentRun) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    let polling = false;
-    async function poll() {
-        if (!active || polling || document.visibilityState !== "visible")
-            return;
-        polling = true;
-        try {
-            await refreshRun(id);
-        } catch {
-            if (active && projectId.value === id)
-                historyError.value = "刷新运行状态失败。";
-        } finally {
-            polling = false;
-            if (active) schedule();
-        }
+const interval = useRefreshInterval("workflow-runs", 8);
+const refreshingRun = ref(false);
+async function refreshSelectedRun() {
+    const id = projectId.value;
+    const currentRun = runId.value;
+    if (!id || !currentRun || busy.value || refreshingRun.value) return;
+    refreshingRun.value = true;
+    try {
+        await refreshRun(id);
+    } catch {
+        if (projectId.value === id && runId.value === currentRun)
+            historyError.value = "刷新运行状态失败。";
+    } finally {
+        refreshingRun.value = false;
     }
-    function schedule() {
-        const terminal = ["SUCCEEDED", "FAILED", "CANCELLED"].includes(
-            selectedRun.value?.state ?? "",
-        );
-        timer = setTimeout(poll, terminal ? 30000 : 3000);
-    }
-    function visibilityChanged() {
-        clearTimeout(timer);
-        if (document.visibilityState === "visible") void poll();
-    }
-    schedule();
-    document.addEventListener("visibilitychange", visibilityChanged);
-    onCleanup(() => {
-        active = false;
-        clearTimeout(timer);
-        document.removeEventListener("visibilitychange", visibilityChanged);
-    });
-});
+}
+function refreshRunView() {
+    historyChanged.value++;
+    void refreshSelectedRun();
+}
+usePolling(
+    computed(() => (selectedRun.value ? interval.value : 0)),
+    refreshSelectedRun,
+);
 </script>
 
 <template>
@@ -2959,10 +2948,12 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
         :title="(historyProject?.name ?? '') + ' · 执行记录'"
         wide
     >
+        <RefreshInterval v-model="interval" />
         <WorkflowRunHistory
             v-if="listHistoryOpen && historyProject"
             :project-id="historyProject.id"
             :labels="labels"
+            :refresh-seconds="interval"
             @track="trackListRun"
         />
     </AdminFormDialog>
@@ -3137,6 +3128,17 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 <h2>{{ selectedProject?.name }}</h2>
             </div>
             <div v-if="configuration" class="workflow-actions">
+                <template v-if="selectedRun">
+                    <RefreshInterval v-model="interval" />
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="busy || refreshingRun"
+                        @click="refreshRunView"
+                    >
+                        刷新运行
+                    </button>
+                </template>
                 <button
                     v-if="
                         selectedRun &&
@@ -4844,13 +4846,18 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
             v-show="!recipeOpen"
             class="workflow-history"
         >
-            <h3>运行记录</h3>
+            <div class="section-head">
+                <h3>运行记录</h3>
+                <RefreshInterval v-if="!selectedRun" v-model="interval" />
+            </div>
             <WorkflowNotificationDeliveryLog
                 v-if="selectedRun"
                 :key="selectedRun.id"
                 :project="projectId"
                 :run="selectedRun.id"
                 :state="selectedRun.state"
+                :refresh-seconds="interval"
+                :changed="historyChanged"
             />
             <p v-if="historyError" class="error" role="status">
                 {{ historyError }}
@@ -4859,6 +4866,7 @@ watch([projectId, runId], ([id, currentRun], _, onCleanup) => {
                 :key="projectId"
                 :project-id="projectId"
                 :labels="labels"
+                :refresh-seconds="recipeOpen ? 0 : interval"
                 :busy="busy"
                 :changed="historyChanged"
                 deletable
@@ -5278,8 +5286,7 @@ details.node-run-information > summary {
     border: 1px solid #d4deea;
     border-radius: 10px;
 }
-.workflow-history > h3 {
-    margin: 0 0 10px;
+.workflow-history h3 {
     font-weight: 540;
 }
 .workflow-layout.trace-list {

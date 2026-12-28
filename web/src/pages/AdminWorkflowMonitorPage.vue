@@ -5,7 +5,9 @@ import WorkflowRunSource from "../components/WorkflowRunSource.vue";
 import WorkflowRunBadge from "../components/WorkflowRunBadge.vue";
 import WorkflowConclusion from "../components/WorkflowConclusion.vue";
 import BuildEnvironmentStatus from "../components/BuildEnvironmentStatus.vue";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
+import RefreshInterval from "../components/RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import AdminPagination from "../components/AdminPagination.vue";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
 import { listBuildProjects, type BuildProject } from "../api/buildTasks";
@@ -115,23 +117,31 @@ function query() {
     void search();
 }
 
-let timer: ReturnType<typeof setInterval>;
-function refreshVisible() {
-    if (
-        !props.active ||
-        view.value !== "runs" ||
-        document.visibilityState !== "visible" ||
-        busy.value
-    )
-        return;
-    if (
-        page.value === 1 ||
-        data.value?.items.some(({ run }) =>
-            ["QUEUED", "RUNNING", "WAITING", "CANCELLING"].includes(run.state),
-        )
-    )
-        void load();
+const interval = useRefreshInterval("workflow-monitor", 10);
+const environment = ref<InstanceType<typeof BuildEnvironmentStatus>>();
+const checks = ref<InstanceType<typeof WorkflowScheduleHistory>>();
+function refreshView() {
+    void environment.value?.refresh();
+    if (view.value === "checks") void checks.value?.refresh();
+    else if (!busy.value) void load();
 }
+usePolling(
+    computed(() =>
+        props.active && view.value === "runs" ? interval.value : 0,
+    ),
+    () => {
+        if (busy.value) return;
+        if (
+            page.value === 1 ||
+            data.value?.items.some(({ run }) =>
+                ["QUEUED", "RUNNING", "WAITING", "CANCELLING"].includes(
+                    run.state,
+                ),
+            )
+        )
+            return load();
+    },
+);
 
 onMounted(() => {
     void listBuildProjects()
@@ -142,14 +152,16 @@ onMounted(() => {
             projectError.value = "项目选项暂不可用，可以用名称搜索。";
         });
     query();
-    timer = setInterval(refreshVisible, 10000);
 });
-onUnmounted(() => clearInterval(timer));
 </script>
 
 <template>
     <section class="card" aria-label="全局运行监控">
-        <BuildEnvironmentStatus :active="props.active" />
+        <BuildEnvironmentStatus
+            ref="environment"
+            :active="props.active"
+            :refresh-seconds="interval"
+        />
         <div role="group" aria-label="监控内容" class="monitor-views">
             <button
                 type="button"
@@ -167,10 +179,21 @@ onUnmounted(() => clearInterval(timer));
             >
                 上游检查
             </button>
+            <RefreshInterval v-model="interval" />
+            <button
+                type="button"
+                class="secondary"
+                :disabled="view === 'runs' ? busy : checks?.refreshDisabled"
+                @click="refreshView"
+            >
+                刷新
+            </button>
         </div>
         <template v-if="view === 'checks'">
             <WorkflowScheduleHistory
+                ref="checks"
                 :active="props.active"
+                :refresh-seconds="interval"
                 @track="trackCheck"
             />
         </template>

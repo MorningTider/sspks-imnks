@@ -5,12 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.morningtider.spk.build.component.BuildEnvironmentMonitor.ProcessPoint;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor.Scheduling;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor.Worker;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.ProcessSample;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.exception.BuildException;
@@ -84,6 +86,77 @@ class BuildEnvironmentMonitorTest {
         monitor.report(ACCOUNT, new Check(State.READY, null, null, null, null));
         assertNull(monitor.workers().getFirst().check().resources());
         assertEquals(WAIT, monitor.workers().getFirst().scheduling());
+    }
+
+    @Test
+    void tracksProcessReadingsPerIdentityWithoutRefreshingOtherObservations() {
+        BuildEnvironmentMonitor monitor = new BuildEnvironmentMonitor();
+        monitor.report("east", READY, new ProcessSample(0.0, 64L));
+        monitor.report("west", READY);
+        monitor.observe("east", 20, BuildCapacity.LEGACY, "等待", null);
+        Worker east = monitor.workers().getFirst();
+        ProcessPoint point = east.processTrend().getLast();
+        assertEquals(0.0, point.cpuPercent());
+        assertEquals(64L, point.rssBytes());
+        assertTrue(monitor.workers().getLast().processTrend().isEmpty());
+        monitor.active("east", "task");
+        assertEquals(east.processTrend(),
+            monitor.workers().getFirst().processTrend());
+        monitor.active("east", "task", null, new ProcessSample(120.25, null));
+        Worker busy = monitor.workers().getFirst();
+        assertEquals(120.25, busy.processTrend().getLast().cpuPercent());
+        assertNull(busy.processTrend().getLast().rssBytes());
+        assertEquals(east.checkedAt(), busy.checkedAt());
+        assertEquals(10, busy.check().resources().cpuPercent());
+        monitor.forget("east");
+        monitor.report("east", READY);
+        assertTrue(monitor.workers().getFirst().processTrend().isEmpty());
+    }
+
+    @Test
+    void keepsLastPointEachMinuteAndBoundsTheHistory() {
+        List<ProcessPoint> points = List.of();
+        for (int minute = 0; minute < 65; minute++) {
+            long start = minute * 60_000L;
+            points = BuildEnvironmentMonitor.sampleTrend(points,
+                new ProcessSample(1.0, null),
+                start);
+            points = BuildEnvironmentMonitor.sampleTrend(points,
+                new ProcessSample(2.0, start),
+                start + 1000);
+        }
+        assertEquals(60, points.size());
+        assertEquals(new ProcessPoint(301_000L, 2.0, 300_000L),
+            points.getFirst());
+        assertEquals(64 * 60_000L + 1000, points.getLast().at());
+        assertEquals(points,
+            BuildEnvironmentMonitor.sampleTrend(points,
+                new ProcessSample(0.0, 0L),
+                1));
+        assertEquals(points,
+            BuildEnvironmentMonitor.sampleTrend(points, null, 10_000_000L));
+    }
+
+    @Test
+    void acceptsOnlyBoundedNumericProcessReadings() {
+        assertNull(ProcessSample.parse(null));
+        assertEquals(new ProcessSample(103.57, 0L),
+            ProcessSample.parse("{\"cpuPercent\":103.57,\"rssBytes\":0}"));
+        assertEquals(new ProcessSample(null, 123L),
+            ProcessSample.parse("{\"rssBytes\":123}"));
+        for (String invalid : List.of("null",
+            "{}",
+            "{",
+            "{\"cpuPercent\":-1}",
+            "{\"rssBytes\":-1}",
+            "{\"cpuPercent\":1e999}",
+            "{\"rssBytes\":1.5}",
+            "{\"cpuPercent\":\"10\"}",
+            "{\"rssBytes\":10,\"pid\":123}",
+            "{\"rssBytes\":10}{}",
+            " ".repeat(257) + "{\"rssBytes\":10}")) {
+            assertNull(ProcessSample.parse(invalid), invalid);
+        }
     }
 
     @Test

@@ -49,6 +49,7 @@
 | 系统管理 | 套件签名 | [启用平台签名、补签历史包、轮换证书和离线验签](platform/artifact-signing.md) |
 | 系统管理 | 成员授权 | [项目成员和测试设备权限](projects/project-access.md) |
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](platform/administration.md) · [AI 修复试构建](projects/recipe-replay.md) |
+| 系统管理 | 平台服务器监控 | [页面刷新与主机、进程和设备监控](operations/monitoring.md) |
 | 系统管理 | 资源与存储 | [用量统计、告警和清理预览](operations/storage.md) |
 | 系统管理 | 账号设置、账号审计、平台事件、通知配置、告警与通知重试、服务连接与代理、保留与归档、部署信息 | [权限、配置和通知](platform/administration.md) |
 

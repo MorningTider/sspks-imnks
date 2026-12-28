@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshInterval from "../components/RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
     listAcceptanceTasks,
@@ -55,7 +57,7 @@ const filtered = computed(() => {
     );
 });
 let timer: number;
-let lastLoad = 0;
+const interval = useRefreshInterval("device-acceptance", 10);
 async function load() {
     if (busy.value || !props.active) return;
     busy.value = true;
@@ -76,7 +78,7 @@ async function load() {
         error.value =
             failure instanceof Error ? failure.message : "无法读取验收任务";
     } finally {
-        lastLoad = Date.now();
+        now.value = Date.now();
         busy.value = false;
     }
 }
@@ -92,24 +94,18 @@ function track(task: AcceptanceTask) {
     emit("track", task.projectId, task.runId, task.nodeId);
 }
 function refresh() {
-    now.value = Date.now();
-    if (
-        !props.active ||
-        open.value ||
-        document.visibilityState !== "visible" ||
-        now.value - lastLoad < 10000
-    )
-        return;
+    if (!props.active || open.value) return;
     if (
         !props.runId ||
         !tasks.value.length ||
         tasks.value.some((task) => canCancel(task.state))
     )
-        void load();
+        return load();
 }
+usePolling(interval, refresh);
 onMounted(() => {
     void load();
-    timer = window.setInterval(refresh, 2000);
+    timer = window.setInterval(() => (now.value = Date.now()), 2000);
 });
 onUnmounted(() => window.clearInterval(timer));
 </script>
@@ -122,6 +118,7 @@ onUnmounted(() => window.clearInterval(timer));
     >
         <div class="section-head">
             <h2>{{ runId ? "设备验收" : "验收任务" }}</h2>
+            <RefreshInterval v-model="interval" />
             <button
                 type="button"
                 class="secondary"

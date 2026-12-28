@@ -63,6 +63,9 @@ const AdminBuildEnvironmentsPage = defineAsyncComponent(
 const AdminSigningPage = defineAsyncComponent(
     () => import("./AdminSigningPage.vue"),
 );
+const AdminPlatformMonitorPage = defineAsyncComponent(
+    () => import("./AdminPlatformMonitorPage.vue"),
+);
 const AdminDevicesPage = defineAsyncComponent(
     () => import("./AdminDevicesPage.vue"),
 );
@@ -211,6 +214,7 @@ const menuGroups = [
         items: [
             { id: "account", label: "账号设置" },
             { id: "member-access", label: "成员授权" },
+            { id: "platform-monitor", label: "平台服务器监控" },
             { id: "events", label: "平台事件" },
             { id: "audit", label: "账号审计" },
             { id: "notifications", label: "通知配置" },
@@ -664,6 +668,9 @@ onMounted(() =>
                 v-else-if="section === 'notifications'"
             />
             <AdminReleasesPage v-else-if="section === 'releases'" />
+            <AdminPlatformMonitorPage
+                v-else-if="section === 'platform-monitor'"
+            />
             <AdminStoragePage v-else-if="section === 'storage'" />
             <AdminSigningPage v-else-if="section === 'signing'" />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />

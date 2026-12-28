@@ -20,6 +20,13 @@ export interface DevicePackage {
     status: "RUNNING" | "STOPPED" | "UNKNOWN";
     ports: number[] | null;
 }
+export interface DeviceResources {
+    cpuPercent: number | null;
+    memoryTotalBytes: number | null;
+    memoryAvailableBytes: number | null;
+    load1: number | null;
+    uptimeSeconds: number | null;
+}
 export interface Device extends DeviceSettings {
     id: string;
     credentialConfigured: boolean;
@@ -31,7 +38,13 @@ export interface Device extends DeviceSettings {
     error: string | null;
     connectedHost: string | null;
     elapsedMs: number | null;
+    resourceTrend?: {
+        sampledAt: number;
+        freeBytes: number | null;
+        resources: DeviceResources | null;
+    }[];
     snapshot: {
+        resources?: DeviceResources | null;
         source?: InventoryChannel | null;
         model: string;
         architecture: string;

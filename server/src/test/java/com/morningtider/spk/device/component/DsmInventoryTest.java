@@ -9,13 +9,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.jcraft.jsch.HostKeyRepository;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.KeyPair;
+import com.morningtider.spk.device.dto.DeviceResourcesDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
@@ -40,6 +45,7 @@ class DsmInventoryTest {
     @Test
     void onlyUnambiguousOwnershipIsAttributed() {
         DeviceSnapshotDto snapshot = DsmInventory.parse(SAMPLE);
+        assertNull(snapshot.resources());
         assertEquals("rtd1296", snapshot.architecture());
         assertEquals("synology_rtd1296_220j", snapshot.model());
         assertEquals("7.2-64570", snapshot.dsmVersion());
@@ -55,6 +61,69 @@ class DsmInventoryTest {
                 .ports());
         assertNull(DsmInventory.parse(SAMPLE.replace("PORTS|1", "PORTS|0")).ports());
         assertNull(DsmInventory.parse(SAMPLE.replace("SPACE|108000", "SPACE|")).freeBytes());
+    }
+
+    @Test
+    void runsTheSharedCollectorAgainstAnIsolatedDsmFileTree(@TempDir Path root) throws Exception {
+        Files.createDirectories(root.resolve("var/packages"));
+        Files.createDirectories(root.resolve("etc.defaults"));
+        Files.createDirectories(root.resolve("proc/net"));
+        Files.writeString(root.resolve("etc.defaults/synoinfo.conf"),
+            "unique=synology_rtd1296_220j\n");
+        Files.writeString(root.resolve("etc.defaults/VERSION"),
+            "majorversion=7\nminorversion=2\nbuildnumber=64570\n");
+        Files.writeString(root.resolve("proc/net/tcp"), "sl local_address\n");
+        Files.writeString(root.resolve("proc/stat"),
+            "cpu 100 0 50 840 10 0 0 0 10 0\n");
+        Files.writeString(root.resolve("proc/meminfo"),
+            "MemTotal: 8192 kB\nMemAvailable: 1024 kB\n");
+        Files.writeString(root.resolve("proc/loadavg"),
+            "1.25 0.8 0.5 1/90 42\n");
+        Files.writeString(root.resolve("proc/uptime"), "12345.05 0.00\n");
+        String script = new ClassPathResource("device/inventory.sh")
+            .getContentAsString(StandardCharsets.UTF_8)
+            .replace("/etc.defaults/", "./etc.defaults/")
+            .replace("/var/packages", "./var/packages")
+            .replace("/volume[0-9]", "./volume[0-9]")
+            .replace("/proc/", "./proc/");
+        DeviceSnapshotDto live = runScript(root,
+            script.replace("before=$(cpu_ticks)",
+                "before=$(cpu_ticks)\necho 'cpu 130 0 70 880 20 0 0 0 40 0' > ./proc/stat"));
+        assertEquals(new DeviceResourcesDto(50.0, 8388608L, 1048576L, 1.25, 12345L),
+            live.resources());
+        Files.writeString(root.resolve("proc/meminfo"),
+            "MemTotal: 8192 kB\nMemFree: 1024 kB\n");
+        DeviceResourcesDto partial = runScript(root, script).resources();
+        assertNull(partial.cpuPercent());
+        assertNull(partial.memoryAvailableBytes());
+        assertEquals(8388608L, partial.memoryTotalBytes());
+        assertEquals(new DeviceResourcesDto(null, null, null, null, null),
+            runScript(root, script.replace("./proc/", "./absent/")).resources());
+    }
+
+    private DeviceSnapshotDto runScript(Path root,
+        String script) throws Exception {
+        Process process = new ProcessBuilder("/bin/sh", "-c", script)
+            .directory(root.toFile())
+            .start();
+        String output = new String(process.getInputStream().readAllBytes(),
+            StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor());
+        return DsmInventory.parse(output);
+    }
+
+    @Test
+    void distinguishesUnavailableResourcesFromZeroAndRejectsDuplicateRows() {
+        String zero = "RESOURCES|0|8000|0|0.00|0\n";
+        assertEquals(new DeviceResourcesDto(0.0, 8192000L, 0L, 0.0, 0L),
+            DsmInventory.parse(SAMPLE.replace("END", zero + "END")).resources());
+        DeviceResourcesDto broken = DsmInventory.parse(SAMPLE.replace("END", "RESOURCES|101|4096|8192|NaN|-1\nEND")).resources();
+        assertEquals(new DeviceResourcesDto(null, 4194304L, null, null, null),
+            broken);
+        assertThrows(DeviceException.class, () ->
+            DsmInventory.parse(SAMPLE.replace("END", zero + zero + "END")));
+        assertThrows(DeviceException.class, () ->
+            DsmInventory.parse(SAMPLE.replace("END", "RESOURCES|1|2\nEND")));
     }
 
     @Test

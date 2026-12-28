@@ -175,7 +175,10 @@ public class LocalBuildScheduler {
                     tasks.heartbeat(task, lease, session.currentPhase());
                     lastRenewal.set(requested);
                     Resources sample = session.currentResources();
-                    monitor.active("local", task, sample);
+                    monitor.active("local",
+                        task,
+                        sample,
+                        session.currentProcessSample());
                     if (sample != null) admission.sample(task, lease, sample);
                 } catch (BuildException failure) {
                     if (BuildErrorCode.BUILD_LEASE_LOST.getCode().equals(failure.getErrorCode())) {

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import {
     computed,
@@ -7,7 +9,6 @@ import {
     onMounted,
     ref,
     useTemplateRef,
-    watch,
 } from "vue";
 import {
     importBuildImage,
@@ -138,13 +139,16 @@ onActivated(() => {
     if (!visible.value) void refresh();
     visible.value = true;
 });
-watch(
-    () => visible.value && pending.value,
-    (active, _, onCleanup) => {
-        if (!active) return;
-        const timer = window.setInterval(() => void refresh(), 5000);
-        onCleanup(() => window.clearInterval(timer));
-    },
+const interval = useRefreshInterval("build-images", 5);
+const environment =
+    useTemplateRef<InstanceType<typeof BuildEnvironmentStatus>>("environment");
+function reload() {
+    void environment.value?.refresh();
+    void refresh();
+}
+usePolling(
+    computed(() => (visible.value && pending.value ? interval.value : 0)),
+    refresh,
 );
 </script>
 
@@ -152,16 +156,21 @@ watch(
     <section class="card" aria-label="构建镜像缓存">
         <div class="section-head">
             <h2>构建镜像缓存</h2>
+            <RefreshInterval v-model="interval" />
             <button
                 type="button"
                 class="secondary"
                 :disabled="loading || saving"
-                @click="refresh"
+                @click="reload"
             >
                 刷新
             </button>
         </div>
-        <BuildEnvironmentStatus :active="visible" />
+        <BuildEnvironmentStatus
+            ref="environment"
+            :refresh-seconds="interval"
+            :active="visible"
+        />
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="loading && !settings" role="status">正在读取镜像缓存…</p>
         <template v-if="settings">

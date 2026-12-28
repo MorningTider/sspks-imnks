@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import {
     cacheReport,
     diagnoseLog,
@@ -398,7 +400,7 @@ async function openArchive() {
         if (archiveRequest === request) loadingArchive.value = false;
     }
 }
-let timer: ReturnType<typeof setInterval>;
+const interval = useRefreshInterval("build-log", 5);
 let disposed = false;
 const connected = ref(false);
 let stopStream: (() => void) | undefined;
@@ -449,7 +451,7 @@ function reconcileStream() {
 watch(attempt, reconcileStream);
 function visibilityChanged() {
     if (document.visibilityState !== "visible") disconnect();
-    else if (active.value) void refresh();
+    else if (!interval.value) reconcileStream();
 }
 
 async function refresh(includeHistory = false) {
@@ -556,22 +558,20 @@ function openDetails() {
 onMounted(() => {
     refreshLogs();
     document.addEventListener("visibilitychange", visibilityChanged);
-    timer = setInterval(() => {
-        if (connected.value && Date.now() - lastStream > 16000) disconnect();
-        if (
-            active.value &&
-            document.visibilityState === "visible" &&
-            (!connected.value || Date.now() - lastStream > 12000)
-        )
-            void refresh();
-    }, 5000);
 });
+usePolling(
+    computed(() => (active.value ? interval.value : 0)),
+    () => {
+        if (connected.value && Date.now() - lastStream > 16000) disconnect();
+        if (!connected.value || Date.now() - lastStream > 12000)
+            return refresh();
+    },
+);
 onUnmounted(() => {
     disposed = true;
     document.removeEventListener("visibilitychange", visibilityChanged);
     disconnect();
     archiveRequest?.abort();
-    clearInterval(timer);
 });
 </script>
 
@@ -592,7 +592,13 @@ onUnmounted(() => {
                         <small
                             v-if="live && task?.state === 'RUNNING'"
                             class="log-caption"
-                            >{{ connected ? "实时推送" : "定时刷新" }}</small
+                            >{{
+                                connected
+                                    ? "实时推送"
+                                    : interval
+                                      ? "定时刷新"
+                                      : "手动刷新"
+                            }}</small
                         >
                         <small
                             v-if="cache.total"
@@ -618,6 +624,11 @@ onUnmounted(() => {
                         </span>
                     </div>
                     <div class="log-title">
+                        <RefreshInterval
+                            v-if="active"
+                            v-model="interval"
+                            label="日志轮询"
+                        />
                         <button
                             type="button"
                             class="secondary quiet-action"

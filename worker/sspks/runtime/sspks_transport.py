@@ -81,7 +81,8 @@ def request(password, route, fields=(), timeout=90, *, name=None, instance_passw
         f"{origin}/api/worker/builds{route}",
     ]
     for field in fields:
-        command.extend(("--form-string" if field.startswith(("resources=", "metrics=")) else "--form", field))
+        command.extend(("--form-string" if field.startswith(("resources=", "metrics=", "processSample="))
+                        else "--form", field))
     response = subprocess.run(
         command,
         input=config,
@@ -134,19 +135,22 @@ def send_heartbeats(password, task_id, lease, shutdown, cancelled, progress, mon
                 tail.write(current[1].decode("utf-8", errors="replace").replace("\x00", "").encode())
                 tail.flush()
                 fields = [f"leaseId={lease}", f"phase={current[0]}", f"logTail=<{tail.name}"]
+                required = len(fields)
                 if monitor is not None and (resources := monitor.latest()):
                     fields.append("resources=" + json.dumps(resources, separators=(",", ":")))
+                if monitor is not None and (process := monitor.take_process()):
+                    fields.append("processSample=" + json.dumps(process, separators=(",", ":")))
                 try:
                     request(password, f"/{task_id}/heartbeat", fields, timeout=8)
                 except WorkerApiError as error:
-                    if error.status not in (400, 415, 422) or not fields[-1].startswith("resources="):
+                    if error.status not in (400, 415, 422) or len(fields) == required:
                         raise
                     # Older deployments may reject the optional metric payload.
                     if time.monotonic() - renewed >= 70:
                         cancelled.set()
                         return
                     monitor = None
-                    request(password, f"/{task_id}/heartbeat", fields[:-1], timeout=8)
+                    request(password, f"/{task_id}/heartbeat", fields[:required], timeout=8)
             previous = current
             renewed = sent
         except WorkerApiError as error:

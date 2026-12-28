@@ -46,6 +46,59 @@ class MonitorTest(unittest.TestCase):
             self.assertEqual(monitor.memory("macos"), (1024 * 16384, 52 * 16384))
             self.assertEqual(workspace.available_memory_bytes(), 52 * 16384)
 
+    def test_rss_is_current_process_resident_size_in_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            status = Path(folder) / "status"
+            status.write_text("VmHWM:\t6144 kB\nVmRSS:\t 2048 kB\nRssAnon:\t1024 kB\n")
+            with patch.object(monitor, "Path", return_value=status) as path:
+                self.assertEqual(monitor.process_rss("linux"), 2048 * 1024)
+                path.assert_called_once_with("/proc/self/status")
+                status.write_text("VmHWM:\t6144 kB\n")
+                self.assertIsNone(monitor.process_rss("linux"))
+        if monitor.system_name() in {"linux", "macos"}:
+            self.assertGreater(monitor.process_rss(monitor.system_name()), 0)
+
+    def test_process_cpu_uses_own_clock_deltas_and_each_probe_can_fail(self):
+        clocks = [(100, 10), (300, 260), (500, 260), None, None]
+        with patch.object(monitor, "process_clocks", side_effect=clocks), \
+                patch.object(monitor, "process_rss", side_effect=[4096, OSError(), 1024, OSError()]):
+            sampler = monitor.ProcessSampler()
+            self.assertEqual(sampler.sample(), {"cpuPercent": 125.0, "rssBytes": 4096})
+            self.assertEqual(sampler.sample(), {"cpuPercent": 0.0, "rssBytes": None})
+            self.assertEqual(sampler.sample(), {"cpuPercent": None, "rssBytes": 1024})
+            self.assertIsNone(sampler.sample())
+
+    def test_process_readings_are_sent_once_even_when_host_sampling_fails(self):
+        sample = {"cpuPercent": 0.0, "rssBytes": 7168}
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(monitor.PROCESS, "sample", return_value=sample), \
+                patch.object(monitor, "snapshot", side_effect=OSError()):
+            live = monitor.LiveResources(Path(root) / "attempt")
+            shutdown = Mock()
+            shutdown.is_set.side_effect = [False, True] * 2
+            live.collect(shutdown)
+            self.assertIsNone(live.latest())
+            self.assertEqual(live.take_process(), sample)
+            self.assertIsNone(live.take_process())
+            live.collect(shutdown)
+            with patch.object(time, "monotonic", return_value=live.started + 32):
+                self.assertIsNone(live.take_process())
+
+    def test_process_is_separate_from_host_cache_and_preflight_retries_without_metrics(self):
+        sample = {"cpuPercent": 10.5, "rssBytes": 8192}
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, CREDENTIALS_DIRECTORY=root), \
+                patch.object(monitor.PROCESS, "sample", return_value=sample), \
+                patch.object(worker, "in_worker_workspace", side_effect=lambda run, report: report({"state": "READY"})), \
+                patch.object(monitor, "snapshot", side_effect=OSError()), \
+                patch.object(worker, "request", side_effect=[transport.WorkerApiError(400, "old"), None]) as send:
+            (Path(root) / "worker-password").write_text("c" * 64)
+            worker.main()
+            self.assertIn('processSample={"cpuPercent":10.5,"rssBytes":8192}', send.call_args_list[0].args[2])
+            self.assertEqual(send.call_args.args[2], ["state=READY"])
+            worker.report_local_preflight(Path(root), {"state": "READY"})
+            self.assertEqual(json.loads((Path(root) / "process.json").read_text()), sample)
+            self.assertFalse((Path(root) / ".process").exists())
+
     def test_machine_identity_ignores_instance_name_and_never_leaves_in_clear(self):
         with patch.dict(os.environ, SPK_WORKER_HOST_ID="private-id", SPK_WORKER_NAME="west-1"):
             one = monitor.host_id()
@@ -132,6 +185,9 @@ class MonitorTest(unittest.TestCase):
                     self.assertFalse((exchange / ".resources").exists())
                     self.assertEqual(json.loads((exchange / "resources.json").read_bytes())["taskCpuMillis"], expected)
                     self.assertEqual(sampler.latest()["taskCpuMillis"], expected)
+                    self.assertFalse((exchange / ".process").exists())
+                    self.assertTrue((exchange / "process.json").exists())
+                    self.assertNotIn("rssBytes", json.loads((exchange / "resources.json").read_bytes()))
             with patch.object(time, "monotonic", return_value=sampler.started + 31):
                 self.assertIsNone(sampler.latest())
 
@@ -152,9 +208,12 @@ class MonitorTest(unittest.TestCase):
             shutdown.wait.side_effect = [False, True]
             sampler = Mock()
             sampler.latest.return_value = values
+            sampler.take_process.return_value = {"cpuPercent": 12.5, "rssBytes": 4096}
             with patch.object(transport, "request", side_effect=[failure, None]) as send:
                 transport.send_heartbeats("fixture", "task", "lease", shutdown, cancelled, ["build", b""], sampler)
                 self.assertIn(field, send.call_args_list[0].args[2])
+                self.assertIn('processSample={"cpuPercent":12.5,"rssBytes":4096}', send.call_args_list[0].args[2])
+                self.assertFalse(any(item.startswith("processSample=") for item in send.call_args.args[2]))
                 self.assertNotIn(field, send.call_args.args[2])
                 self.assertFalse(cancelled.is_set())
                 sampler.collect.assert_not_called()

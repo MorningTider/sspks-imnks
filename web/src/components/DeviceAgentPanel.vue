@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
     agentStatus,
@@ -11,7 +13,11 @@ import {
     type PairCode,
 } from "../api/devices";
 import { requestErrorCode } from "../api/request";
-import { canUseAgent, followsAgent } from "../utils/deviceInventory";
+import {
+    canUseAgent,
+    followsAgent,
+    heartbeatExpired,
+} from "../utils/deviceInventory";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
@@ -54,6 +60,7 @@ const canSetup = computed(
         !!props.device.fingerprint,
 );
 const following = computed(() => followsAgent(props.device));
+const staleHeartbeat = computed(() => heartbeatExpired(agent.value, now.value));
 const ready = computed(
     () =>
         props.device.enabled &&
@@ -82,6 +89,7 @@ const state = computed(() => {
     if (!agent.value) return "读取中";
     if (!agent.value.paired) return pending.value ? "等待配对" : "未配对";
     if (!agent.value.online) return "离线";
+    if (staleHeartbeat.value) return "心跳状态待刷新";
     return ready.value ? "在线" : "在线 · 等待新快照";
 });
 function time(value?: number | null) {
@@ -91,7 +99,7 @@ function time(value?: number | null) {
 }
 let disposed = false;
 let clock: number;
-let poll: number;
+const interval = useRefreshInterval("nas-agent");
 watch(ready, (value) => emit("available", props.device.id, value), {
     immediate: true,
 });
@@ -327,7 +335,7 @@ function pollStatus() {
             following.value ||
             problem.value)
     )
-        void run(refresh);
+        return run(refresh);
 }
 onMounted(() => {
     void reload();
@@ -336,16 +344,13 @@ onMounted(() => {
         if (ticket.value && ticket.value.expiresAt <= now.value)
             ticket.value = undefined;
     }, 1000);
-    poll = window.setInterval(pollStatus, 15000);
-    document.addEventListener("visibilitychange", pollStatus);
 });
+usePolling(interval, pollStatus);
 onUnmounted(() => {
     disposed = true;
-    document.removeEventListener("visibilitychange", pollStatus);
     closeSetup();
     ticket.value = undefined;
     window.clearInterval(clock);
-    window.clearInterval(poll);
 });
 </script>
 <template>
@@ -368,16 +373,20 @@ onUnmounted(() => {
                 >上次心跳 {{ time(agent.lastSeenAt) }}</span
             >
             <span v-else>可选 · NAS 每分钟上报只读清单</span>
-            <span v-if="following && agent?.paired && !problem">{{
-                !agent.online
-                    ? "自动同步中断"
-                    : !ready
-                      ? "等待有效清单"
-                      : newer
-                        ? "新快照待同步"
-                        : "清单自动同步"
-            }}</span>
+            <span
+                v-if="following && agent?.paired && !problem && !staleHeartbeat"
+                >{{
+                    !agent.online
+                        ? "自动同步中断"
+                        : !ready
+                          ? "等待有效清单"
+                          : newer
+                            ? "新快照待同步"
+                            : "清单自动同步"
+                }}</span
+            >
             <div class="agent-row actions">
+                <RefreshInterval v-model="interval" />
                 <button
                     class="secondary"
                     :disabled="working || blocked"

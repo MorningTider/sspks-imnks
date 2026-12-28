@@ -3,8 +3,10 @@ package com.morningtider.spk.device.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.device.component.DeviceAgentInstaller;
 import com.morningtider.spk.device.component.DeviceCredentials;
+import com.morningtider.spk.device.component.DeviceResourceHistory.Adopted;
 import com.morningtider.spk.device.component.DeviceSshClient;
 import com.morningtider.spk.device.dto.DeviceConnectionChanged;
 import com.morningtider.spk.device.dto.DeviceDto;
@@ -135,6 +137,7 @@ public class DeviceServiceImpl implements DeviceService {
             row.setError(null);
             row.setConnectedHost(null);
             row.setElapsedMs(null);
+            clearResources(row);
         }
         row.setName(name);
         row.setEnvironment(environment);
@@ -154,6 +157,20 @@ public class DeviceServiceImpl implements DeviceService {
             events.publishEvent(new DeviceConnectionChanged(id));
         }
         return info(row);
+    }
+
+    private void clearResources(DeviceDo row) {
+        // 保留原有清单用于诊断，避免新连接首次同步失败时重新展示原设备的系统读数。
+        if (row.getSnapshotJson() == null) return;
+        try {
+            ObjectNode previous = json.readValue(row.getSnapshotJson(),
+                ObjectNode.class);
+            if (previous.remove("resources") != null) {
+                row.setSnapshotJson(json.writeValueAsString(previous));
+            }
+        } catch (JsonProcessingException e) {
+            throw new DeviceException(DeviceErrorCode.SNAPSHOT, e);
+        }
     }
 
     @Override
@@ -189,7 +206,7 @@ public class DeviceServiceImpl implements DeviceService {
 
     @Override
     public DeviceDto sync(String id) {
-        return info(collect(id, false));
+        return collect(id, false);
     }
 
     @Override
@@ -197,7 +214,7 @@ public class DeviceServiceImpl implements DeviceService {
         collect(id, true);
     }
 
-    private DeviceDo collect(String id, boolean scheduled) {
+    private DeviceDto collect(String id, boolean scheduled) {
         if (!syncing.add(id)) throw new DeviceException(DeviceErrorCode.BUSY);
         try {
             DeviceDo row = scheduled
@@ -222,7 +239,10 @@ public class DeviceServiceImpl implements DeviceService {
                 System.currentTimeMillis(),
                 scheduled);
             if (saved == null && !scheduled) throw new DeviceException(DeviceErrorCode.CHANGED);
-            return saved;
+            if (saved == null) return null;
+            DeviceDto device = info(saved);
+            if (saved.getError() == null) events.publishEvent(new Adopted(device));
+            return device;
         } finally {
             syncing.remove(id);
         }

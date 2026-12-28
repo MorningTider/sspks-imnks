@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import {
     approvePipeline,
     approveScriptRepair,
@@ -46,7 +48,20 @@ const fields: Record<string, string> = {
     packageInfo: "套件 INFO",
     serviceScript: "服务脚本",
 };
-let timer: ReturnType<typeof setTimeout> | undefined;
+const interval = useRefreshInterval("recipe-replay", 5);
+const replaying = computed(() =>
+    records.value.some(
+        (item) =>
+            item.replayState &&
+            ["RUNNING", "QUEUED", "CANCELLING"].includes(item.replayState),
+    ),
+);
+usePolling(
+    computed(() => (replaying.value ? interval.value : 0)),
+    () => {
+        if (!busy.value) return refresh();
+    },
+);
 let disposed = false;
 let pendingRefresh = false;
 
@@ -55,7 +70,6 @@ async function refresh(action?: () => Promise<unknown>) {
         pendingRefresh = true;
         return;
     }
-    clearTimeout(timer);
     busy.value = true;
     message.value = "";
     try {
@@ -75,18 +89,6 @@ async function refresh(action?: () => Promise<unknown>) {
                 phases.value[record.id] =
                     (await listBuildPhases(record.replayId)) ?? [];
             }
-        }
-        if (
-            !disposed &&
-            items.some(
-                (item) =>
-                    item.replayState &&
-                    ["RUNNING", "QUEUED", "CANCELLING"].includes(
-                        item.replayState,
-                    ),
-            )
-        ) {
-            timer = setTimeout(() => refresh(), 5000);
         }
     } catch (error) {
         message.value =
@@ -150,7 +152,6 @@ watch(
 );
 onUnmounted(() => {
     disposed = true;
-    clearTimeout(timer);
 });
 </script>
 
@@ -158,6 +159,11 @@ onUnmounted(() => {
     <section class="replays" aria-label="AI 修复历史">
         <div class="toolbar">
             <h4>AI 修复与试构建</h4>
+            <RefreshInterval
+                v-if="replaying"
+                v-model="interval"
+                label="试构建自动刷新"
+            />
             <button
                 type="button"
                 class="secondary"
@@ -295,6 +301,7 @@ onUnmounted(() => {
 }
 .toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;

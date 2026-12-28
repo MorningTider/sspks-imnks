@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { listWorkers } from "../api/buildEnvironment";
 import RecipeReplay from "./RecipeReplay.vue";
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import RecipeInputFields from "./RecipeInputFields.vue";
 import { chooseRecipe } from "../utils/recipeSelection";
 import ContainerInsights from "./ContainerInsights.vue";
@@ -1385,17 +1387,15 @@ watch(submitOpen, (open) => {
     if (!open && props.manual && !submittedTask.value) emit("manualClosed");
 });
 
-watch(
-    () =>
+const interval = useRefreshInterval("build-history", 3);
+usePolling(
+    computed(() =>
         props.mode === "history" &&
-        (historyStateCounts.value.get("CANCELLING") ?? 0) > 0,
-    (cancelling, _, onCleanup) => {
-        if (!cancelling) return;
-        const timer = window.setInterval(() => {
-            void refreshView();
-        }, 3000);
-        onCleanup(() => window.clearInterval(timer));
-    },
+        (historyStateCounts.value.get("CANCELLING") ?? 0) > 0
+            ? interval.value
+            : 0,
+    ),
+    refreshView,
 );
 </script>
 
@@ -2760,6 +2760,7 @@ watch(
     <section v-if="mode === 'history'" class="card">
         <div class="section-head">
             <h2>构建任务记录</h2>
+            <RefreshInterval v-model="interval" label="取消中自动刷新" />
             <button
                 type="button"
                 class="secondary"

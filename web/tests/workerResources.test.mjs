@@ -504,8 +504,8 @@ test("实例池显示重试时间、伸缩告警与累计统计，切换采样�
     assert.match(chart, /当前待清理实例.*3/s);
     const stale = await mount("WorkerPoolPanel", { pool, now: now + 45001 });
     assert.doesNotMatch(await stale.render(), /下次重试|3 个实例待清理/);
-    const metrics = await mount("WorkerPoolMetrics", {
-        stats: pool.stats,
+    const metrics = await mount("ResourceTrends", {
+        lines: [["cpuPercent", "主机 CPU", value => value + "%", "#087b74"]],
         samples: pool.trend,
         stale: false,
     });

@@ -109,9 +109,9 @@ public class BuildTaskController {
     }
 
     /**
-     * 查看当前构建执行方式的最后一次环境预检。
+     * 查看各执行实例的最近活动、预检、调度决策和进程趋势。
      *
-     * @return 执行方式、状态、空闲空间及观测时间
+     * @return 按认证身份区分的节点详情
      */
     @GetMapping("/workers")
     public Result<List<BuildEnvironmentMonitor.Worker>> workers() {

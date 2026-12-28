@@ -5,12 +5,14 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerStatus;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.DockerUsage;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.ProcessSample;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.support.WorkerLease;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -26,6 +28,7 @@ import org.springframework.stereotype.Component;
 public class BuildEnvironmentMonitor {
 
     private static final Duration FRESHNESS = Duration.ofSeconds(90);
+    private static final int PROCESS_POINTS = 60;
 
     private final Map<String, Activity> activities = new ConcurrentHashMap<>();
     private final Map<String, Scheduling> decisions = new ConcurrentHashMap<>();
@@ -44,11 +47,37 @@ public class BuildEnvironmentMonitor {
         int taskCpuMillis,
         String basis) {}
 
+    /**
+     * 执行进程分钟内最后一次有效采样，时间为平台接收时的毫秒时间戳。
+     */
+    public record ProcessPoint(long at, Double cpuPercent, Long rssBytes) {}
+
     private record Activity(int schema,
         BuildCapacity capacity,
         long lastSeen,
         String activity,
-        String taskId) {}
+        String taskId,
+        List<ProcessPoint> processTrend) {}
+
+    private static List<ProcessPoint> trend(Activity previous) {
+        return previous == null ? List.of() : previous.processTrend();
+    }
+
+    /** 同一身份每分钟保留最新点，旧版或仅有心跳时不刷新指标时间。 */
+    static List<ProcessPoint> sampleTrend(List<ProcessPoint> history,
+        ProcessSample sample,
+        long at) {
+        if (sample == null) return history;
+        int size = history.size();
+        if (size > 0) {
+            long last = history.getLast().at();
+            if (at < last) return history;
+            if (at / 60_000 == last / 60_000) size--;
+        }
+        List<ProcessPoint> result = new ArrayList<>(history.subList(Math.max(0, size + 1 - PROCESS_POINTS), size));
+        result.add(new ProcessPoint(at, sample.cpuPercent(), sample.rssBytes()));
+        return List.copyOf(result);
+    }
 
     /** 已认证的工作节点，不包括任何令牌或工作区路径。 */
     public record Worker(String name,
@@ -66,7 +95,8 @@ public class BuildEnvironmentMonitor {
         String targetPlatform,
         Check check,
         Long checkedAt,
-        Scheduling scheduling) {}
+        Scheduling scheduling,
+        List<ProcessPoint> processTrend) {}
 
     private final Map<String, Observation> checks = new ConcurrentHashMap<>();
 
@@ -118,12 +148,13 @@ public class BuildEnvironmentMonitor {
         BuildCapacity capacity,
         String activity,
         String taskId) {
-        activities.put(monitorName(name),
+        activities.compute(monitorName(name), (key, previous) ->
             new Activity(schema,
                 capacity,
                 System.currentTimeMillis(),
                 activity,
-                taskId));
+                taskId,
+                trend(previous)));
     }
 
     /** 确认任务续租后刷新该节点。 */
@@ -139,6 +170,21 @@ public class BuildEnvironmentMonitor {
      * @param resources 任务运行期间采集的资源
      */
     public void active(String name, String id, Resources resources) {
+        active(name, id, resources, null);
+    }
+
+    /**
+     * 续租成功后分别接收主机与进程采样，进程采样不刷新主机读数。
+     *
+     * @param name 认证账号
+     * @param id 构建任务
+     * @param resources 本次主机和任务容器读数，可空
+     * @param process 本次执行进程读数，可空
+     */
+    public void active(String name,
+        String id,
+        Resources resources,
+        ProcessSample process) {
         String key = monitorName(name);
         if (resources != null) {
             if (!resources.valid()) throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
@@ -161,12 +207,15 @@ public class BuildEnvironmentMonitor {
             });
             last.set(measured);
         }
-        activities.compute(key, (ignored, previous) ->
-            new Activity(previous == null ? 0 : previous.schema(),
+        activities.compute(key, (ignored, previous) -> {
+            long now = System.currentTimeMillis();
+            return new Activity(previous == null ? 0 : previous.schema(),
                 previous == null ? BuildCapacity.LEGACY : previous.capacity(),
-                System.currentTimeMillis(),
+                now,
                 "正在执行",
-                id));
+                id,
+                sampleTrend(trend(previous), process, now));
+        });
     }
 
     /** 移除已销毁的执行身份，避免将残留心跳计为在线实例。 */
@@ -204,7 +253,8 @@ public class BuildEnvironmentMonitor {
             capacity.targetPlatform(),
             observed == null ? null : observed.check(),
             observed == null ? null : observed.checkedAt().toEpochMilli(),
-            decisions.get(name));
+            decisions.get(name),
+            activity.processTrend());
     }
 
     private final AtomicReference<Observation> last = new AtomicReference<>();
@@ -219,6 +269,17 @@ public class BuildEnvironmentMonitor {
      * @param check 预检结果
      */
     public void report(String name, Check check) {
+        report(name, check, null);
+    }
+
+    /**
+     * 按认证身份记录环境预检和可选的进程采样。
+     *
+     * @param name 认证账号
+     * @param check 预检结果
+     * @param process 本次执行进程读数，可空
+     */
+    public void report(String name, Check check, ProcessSample process) {
         if (check == null || !check.valid()) {
             throw new BuildException(BuildErrorCode.BUILD_ENVIRONMENT_REPORT_INVALID);
         }
@@ -245,7 +306,10 @@ public class BuildEnvironmentMonitor {
                 check.state() == BuildEnvironmentDto.State.READY
                     ? "预检通过"
                     : "预检阻塞",
-                null));
+                null,
+                sampleTrend(trend(previous),
+                    process,
+                    value.checkedAt().toEpochMilli())));
     }
 
     /**

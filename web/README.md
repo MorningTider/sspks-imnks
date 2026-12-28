@@ -28,6 +28,12 @@ npm run dev
 
 以新增调度参数为例，先确认服务端返回的类型、可选值和允许编辑的角色。再接入表单与请求，覆盖旧修订缺少该字段、非法输入、保存冲突和重新加载。项目差异通过配置返回，界面不按套件名填默认值。
 
+## 自动刷新与资源监控
+
+看板通过 [useRefreshInterval](src/utils/useRefreshInterval.ts) 绑定稳定的场景名和默认秒数，在工具栏使用 [RefreshInterval](src/components/RefreshInterval.vue)。同一组视图共用一个选择。用 `usePolling` 按可见性和业务条件刷新，零表示关闭。首次加载、手动刷新、请求错误和在途更新冲突由使用方处理。页面轮询只读，不能触发任务、续租或远程采集。
+
+监控数据按实际时间升序传给 [ResourceTrends](src/components/ResourceTrends.vue)，缺测用 `null`，零值原样显示。切换采样对象后重置固定点。检查桌面和手机下的读数、单位、焦点和键盘定位，核对[指标来源与含义](../docs/operations/monitoring.md)。
+
 ## 提交前检查
 
 在 `web/` 依次运行以下命令，或从仓库根目录运行 `bash tools/check.sh web`。

@@ -112,7 +112,7 @@ public class StorageMonitor {
      */
     public List<Volume> volumes(Thresholds limits, int cacheMinimum) {
         int min = limits.volumeGib();
-        return List.of(volume("SPK", "SPK 制品", storage, min),
+        return List.of(artifactVolume(min),
             volume("DEPENDENCY",
                 "依赖缓存",
                 dependencies,
@@ -120,6 +120,16 @@ public class StorageMonitor {
             volume("IMAGE", "镜像归档", images, min),
             volume("BACKUP", "平台备份", backups, min),
             volume("DATABASE", "平台数据库", mapper.database(), min));
+    }
+
+    /**
+     * 单独查询制品目录所在卷，无需盘点文件或读取数据库。
+     *
+     * @param minimum 可用空间告警阈值，传零仅采集容量
+     * @return 制品卷容量，目录不可读时容量为空
+     */
+    public Volume artifactVolume(int minimum) {
+        return volume("SPK", "SPK 制品", storage, minimum);
     }
 
     private Volume volume(String kind, String label, String path, int minimum) {

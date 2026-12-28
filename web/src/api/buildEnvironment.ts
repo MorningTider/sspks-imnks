@@ -58,7 +58,13 @@ export interface WorkerScheduling {
     basis: string;
 }
 
+export type ProcessSample = {
+    at: number;
+    cpuPercent: number | null;
+    rssBytes: number | null;
+};
 export interface WorkerStatus {
+    processTrend?: ProcessSample[];
     hostArchitecture: string | null;
     targetPlatform: string;
     name: string;
@@ -125,7 +131,7 @@ export interface PoolStatistics {
     cleanupErrors: number | null;
 }
 
-export interface PoolSample {
+export type PoolSample = {
     at: number;
     cpuPercent: number | null;
     availableBytes: number | null;
@@ -133,7 +139,7 @@ export interface PoolSample {
     dockerUsedBytes: number | null;
     running: number;
     busy: number;
-}
+};
 
 export interface WorkerPool {
     pool: string;

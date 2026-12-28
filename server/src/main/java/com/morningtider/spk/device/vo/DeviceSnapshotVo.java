@@ -1,5 +1,6 @@
 package com.morningtider.spk.device.vo;
 
+import com.morningtider.spk.device.dto.DeviceResourcesDto;
 import java.util.List;
 
 /**
@@ -11,4 +12,5 @@ public record DeviceSnapshotVo(String model,
     Long freeBytes,
     List<Integer> ports,
     List<DevicePackageVo> packages,
-    String source) {}
+    String source,
+    DeviceResourcesDto resources) {}

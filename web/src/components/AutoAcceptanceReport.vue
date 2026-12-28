@@ -13,6 +13,7 @@ import { formatDateTime } from "../utils/dateTime";
 const props = defineProps<{
     entry: AcceptanceReport;
     preview: boolean;
+    autoRefresh?: boolean;
     busy: boolean;
     canRun: boolean;
     currentRevision: number;
@@ -87,7 +88,9 @@ function adopt() {
             {{ entry.message }}
         </p>
         <p v-if="entry.status === 'RUNNING'" role="status">
-            验收正在执行，报告会自动更新。
+            验收正在执行，{{
+                autoRefresh ? "报告会自动更新。" : "请手动刷新查看进度。"
+            }}
         </p>
         <p v-if="entry.runId && entry.status === 'UNCOVERED'" class="caution">
             本次验收仍允许流水线继续。请在流程跟踪中查看发布结果。

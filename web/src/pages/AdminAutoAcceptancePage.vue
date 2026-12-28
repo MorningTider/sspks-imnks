@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RefreshInterval from "../components/RefreshInterval.vue";
 import { onMounted } from "vue";
 import AutoAcceptancePolicy from "../components/AutoAcceptancePolicy.vue";
 import AutoAcceptanceReport from "../components/AutoAcceptanceReport.vue";
@@ -9,6 +10,8 @@ import { formatDateTime } from "../utils/dateTime";
 const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{ track: [project: string, run: string] }>();
 const {
+    interval,
+    paused,
     projects,
     projectId,
     overview,
@@ -68,6 +71,7 @@ onMounted(refresh);
                 </select>
             </label>
             <div class="row-actions">
+                <RefreshInterval v-model="interval" />
                 <button
                     type="button"
                     class="secondary"
@@ -219,6 +223,7 @@ onMounted(refresh);
                 </select>
             </label>
             <AutoAcceptanceReport
+                :auto-refresh="!!interval && !paused"
                 v-if="selected"
                 :key="selected.id"
                 :entry="selected"

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import { workflowRunLabels } from "../utils/workflowTrace";
 import WorkflowRunBadge from "./WorkflowRunBadge.vue";
 import AdminPagination from "./AdminPagination.vue";
@@ -17,6 +19,7 @@ const props = withDefaults(
         projectId?: string;
         entry?: string;
         active?: boolean;
+        refreshSeconds?: number;
     }>(),
     { active: true },
 );
@@ -55,34 +58,19 @@ const { data, busy, error, page, pageSize, pageCount, total, load, search } =
 const retrying = ref("");
 const retryError = ref("");
 const notice = ref("");
-let timer: ReturnType<typeof setTimeout>;
-let mounted = false;
-
-async function poll() {
-    if (
-        props.active &&
-        document.visibilityState === "visible" &&
-        !busy.value &&
-        !retrying.value
-    )
-        await load();
-    if (mounted) {
-        const checking = data.value?.items.some(
-            (item) => item.outcome === "CHECKING",
-        );
-        timer = setTimeout(poll, checking ? 8000 : 30000);
-    }
+const interval = useRefreshInterval("workflow-schedule", 15);
+const refreshDisabled = computed(() => busy.value || !!retrying.value);
+function refresh() {
+    if (!refreshDisabled.value) return load();
 }
-
-onMounted(() => {
-    mounted = true;
-    void search();
-    timer = setTimeout(poll, 15000);
-});
-onUnmounted(() => {
-    mounted = false;
-    clearTimeout(timer);
-});
+defineExpose({ refresh, refreshDisabled });
+usePolling(
+    computed(() =>
+        props.active ? (props.refreshSeconds ?? interval.value) : 0,
+    ),
+    refresh,
+);
+onMounted(search);
 
 let origin: HTMLButtonElement | undefined;
 let historyOffset = 0;
@@ -153,12 +141,17 @@ async function retry(item: WorkflowScheduleCheck) {
                 </option>
             </select>
         </label>
-        <button type="submit" :disabled="busy || !!retrying">查询</button>
+        <button type="submit" :disabled="refreshDisabled">查询</button>
+        <RefreshInterval
+            v-if="refreshSeconds === undefined"
+            v-model="interval"
+        />
         <button
+            v-if="refreshSeconds === undefined"
             type="button"
             class="secondary"
-            :disabled="busy || !!retrying"
-            @click="load()"
+            :disabled="refreshDisabled"
+            @click="refresh"
         >
             刷新
         </button>

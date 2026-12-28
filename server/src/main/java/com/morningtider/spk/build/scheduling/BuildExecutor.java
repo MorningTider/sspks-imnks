@@ -2,6 +2,7 @@ package com.morningtider.spk.build.scheduling;
 
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.ProcessSample;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
@@ -77,6 +78,15 @@ public interface BuildExecutor {
          * @return 未采样或旧工具返回 null
          */
         default Resources currentResources() {
+            return null;
+        }
+
+        /**
+         * 取出本机 Python 执行进程的最新 CPU 和常驻内存读数。
+         *
+         * @return 未发布新读数或旧工具返回 null
+         */
+        default ProcessSample currentProcessSample() {
             return null;
         }
 

@@ -345,7 +345,8 @@ class StorageApiTest {
                         "linux/amd64",
                         new Check(State.DISK_LOW, 1L, 10L, null, null),
                         1L,
-                        null));
+                        null,
+                        List.of()));
             }
         };
         ReflectionTestUtils.setField(probe, "workers", local);

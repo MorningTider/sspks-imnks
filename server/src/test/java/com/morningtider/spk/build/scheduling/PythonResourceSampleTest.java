@@ -15,6 +15,23 @@ import org.junit.jupiter.api.io.TempDir;
 class PythonResourceSampleTest {
 
     @Test
+    void processReadingsAreOptionalAndSeparateFromHostReports(@TempDir Path exchange) throws IOException {
+        Path report = exchange.resolve("process.json");
+        String body = "{\"cpuPercent\":73.5,\"rssBytes\":4096}";
+        assertNull(PythonBuildExecutor.readProcessSample(exchange));
+        Files.writeString(report, body);
+        assertNull(PythonBuildExecutor.readResources(exchange));
+        assertEquals(73.5,
+            PythonBuildExecutor.readProcessSample(exchange).cpuPercent());
+        assertNull(PythonBuildExecutor.readProcessSample(exchange));
+        Files.writeString(report, body + " ".repeat(256));
+        assertNull(PythonBuildExecutor.readProcessSample(exchange));
+        Files.createSymbolicLink(report,
+            Files.writeString(exchange.resolve("other"), body));
+        assertNull(PythonBuildExecutor.readProcessSample(exchange));
+    }
+
+    @Test
     void samplesAreConsumedOnlyOnceAndInvalidReportsAreIgnored(@TempDir Path exchange) throws IOException {
         Path report = exchange.resolve("resources.json");
         String body =

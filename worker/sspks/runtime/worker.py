@@ -84,7 +84,7 @@ from sspks.runtime.sspks_transport import (
     send_heartbeats,
 )
 from sspks.runtime.sspks_pool import init_manager, init_pool, managed_member, run_pool
-from sspks.runtime.sspks_monitor import LiveResources, host_id, preflight, system_name
+from sspks.runtime.sspks_monitor import PROCESS, LiveResources, host_id, preflight, publish_process, system_name
 from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
 from sspks.sources.sspks_sources import (
     fetch_pinned_source,
@@ -380,17 +380,19 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     return completed(artifact, recipe_digest.read_text().strip())
 
 
-def report_http_preflight(password, check):
+def report_http_preflight(password, check, process=None):
     fields = [f"{key}={value}" for key, value in check.items() if key not in ("docker", "resources") and value is not None]
     if check.get("resources"):
         fields.append("resources=" + json.dumps(check["resources"], separators=(",", ":")))
+    if process is not None:
+        fields.append("processSample=" + json.dumps(process, separators=(",", ":")))
     for key, value in check.get("docker", {}).items():
         if value is not None:
             fields.append(f"docker{key[0].upper() + key[1:]}={value}")
     try:
         request(password, "/preflight", fields, timeout=3)
     except WorkerApiError as error:
-        if check.get("resources") and error.status in (400, 415, 422):
+        if (check.get("resources") or process is not None) and error.status in (400, 415, 422):
             return report_http_preflight(password, {key: value for key, value in check.items() if key != "resources"})
         if error.status not in (403, 404):
             print(f"Build preflight report rejected (HTTP {error.status})", flush=True)
@@ -399,6 +401,7 @@ def report_http_preflight(password, check):
 
 
 def report_local_preflight(exchange, check):
+    publish_process(exchange, PROCESS.sample())
     with suppress(OSError):
         temporary = exchange / ".preflight"
         temporary.write_text(json.dumps(check), encoding="utf-8")
@@ -435,7 +438,7 @@ def main(active=None):
     if not re.fullmatch(r"[a-f0-9]{64}", password):
         raise ValueError("Invalid worker credential")
     in_worker_workspace(lambda workspace, lock: run_task(password, workspace, lock, active),
-                        lambda check: report_http_preflight(password, preflight(check)))
+                        lambda check: report_http_preflight(password, preflight(check), PROCESS.sample()))
 
 
 def prewarm_image(image, workspace, policy):

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import DeviceResourceMonitor from "../components/DeviceResourceMonitor.vue";
 import DeviceAgentPanel from "../components/DeviceAgentPanel.vue";
 import DevicePreflightReport from "../components/DevicePreflightReport.vue";
 import DependencyAvailabilityDialog from "../components/DependencyAvailabilityDialog.vue";
@@ -120,11 +121,12 @@ async function perform(label: string, action: () => Promise<void>) {
     }
 }
 const snapshotError = ref("");
-let updating = false;
+const updating = ref(false);
 async function refreshSnapshot(id: string) {
     const original = selected.value;
-    if (updating || busy.value || editor.value || original?.id !== id) return;
-    updating = true;
+    if (updating.value || busy.value || editor.value || original?.id !== id)
+        return;
+    updating.value = true;
     try {
         const current = await getDevice(id);
         if (
@@ -142,7 +144,7 @@ async function refreshSnapshot(id: string) {
             snapshotError.value =
                 "更新设备清单失败，暂时显示上次记录。平台将在下次检查时重试。";
     } finally {
-        updating = false;
+        updating.value = false;
     }
 }
 function replaceDevice(device: Device) {
@@ -535,6 +537,14 @@ onUnmounted(() => window.clearInterval(timer));
             <p role="alert" v-if="selected.error" class="error">
                 {{ time(selected.lastAttemptAt) }} · {{ selected.error }}
             </p>
+            <DeviceResourceMonitor
+                :key="'monitor-' + selected.id"
+                :device="selected"
+                :pending="!!busy || updating || editor"
+                :stale="!!stale"
+                :failed="!!snapshotError"
+                @refresh="refreshSnapshot"
+            />
             <template v-if="selected.snapshot">
                 <dl class="facts">
                     <div>

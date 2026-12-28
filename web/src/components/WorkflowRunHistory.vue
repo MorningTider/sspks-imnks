@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { usePolling } from "../utils/useRefreshInterval";
 import AdminPagination from "./AdminPagination.vue";
 import WorkflowRunTable from "./WorkflowRunTable.vue";
 import {
@@ -15,6 +16,7 @@ const props = defineProps<{
     deletable?: boolean;
     busy?: boolean;
     changed?: number;
+    refreshSeconds: number;
 }>();
 const emit = defineEmits<{
     track: [run: WorkflowRunSummary];
@@ -41,15 +43,13 @@ const {
         trigger: trigger.value,
     }),
 );
-let timer: ReturnType<typeof setInterval>;
-onMounted(() => {
-    void search();
-    timer = setInterval(() => {
-        if (document.visibilityState === "visible" && !loading.value)
-            void load();
-    }, 8000);
-});
-onUnmounted(() => clearInterval(timer));
+onMounted(search);
+usePolling(
+    computed(() => props.refreshSeconds),
+    () => {
+        if (!loading.value) return load();
+    },
+);
 watch(
     () => props.changed,
     () => void load(),

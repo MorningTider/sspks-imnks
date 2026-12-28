@@ -426,6 +426,23 @@ test("仅按空目录错误码和未配对状态提供修复，其他错误与�
     }
 });
 
+test("暂停刷新后，过期心跳不会继续显示在线或允许采用快照", async (t) => {
+    const initial = active();
+    const { state, status, render, requests } = await panel(t, { initial });
+    assert.match(await render(), /在线/);
+    const count = requests.length;
+    state.now.value = initial.lastSeenAt + 181_000;
+    const stale = await render();
+    assert.match(stale, /心跳状态待刷新/);
+    assert.doesNotMatch(stale, />在线/);
+    assert.equal(state.ready.value, false);
+    assert.equal(requests.length, count);
+    status.current = active();
+    await state.refresh();
+    assert.match(await render(), /在线/);
+    assert.equal(state.ready.value, true);
+});
+
 test("已采用的 Agent 收到新清单自动读取，纯心跳不触发同步，不写设备", async (t) => {
     const sample = Date.now() - 60000;
     const target = {

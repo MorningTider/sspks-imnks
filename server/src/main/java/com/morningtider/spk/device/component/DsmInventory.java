@@ -2,6 +2,7 @@ package com.morningtider.spk.device.component;
 
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.device.dto.DevicePackageDto;
+import com.morningtider.spk.device.dto.DeviceResourcesDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.exception.DeviceErrorCode;
 import com.morningtider.spk.device.exception.DeviceException;
@@ -114,7 +115,8 @@ public final class DsmInventory {
             boolean known = complete.equals("1");
             Map<String, Integer> users = new HashMap<>();
             Map<String, String[]> packages = new LinkedHashMap<>();
-            while (cursor < lines.size() - 1) {
+            while (cursor < lines.size() - 1 &&
+                lines.get(cursor).startsWith("PKG|")) {
                 String[] pkg = fields(lines.get(cursor++), "PKG", 6);
                 if (!NAME.matcher(pkg[1]).matches() ||
                     pkg[2].length() > 512 ||
@@ -125,6 +127,11 @@ public final class DsmInventory {
                     packages.putIfAbsent(pkg[1], pkg) != null) throw invalid();
                 users.merge(pkg[5], 1, Integer::sum);
             }
+            DeviceResourcesDto resources =
+                cursor == lines.size() - 1
+                    ? null
+                    : resources(fields(lines.get(cursor++), "RESOURCES", 6));
+            if (cursor != lines.size() - 1) throw invalid();
             List<DevicePackageDto> inventory = new ArrayList<>();
             for (String[] pkg : packages.values()) {
                 String uid = pkg[5];
@@ -154,12 +161,40 @@ public final class DsmInventory {
                 header[2],
                 capacity,
                 known ? List.copyOf(listeners.keySet()) : null,
-                List.copyOf(inventory));
+                List.copyOf(inventory),
+                "SSH",
+                resources);
         } catch (NumberFormatException
             | ArithmeticException
             | IndexOutOfBoundsException e) {
             throw new DeviceException(DeviceErrorCode.SNAPSHOT, e);
         }
+    }
+
+    private static DeviceResourcesDto resources(String[] row) {
+        Double cpu = decimal(row[1]);
+        Long total = memoryBytes(row[2]);
+        Long available = memoryBytes(row[3]);
+        if (total != null && total == 0) total = null;
+        if (total != null && available != null && available > total) available =
+            null;
+        return new DeviceResourcesDto(cpu != null && cpu > 100 ? null : cpu,
+            total,
+            available,
+            decimal(row[4]),
+            row[5].matches("[0-9]{1,12}") ? Long.parseLong(row[5]) : null);
+    }
+
+    private static Long memoryBytes(String kibibytes) {
+        return kibibytes.matches("[0-9]{1,15}")
+            ? Long.parseLong(kibibytes) * 1024
+            : null;
+    }
+
+    private static Double decimal(String value) {
+        return value.matches("[0-9]{1,9}(?:\\.[0-9]{1,6})?")
+            ? Double.parseDouble(value)
+            : null;
     }
 
     private static String[] fields(String line, String tag, int count) {

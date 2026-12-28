@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import RefreshInterval from "./RefreshInterval.vue";
+import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 import { request } from "../api/request";
+import WorkerProcessMonitor from "./WorkerProcessMonitor.vue";
 import WorkerFleet from "./WorkerFleet.vue";
 import WorkerPoolPanel from "./WorkerPoolPanel.vue";
 import {
@@ -46,7 +49,11 @@ function warningText(item: Warning) {
 }
 
 const props = withDefaults(
-    defineProps<{ active?: boolean; management?: boolean }>(),
+    defineProps<{
+        active?: boolean;
+        management?: boolean;
+        refreshSeconds?: number;
+    }>(),
     {
         active: true,
     },
@@ -69,6 +76,11 @@ const views = [
 ] as const;
 type View = (typeof views)[number]["id"];
 const view = ref<View>("nodes");
+const processView = ref(false);
+const showProcesses = computed(
+    () =>
+        view.value === "monitor" && (processView.value || !pools.value.length),
+);
 const queue = ref(false);
 const queueVisited = ref(false);
 const selectedPool = ref("");
@@ -85,6 +97,10 @@ watch(showQueue, (visible) => {
 });
 function selectView(next: View) {
     view.value = next;
+}
+function openOverview() {
+    processView.value = false;
+    selectView("monitor");
 }
 function openPolicy() {
     queue.value = false;
@@ -123,7 +139,9 @@ const errors = ref<string[]>([]);
 const workerFailed = ref(false);
 const pending = ref(false);
 const loaded = ref(false);
-let timer: number | undefined;
+const interval = useRefreshInterval("workers");
+const lastRefresh = ref<number>();
+let clock: number;
 
 const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
 
@@ -170,6 +188,7 @@ async function refresh() {
             failures.push("Worker 实例池");
         }
         errors.value = failures;
+        if (!failures.length) lastRefresh.value = Date.now();
         now.value = Date.now();
     } finally {
         loaded.value = true;
@@ -180,9 +199,13 @@ async function refresh() {
 defineExpose({ refresh });
 onMounted(() => {
     void refresh();
-    timer = window.setInterval(refresh, 15000);
+    clock = window.setInterval(() => (now.value = Date.now()), 10000);
 });
-onUnmounted(() => window.clearInterval(timer));
+onUnmounted(() => window.clearInterval(clock));
+usePolling(
+    computed(() => props.refreshSeconds ?? interval.value),
+    refresh,
+);
 </script>
 
 <template>
@@ -212,9 +235,10 @@ onUnmounted(() => window.clearInterval(timer));
             </button>
         </div>
         <div class="refresh">
-            <span v-if="loaded && !workerFailed && !poolFailed">
-                每 15 秒刷新 · <PlatformDateTime :value="now" />
+            <span v-if="lastRefresh">
+                上次更新 <PlatformDateTime :value="lastRefresh" />
             </span>
+            <RefreshInterval v-model="interval" />
             <button
                 type="button"
                 class="secondary"
@@ -277,7 +301,39 @@ onUnmounted(() => window.clearInterval(timer));
         <div v-if="queueVisited || showQueue" v-show="showQueue" class="queue">
             <slot name="queue" :refresh="refresh" />
         </div>
-        <div v-if="!showQueue && pools.length > 1" class="pool-picker">
+        <div
+            v-if="view === 'monitor' && pools.length"
+            class="scope"
+            role="group"
+            aria-label="监控范围"
+        >
+            <button
+                class="secondary"
+                type="button"
+                :aria-pressed="!showProcesses"
+                @click="processView = false"
+            >
+                实例池与主机
+            </button>
+            <button
+                class="secondary"
+                type="button"
+                :aria-pressed="showProcesses"
+                @click="processView = true"
+            >
+                单个 Worker
+            </button>
+        </div>
+        <WorkerProcessMonitor
+            v-if="showProcesses && loaded && !workerFailed"
+            :workers="workers"
+            :pools="pools"
+            :now="now"
+        />
+        <div
+            v-if="!showQueue && !showProcesses && pools.length > 1"
+            class="pool-picker"
+        >
             <label
                 >实例池
                 <select
@@ -304,19 +360,17 @@ onUnmounted(() => window.clearInterval(timer));
             :key="pool.pool"
             :pool="pool"
             :now="now"
-            :view="!showQueue && activePool === pool ? view : 'hidden'"
+            :view="
+                !showProcesses && !showQueue && activePool === pool
+                    ? view
+                    : 'hidden'
+            "
             :workers="poolWorkers"
             :unavailable="poolFailed"
             @saved="refresh"
-            @monitor="selectView('monitor')"
+            @monitor="openOverview"
             @settings="openPolicy"
         />
-        <p
-            class="muted"
-            v-if="loaded && view === 'monitor' && !pools.length && !poolFailed"
-        >
-            暂无实例池历史数据。独立节点的即时资源可在「节点与实例」查看。
-        </p>
     </template>
     <template v-else-if="!workers.length && !poolFailed">
         <p v-for="pool in pools" :key="pool.pool" class="muted">

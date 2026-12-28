@@ -1,5 +1,9 @@
 package com.morningtider.spk.device.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.morningtider.spk.device.dto.DeviceResourceSampleDto;
+import java.util.List;
+
 /**
  * 设备配置和最近一次采集信息，无凭证及密文。
  */
@@ -24,4 +28,6 @@ public record DeviceVo(String id,
     String connectedHost,
     Long elapsedMs,
     String acceptanceChannel,
-    DeviceSnapshotVo snapshot) {}
+    DeviceSnapshotVo snapshot,
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    List<DeviceResourceSampleDto> resourceTrend) {}

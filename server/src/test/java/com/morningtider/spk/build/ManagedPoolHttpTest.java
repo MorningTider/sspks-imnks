@@ -3,6 +3,7 @@ package com.morningtider.spk.build;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
@@ -155,6 +156,14 @@ class ManagedPoolHttpTest {
         return data(mvc.perform(get(ADMIN).with(user("admin").roles("ADMIN")))).get(0);
     }
 
+    private JsonNode processTrend(String worker) throws Exception {
+        JsonNode nodes = data(mvc.perform(get("/api/admin/builds/workers").with(user("admin").roles("ADMIN"))));
+        for (JsonNode node : nodes) {
+            if (worker.equals(node.path("name").asText())) return node.required("processTrend");
+        }
+        return null;
+    }
+
     private ResultActions save(String mode,
         int min,
         int max,
@@ -214,6 +223,8 @@ class ManagedPoolHttpTest {
         mvc.perform(post(API + "/preflight")
                 .with(httpBasic(worker, SECRET))
                 .param("state", "READY")
+                .param("processSample",
+                    "{\"cpuPercent\":0.0,\"rssBytes\":45678}")
                 .param("freeBytes", Long.toString(40L << 30))
                 .param("minimumFreeBytes", Long.toString(2L << 30))
                 .param("resources", resources(HOST, 5))).andExpect(status().isOk());
@@ -226,6 +237,28 @@ class ManagedPoolHttpTest {
                     .param("builderLimit", "8")
                     .param("clientLimit", "3")));
         assertTrue(lease.hasNonNull("leaseId"));
+        assertEquals(45678,
+            processTrend(worker).required(0).required("rssBytes").asInt());
+        String heartbeat =
+            API +
+            "/" +
+            lease.required("task").required("id").asText() +
+            "/heartbeat";
+        mvc.perform(post(heartbeat)
+                .with(httpBasic(worker, SECRET))
+                .param("leaseId", lease.required("leaseId").asText())
+                .param("processSample", "{\"cpuPercent\":102.2}")).andExpect(status().isOk());
+        JsonNode points = processTrend(worker);
+        assertEquals(102.2,
+            points
+                .required(points.size() - 1)
+                .required("cpuPercent")
+                .asDouble());
+        mvc.perform(post(heartbeat)
+                .with(httpBasic(worker, SECRET))
+                .param("leaseId", lease.required("leaseId").asText())
+                .param("processSample", "{\"cpuPercent\":-1}")).andExpect(status().isOk());
+        assertEquals(points, processTrend(worker));
         assertEquals(jdbc
                 .queryForObject("SELECT queue_millis FROM spk_build_attempt_claims WHERE task_id IN (SELECT id FROM spk_build_tasks WHERE state='RUNNING')",
                     Long.class)
@@ -247,6 +280,7 @@ class ManagedPoolHttpTest {
         jdbc.update("UPDATE spk_build_tasks SET state='SUCCEEDED' WHERE state='RUNNING'");
         assertTrue(sync("").isEmpty());
         assertTrue(overview().path("members").isEmpty());
+        assertNull(processTrend(worker));
         mvc.perform(post(API + "/claim").with(httpBasic(worker, SECRET))).andExpect(status().isUnauthorized());
         save("AUTO", 1, 2, 1).andExpect(status().isOk());
         assertNotEquals(worker, sync("").required(0).asText());

@@ -14,6 +14,16 @@ mvn spring-boot:run -Dspring-boot.run.arguments=--server.address=127.0.0.1
 
 向 `http://127.0.0.1:8090/api/health` 发起 GET 请求，应返回 UP。服务端端口由 `PORT` 指定，变更后同步调整开发代理。健康检查只覆盖进程与接口可用性，构建还需 Worker 正常在线并具备匹配的目标架构和工具。
 
+## 查看平台服务器资源
+
+管理员登录后可请求 `GET /api/admin/platform/monitor`。服务就绪时采集首个样本，之后每 60 秒采集一次。刷新页面只读取快照。每个服务进程在内存中保留最近一小时、最多 60 条样本，重启后重新积累。按 `data.samples` 从早到晚查看，末项的 `sampledAt` 是实际采样时间（UTC）。调度延迟时以该时间判断新鲜度，缺测值为 `null`，零值是有效读数。
+
+- 系统 CPU 使用率、可用逻辑处理器数及内存以 JVM 可见的资源为准，容器部署可能受容器额度限制。已用内存取总量减空闲量，可能包含系统缓存。
+- 磁盘显示 `SPK_STORAGE` 制品目录所在卷的总容量和服务可用空间。采样不遍历文件，目录不可读时仍可查看 JVM 指标。
+- 进程指标包括 JVM 的 CPU 使用率、已用堆内存与上限、存活平台线程数和运行秒数。CPU 使用率单位为百分比，容量单位为字节。接口不返回主机名、目录路径或启动参数。
+
+在 `server` 目录执行 `mvn -Dtest=PlatformMonitorApiTest,PlatformMonitorServiceTest,StorageApiTest test` 可回归权限、采样和卷容量读取。
+
 ## 按一次任务定位代码
 
 入口是 [PlatformApplication](src/main/java/com/morningtider/spk/PlatformApplication.java)。业务模块位于 [com.morningtider.spk](src/main/java/com/morningtider/spk)。

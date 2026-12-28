@@ -11,8 +11,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
+from collections import deque
 from contextlib import suppress
 from decimal import Decimal
 from functools import lru_cache
@@ -39,6 +39,63 @@ def command(*args, timeout=1):
 
 def system_name():
     return {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
+
+
+def process_rss(system):
+    """Read the current Python process's resident bytes, never the lifetime peak."""
+    if system == "linux":
+        status = Path("/proc/self/status").read_text(encoding="ascii")
+        size = re.search(r"(?m)^VmRSS:[ \t]+(\d+)[ \t]+kB$", status)
+        return int(size[1]) * 1024 if size else None
+    if system == "macos":
+        # MACH_TASK_BASIC_INFO (20) spans 12 natural_t words. Its first three
+        # uint64 fields are virtual_size, resident_size and resident_size_max.
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        task = ctypes.c_uint.in_dll(lib, "mach_task_self_")
+        data = (ctypes.c_uint64 * 6)()
+        count = ctypes.c_uint(12)
+        if lib.task_info(task, 20, data, ctypes.byref(count)) == 0 and count.value == 12:
+            return data[1]
+    return None
+
+
+def process_clocks():
+    with suppress(OSError, ValueError):
+        return time.monotonic_ns(), time.process_time_ns()
+    return None
+
+
+class ProcessSampler:
+    """Keep CPU deltas in this interpreter only, including the first one-shot poll."""
+
+    def __init__(self):
+        self.previous = process_clocks()
+
+    def sample(self):
+        previous, self.previous = self.previous, process_clocks()
+        cpu = rss = None
+        if previous and self.previous:
+            elapsed = self.previous[0] - previous[0]
+            used = self.previous[1] - previous[1]
+            if elapsed > 0 and used >= 0:
+                cpu = round(100 * used / elapsed, 2)
+        with suppress(OSError, ValueError, AttributeError):
+            rss = process_rss(system_name())
+        if cpu is None and rss is None:
+            return None
+        return {"cpuPercent": cpu, "rssBytes": rss}
+
+
+PROCESS = ProcessSampler()
+
+
+def publish_process(exchange, reading):
+    """Publish independently of host and Docker probes for the local executor."""
+    if reading is not None:
+        with suppress(OSError):
+            temporary = exchange / ".process"
+            temporary.write_text(json.dumps(reading), encoding="ascii")
+            temporary.replace(exchange / "process.json")
 
 
 @lru_cache(maxsize=1)
@@ -238,9 +295,15 @@ class LiveResources:
         self.scope = workspace.parent.name.removeprefix("sspks-worker-")
         self.started = time.monotonic()
         self.current = None
+        self.process = deque(maxlen=1)
 
     def collect(self, shutdown, exchange=None):
         while not shutdown.is_set():
+            reading = PROCESS.sample()
+            if exchange is not None:
+                publish_process(exchange, reading)
+            elif reading is not None:
+                self.process.append((time.monotonic(), reading))
             try:
                 data = snapshot()
                 resources = {**data["values"], "hostId": host_id()}
@@ -259,4 +322,12 @@ class LiveResources:
         reading = self.current
         if reading and time.monotonic() - reading[0] <= MAX_AGE:
             return reading[1]
+        return None
+
+    def take_process(self):
+        """Do not re-date an old reading on a phase or log-only heartbeat."""
+        with suppress(IndexError):
+            at, reading = self.process.pop()
+            if time.monotonic() - at <= MAX_AGE:
+                return reading
         return None

@@ -46,6 +46,17 @@ export function snapshotStale(
     );
 }
 
+const agentFreshMs = 180_000;
+
+/** 页面暂停或刷新较慢时，上次返回的在线状态可能已失效。 */
+export function heartbeatExpired(agent: DeviceAgent | undefined, now: number) {
+    return !!(
+        agent?.online &&
+        agent.lastSeenAt != null &&
+        now - agent.lastSeenAt > agentFreshMs
+    );
+}
+
 /** Agent 应用已有心跳，不能覆盖更新的设备快照。服务端提交时会再次检查。 */
 export function canUseAgent(
     agent: DeviceAgent | undefined,
@@ -56,10 +67,11 @@ export function canUseAgent(
     return !!(
         agent?.paired &&
         agent.online &&
+        !heartbeatExpired(agent, now) &&
         sampled &&
         sampled >= (lastSyncAt ?? 0) &&
         sampled <= now + 60_000 &&
-        now - sampled < 180_000
+        now - sampled < agentFreshMs
     );
 }
 

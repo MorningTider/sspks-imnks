@@ -5,6 +5,7 @@ import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildEnvironmentDto.ProcessSample;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.BuildImageDto;
@@ -179,7 +180,9 @@ public class PythonBuildExecutor implements BuildExecutor {
                     Check check = objectMapper.readValue(report.toFile(),
                         Check.class);
                     if (check != null && check.valid()) {
-                        environmentMonitor.report("local", check);
+                        environmentMonitor.report("local",
+                            check,
+                            readProcessSample(exchange));
                         return;
                     }
                 } catch (IOException ignored) {
@@ -252,9 +255,9 @@ public class PythonBuildExecutor implements BuildExecutor {
     /**
      * 将刚发布的采样原子移走，避免心跳反复使用旧读数。观测失败不打断续租。
      */
-    static Resources readResources(Path exchange) {
-        Path report = exchange.resolve("resources.json");
-        Path consumed = exchange.resolve(".resources-read");
+    private static String consumeSample(Path exchange, String name, int limit) {
+        Path report = exchange.resolve(name + ".json");
+        Path consumed = exchange.resolve("." + name + "-read");
         if (!Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS)) return null;
         try {
             Files.move(report,
@@ -262,13 +265,25 @@ public class PythonBuildExecutor implements BuildExecutor {
                 StandardCopyOption.ATOMIC_MOVE,
                 StandardCopyOption.REPLACE_EXISTING);
             if (Files.isRegularFile(consumed, LinkOption.NOFOLLOW_LINKS) &&
-                Files.size(consumed) <= 2048) {
-                return Resources.parse(Files.readString(consumed));
+                Files.size(consumed) <= limit) {
+                return Files.readString(consumed);
             }
-        } catch (IOException | BuildException ignored) {
+        } catch (IOException ignored) {
             return null;
         }
         return null;
+    }
+
+    static Resources readResources(Path exchange) {
+        try {
+            return Resources.parse(consumeSample(exchange, "resources", 2048));
+        } catch (BuildException ignored) {
+            return null;
+        }
+    }
+
+    static ProcessSample readProcessSample(Path exchange) {
+        return ProcessSample.parse(consumeSample(exchange, "process", 256));
     }
 
     private record PythonBuildSession(Process helper,
@@ -386,6 +401,11 @@ public class PythonBuildExecutor implements BuildExecutor {
         @Override
         public Resources currentResources() {
             return readResources(exchange);
+        }
+
+        @Override
+        public ProcessSample currentProcessSample() {
+            return readProcessSample(exchange);
         }
 
         @Override

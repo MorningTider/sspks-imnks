@@ -1,6 +1,6 @@
+import type { MetricPoint } from "./workerMetrics";
 import type {
     BuildEnvironmentState,
-    PoolSample,
     WorkerPool,
     WorkerStatus,
 } from "../api/buildEnvironment";
@@ -144,8 +144,8 @@ export function poolRate(success: Measurement, failure: Measurement) {
 }
 
 export function poolTrend(
-    samples: PoolSample[],
-    metric: Exclude<keyof PoolSample, "at">,
+    samples: MetricPoint[],
+    metric: string,
     selected: number,
     axisMaximum = 0,
 ) {

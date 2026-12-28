@@ -508,11 +508,19 @@ class DeviceAgentApiTest {
         assertNull(devices.dueDevice(id, now));
         assertNull(devices.finishSsh(pending, now, true));
         inventory.syncIfDue(id);
-        response(send(agent + "/report", TOKEN, sample(at + 1000)));
+        String newer = SAMPLE.replace("END",
+            "RESOURCES|12.5|8000|3000|0.12|50\nEND");
+        response(send(agent + "/report",
+                TOKEN,
+                sample(at + 1000).put("inventory", newer)));
         assertEquals(at + 1000, records.selectById(id).getSnapshotAt());
         assertEquals(at, inventory.get(id).lastSyncAt());
+        assertFalse(response(auth(get(BASE + "/" + id))).has("resourceTrend"));
+        assertNull(inventory.get(id).snapshot().resources());
         response(auth(post(admin + "/sync")));
         assertEquals(at + 1000, inventory.get(id).lastSyncAt());
+        assertEquals(12.5,
+            inventory.get(id).snapshot().resources().cpuPercent());
         task.setState("INSTALLING");
         tasks.updateById(task);
         assertTrue(devices.due(now).isEmpty());

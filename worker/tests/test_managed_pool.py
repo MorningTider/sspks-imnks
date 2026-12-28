@@ -159,6 +159,7 @@ class ManagedPoolTest(unittest.TestCase):
         cancelled = threading.Event()
         monitor = Mock()
         monitor.latest.return_value = {"hostId": "host"}
+        monitor.take_process.return_value = None
         with patch.object(transport, "request", side_effect=transport.WorkerApiError(400, "fixture")) as send, \
                 patch.object(transport.time, "monotonic", side_effect=[0, 69, 75]):
             transport.send_heartbeats("pw", "fixture", "lease", shutdown, cancelled, ["build", b""], monitor)

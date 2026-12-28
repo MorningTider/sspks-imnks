@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { h } from "vue";
+import { createRenderer, h, nextTick, ssrContextKey } from "vue";
+import { setImmediate } from "node:timers/promises";
 import { renderToString } from "vue/server-renderer";
 import {
     adoptPlan,
@@ -98,9 +99,38 @@ async function mount(t, responses, initialProjectId = projects[1].id) {
         },
     };
     const render = () => renderToString(h(wrapper, { initialProjectId }));
-    await render();
-    await state.refresh();
-    return { state, render, calls };
+    // 真正挂载组合式函数，确保定时器挂载和卸载与实际页面一致。
+    const timers = new Map();
+    globalThis.window = {
+        setTimeout(fn, ms) {
+            timers.set(fn, ms);
+            return fn;
+        },
+        clearTimeout(fn) {
+            timers.delete(fn);
+        },
+    };
+    globalThis.document = new EventTarget();
+    const app = createRenderer({
+        createComment: () => ({}),
+        insert() {},
+        remove() {},
+    }).createApp({
+        setup(_, ctx) {
+            state = Page.setup({ initialProjectId }, ctx);
+            return () => null;
+        },
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    t.after(() => {
+        app.unmount();
+        delete globalThis.window;
+        delete globalThis.document;
+        assert.equal(timers.size, 0);
+    });
+    app.mount({});
+    await setImmediate();
+    return { state, render, calls, timers };
 }
 
 test("预览分析完整草稿，采纳后由用户保存，执行只引用已保存修订", async (t) => {
@@ -182,7 +212,7 @@ test("验收报告区分未执行、未覆盖和失败，重验针对历史安�
             checks: [],
         },
     };
-    const { state, render, calls } = await mount(t, [
+    const { state, render, calls, timers } = await mount(t, [
         projects,
         { ...overview, reports: [entry] },
         running,
@@ -202,11 +232,6 @@ test("验收报告区分未执行、未覆盖和失败，重验针对历史安�
         "重验此版本",
     ])
         assert.ok(html.includes(text), text);
-    let poll;
-    t.mock.method(globalThis, "setTimeout", (callback, ms) => {
-        assert.equal(ms, 4000);
-        poll = callback;
-    });
     await state.run(state.selected.value.artifactId);
     assert.deepEqual(calls[2], [
         endpoint + "/run",
@@ -215,7 +240,17 @@ test("验收报告区分未执行、未覆盖和失败，重验针对历史安�
     ]);
     assert.equal(state.canRun.value, false);
     assert.match(await render(), /报告会自动更新/);
-    await poll();
+    assert.deepEqual([...timers.values()], [4000]);
+    state.interval.value = 0;
+    await nextTick();
+    assert.equal(timers.size, 0);
+    assert.match(await render(), /请手动刷新查看进度/);
+    state.interval.value = 60;
+    await nextTick();
+    assert.deepEqual([...timers.values()], [60000]);
+    await timers.keys().next().value();
+    assert.equal(timers.size, 0);
+    state.interval.value = 4;
     assert.equal(state.canRun.value, true);
     assert.equal(state.selected.value.status, "UNCOVERED");
     assert.match(await render(), /未验证应用启动/);

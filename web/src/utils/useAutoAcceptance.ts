@@ -1,3 +1,4 @@
+import { usePolling, useRefreshInterval } from "./useRefreshInterval";
 import { computed, onUnmounted, ref } from "vue";
 import { listBuildProjects, type BuildProject } from "../api/buildTasks";
 import {
@@ -70,7 +71,8 @@ export function useAutoAcceptance(initialProjectId?: string) {
             !problem.value,
     );
     let generation = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const interval = useRefreshInterval("auto-acceptance", 4);
+    const paused = ref(false);
     function message(failure: unknown) {
         return failure instanceof Error
             ? failure.message
@@ -80,14 +82,16 @@ export function useAutoAcceptance(initialProjectId?: string) {
         screen.value = screenId;
     }
     function cancelPolling() {
-        clearTimeout(timer);
+        paused.value = false;
         generation++;
     }
     onUnmounted(cancelPolling);
-    function poll() {
-        if (!running.value) return;
-        const id = generation;
-        timer = setTimeout(async () => {
+    usePolling(
+        computed(() =>
+            running.value && !busy.value && !paused.value ? interval.value : 0,
+        ),
+        async () => {
+            const id = generation;
             try {
                 const next = await getAutoAcceptance(projectId.value);
                 if (id !== generation || !overview.value) return;
@@ -96,14 +100,15 @@ export function useAutoAcceptance(initialProjectId?: string) {
                 if (next.revision !== overview.value.revision) {
                     error.value = "其他人已更新策略，请刷新后核对新配置。";
                 }
-                poll();
             } catch (failure) {
-                if (id === generation)
+                if (id === generation) {
+                    paused.value = true;
                     error.value =
                         message(failure) + " 自动刷新已暂停，请点击刷新。";
+                }
             }
-        }, 4000);
-    }
+        },
+    );
     async function request(label: string, action: () => Promise<void>) {
         if (busy.value) return;
         cancelPolling();
@@ -117,7 +122,6 @@ export function useAutoAcceptance(initialProjectId?: string) {
         } finally {
             if (id === generation) {
                 pending.value = "";
-                poll();
             }
         }
     }
@@ -247,6 +251,8 @@ export function useAutoAcceptance(initialProjectId?: string) {
         });
     }
     return {
+        interval,
+        paused,
         projects,
         projectId,
         overview,

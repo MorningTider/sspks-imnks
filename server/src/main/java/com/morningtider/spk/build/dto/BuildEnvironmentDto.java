@@ -15,6 +15,41 @@ public record BuildEnvironmentDto(String executor,
     Check check,
     Long checkedAt,
     boolean stale) {
+    private static final JsonMapper JSON = JsonMapper.builder()
+        .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+        .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+        .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+            DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .build();
+
+    /**
+     * 执行进程自身的 CPU 和常驻内存。一个逻辑核满载为 100%，不含子进程和容器。
+     */
+    public record ProcessSample(Double cpuPercent, Long rssBytes) {
+        /**
+         * 忽略缺测、越界和不兼容的进程采样，预检和续租独立处理。
+         *
+         * @param value 仅包含 CPU 百分比和 RSS 字节数的 JSON
+         * @return 有效读数，旧版或无有效数据时返回 null
+         */
+        public static ProcessSample parse(String value) {
+            if (value == null || value.length() > 256) return null;
+            try {
+                ProcessSample sample = JSON.readValue(value,
+                    ProcessSample.class);
+                if (sample == null ||
+                    (sample.cpuPercent == null && sample.rssBytes == null) ||
+                    (sample.cpuPercent != null &&
+                        !(sample.cpuPercent >= 0 &&
+                            sample.cpuPercent <= 3_276_800)) ||
+                    !Resources.bytes(sample.rssBytes, 0)) return null;
+                return sample;
+            } catch (JsonProcessingException ignored) {
+                return null;
+            }
+        }
+    }
+
     /**
      * 执行端回报的工作目录空间和宿主可用内存。
      */
@@ -125,13 +160,6 @@ public record BuildEnvironmentDto(String executor,
         Integer dockerCpuPercent,
         Long taskMemoryBytes,
         Integer taskCpuMillis) {
-        private static final JsonMapper JSON = JsonMapper.builder()
-            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
-            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-            .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
-                DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .build();
-
         /**
          * 解析预检和心跳表单中的可选采样，拒绝未知字段和异常单位。
          *

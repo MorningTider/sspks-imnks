@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.device.component.AgentCredential;
 import com.morningtider.spk.device.component.DeviceAgentInstaller;
+import com.morningtider.spk.device.component.DeviceResourceHistory.Adopted;
 import com.morningtider.spk.device.component.DeviceSshAuthorization;
 import com.morningtider.spk.device.component.DsmInventory;
 import com.morningtider.spk.device.dto.DeviceAgentPairDto;
@@ -171,7 +172,10 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
         int changed = records.adopt(id, now - FRESH, now, false);
         DeviceDto device = devices.get(id);
         if (!device.enabled()) throw new DeviceException(DeviceErrorCode.DISABLED);
-        if (changed == 1) return device;
+        if (changed == 1) {
+            events.publishEvent(new Adopted(device));
+            return device;
+        }
         DeviceAgentDo agent = records.selectById(id);
         if (agent != null &&
             fresh(agent.getSnapshotAt(), now) &&
@@ -246,7 +250,9 @@ public class DeviceAgentServiceImpl implements DeviceAgentService {
         }
         if (snapshot != null) {
             long received = System.currentTimeMillis();
-            records.adopt(id, received - FRESH, received, true);
+            if (records.adopt(id, received - FRESH, received, true) == 1) {
+                events.publishEvent(new Adopted(devices.get(id)));
+            }
         }
     }
 
