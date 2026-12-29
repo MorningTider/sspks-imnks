@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.artifact.component.UpgradeDeclarations;
 import com.morningtider.spk.build.component.BuildAdmission;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.component.BuildLogStream;
@@ -51,6 +52,9 @@ import org.springframework.web.multipart.MultipartFile;
     matchIfMissing = true)
 @RequestMapping("/api/worker/builds")
 public class BuildWorkerController {
+
+    @Resource
+    private UpgradeDeclarations bindingCatalog;
 
     @Resource
     private PlatformSettingsService policies;
@@ -187,6 +191,9 @@ public class BuildWorkerController {
      * @param httpsGit Worker 是否支持通用 HTTPS Git 拉取
      * @param heartbeat Worker 是否支持短租约心跳
      * @param composePipeline Worker 是否支持 Compose 流水线
+     * @param managedAcceptance 是否按租约读取验收参数
+     * @param acceptanceExtensionsSha256 原始业务规则摘要
+     * @param acceptanceContractsSha256 原始升级契约摘要
      * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
      */
@@ -203,6 +210,9 @@ public class BuildWorkerController {
         @RequestParam(defaultValue = "false") boolean scriptTasks,
         @RequestParam(defaultValue = "false") boolean scriptFileTransfers,
         @RequestParam(defaultValue = "false") boolean scriptValueTransfers,
+        @RequestParam(defaultValue = "false") boolean managedAcceptance,
+        @RequestParam(required = false) String acceptanceExtensionsSha256,
+        @RequestParam(required = false) String acceptanceContractsSha256,
         @RequestParam(defaultValue = "0") int executionVersion,
         @RequestParam(defaultValue = "0") int buildLimit,
         @RequestParam(defaultValue = "0") int builderLimit,
@@ -222,6 +232,18 @@ public class BuildWorkerController {
             controlledNetwork,
             hostArchitecture,
             targetPlatform);
+        if (!bindingCatalog.compatible(managedAcceptance
+                    ? acceptanceExtensionsSha256 +
+                          " " +
+                          acceptanceContractsSha256
+                    : null)) {
+            environmentMonitor.observe(principal.getName(),
+                pipelineSchemaVersion,
+                capacity,
+                "请升级 Worker 并同步受信验收基线",
+                null);
+            return ResultUtils.success(null);
+        }
         if (!capacity.supports(runtime, buildSeconds)) {
             environmentMonitor.observe(principal.getName(),
                 pipelineSchemaVersion,
@@ -275,7 +297,8 @@ public class BuildWorkerController {
                       claim.releaseAssets(),
                       claim.gitFetchSettings(),
                       claim.resourceFetchSettings(),
-                      claim.executionBudget()));
+                      claim.executionBudget(),
+                      claim.managedAcceptance()));
     }
 
     /**

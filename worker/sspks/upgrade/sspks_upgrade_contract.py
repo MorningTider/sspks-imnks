@@ -1,7 +1,7 @@
 """Prepare trusted upgrade evidence from the final payload and published SPKs."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import importlib.util
 import json
@@ -18,6 +18,7 @@ import zipfile
 from types import SimpleNamespace
 
 from sspks.acceptance import sspks_app_probe
+from sspks.config import registry
 from sspks.config.registry import CONTRACTS, EXTENSIONS, architecture, load_config
 from sspks.runtime.sspks_core import INSTALL_DIR, record_build_output, require_active_attempt, run_build_command
 
@@ -47,6 +48,22 @@ def require(ok, message):
         raise UpgradeError(message)
 
 
+@contextmanager
+def managed_attempt(bundle):
+    """Pin the lease to this task and to its isolated verifier subprocesses."""
+    with registry.lease_file(bundle):
+        if bundle is None:
+            yield
+            return
+        _, profiles = load_config()
+        with sspks_app_probe.bind(profiles):
+            yield
+
+
+def _migrations():
+    return sspks_app_probe.active_configuration()["migrations"]
+
+
 def runtime(directory=INSTALL_DIR, *, installed=False):
     jar = directory / "platform.jar"
     if installed or jar.exists():
@@ -58,8 +75,8 @@ def runtime(directory=INSTALL_DIR, *, installed=False):
             require("BOOT-INF/classes/baseline.json" in archive.namelist(), "升级验收配置与服务版本不一致")
     tools = directory / "sspks/upgrade"
     contracts, profiles = load_config()
-    require(profiles == sspks_app_probe.CONFIGURATION, "验收配置已修改，需要重新加载")
-    require(all(rule["verifier"] in MIGRATIONS for rule in contracts.values()), "未安装所需的升级验收器")
+    require(profiles == sspks_app_probe.active_configuration(), "验收配置已修改，需要重新加载")
+    require(all(rule["verifier"] in _migrations() for rule in contracts.values()), "未安装所需的升级验收器")
     for name in ("verify_schema_upgrade.py", "native_probe.py", "sspks_upgrade_protocol.py"):
         path = tools / name
         require(path.is_file() and not path.is_symlink(), "缺少升级验收脚本")
@@ -99,7 +116,7 @@ def baselines(root, package, version, arch, *, numeric=False):
     for identifier, previous, digest, size, targets in rows:
         if (numeric and arch != targets) or (not numeric and not ({arch, "noarch"} & set(targets.lower().split()))):
             continue
-        if numeric or package in sspks_app_probe.EXTENSIONS:
+        if numeric or package in sspks_app_probe.active_extensions():
             if version_key(previous) >= version:
                 continue
         elif (not re.fullmatch(r"\d+(?:[.-]\d+)*", previous)
@@ -183,7 +200,7 @@ def version_key(version):
 
 
 def cleanup_mode(root, package):
-    if sspks_app_probe.EXTENSIONS[package].get("standalone"):
+    if sspks_app_probe.active_extensions()[package].get("standalone"):
         return "0"
     helper = root / "scripts/sspks-upgrade"
     marker = re.search(rb"\n# SSPKS-ACCEPTANCE-V1 (CLEANUP|RETAIN)\n(?:# SSPKS-REHEARSAL-V1 [0-9a-f]{64}\n)?\Z",
@@ -236,6 +253,13 @@ def verification_environment(environment):
     # Only the operator can supply the directory. Ignore any candidate-provided value.
     trusted = dict(environment)
     trusted.pop("SPK_ACCEPTANCE_CONFIG", None)
+    trusted.pop(registry.MANAGED, None)
+    trusted.pop(registry.MANAGED_DIGEST, None)
+    source, digest = registry.managed_source()
+    if source is not None:
+        trusted[registry.MANAGED] = source
+        if digest is not None:
+            trusted[registry.MANAGED_DIGEST] = digest
     if location := os.getenv("SPK_ACCEPTANCE_CONFIG"):
         trusted["SPK_ACCEPTANCE_CONFIG"] = location
     return trusted
@@ -246,9 +270,9 @@ def prepare_finished_upgrade(artifact, environment, lock_fd):
     try:
         with tarfile.open(artifact, "r:") as spk:
             package, version, arch = identity(spk)
-        if sspks_app_probe.EXTENSIONS.get(package, {}).get("phase") != "build":
+        if sspks_app_probe.active_extensions().get(package, {}).get("phase") != "build":
             return
-        platform = sspks_app_probe.EXTENSIONS[package].get("platform", "linux/amd64")
+        platform = sspks_app_probe.active_extensions()[package].get("platform", "linux/amd64")
         require(matches_arch(arch, platform), "应用升级验收镜像与架构不匹配")
         candidates = baselines(data_root(environment), package, version_key(version), arch)
         latest = max(candidates, key=lambda row: version_key(row[1]), default=None)
@@ -325,7 +349,7 @@ def bind_payload(payload, contract, gate, version, commit):
 
 def verify(payload, contract, script, meta, roots, workspace, environment, lock_fd, *, check_delivery=False, protection_scripts=None):
     output = workspace / "report.json"
-    profile = MIGRATIONS[contract["verifier"]]
+    profile = _migrations()[contract["verifier"]]
     command = [sys.executable, "-IB", str(script), "--stage", str(payload), "--package", contract["package"],
                "--package-version", meta["packageVersion"], "--source-commit", meta["sourceCommit"],
                "--pg-image", profile["databaseImage"], "--runner-image", profile["runnerImage"]]
@@ -401,7 +425,7 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
                 prepare_scripts(None)
             return
         contract = contracts[package]
-        profile = MIGRATIONS[contract["verifier"]]
+        profile = _migrations()[contract["verifier"]]
         require(matches_arch(fields["arch"], profile["sourceChecks"]["platform"])
                 and fields.get("install_dep_packages") == contract["dependency"],
                 "升级验收架构或数据库依赖不符合项目约定")

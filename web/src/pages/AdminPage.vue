@@ -3,6 +3,7 @@ import { automationSections } from "../utils/automationSections";
 import { computed, nextTick, ref, onMounted, defineAsyncComponent } from "vue";
 import { version as platformVersion } from "../../package.json";
 import { request } from "../api/request";
+import { confirmAdmin } from "../utils/adminConfirmation";
 import { getAdminSetup, logoutAccount } from "../api/adminAccount";
 import BuildEnvironmentStatus from "../components/BuildEnvironmentStatus.vue";
 import AccountAuditPanel from "../components/AccountAuditPanel.vue";
@@ -257,6 +258,30 @@ const activeTitle = computed(
             ?.label,
 );
 
+const bindingDirty = ref(false);
+function recordBindingChanges(value) {
+    bindingDirty.value = value;
+}
+function confirmLeaveBindings() {
+    return confirmAdmin({
+        title: "放弃受信绑定的未保存修改？",
+        message: "离开自动验收会丢失尚未保存的参数。已提交的修订保持不变。",
+        confirmLabel: "放弃修改并离开",
+    });
+}
+async function chooseSection(id) {
+    if (section.value !== id && bindingDirty.value) {
+        if (!(await confirmLeaveBindings())) return;
+        bindingDirty.value = false;
+    }
+    showSection(id);
+}
+async function returnToCatalog(event) {
+    if (!bindingDirty.value) return;
+    event.preventDefault();
+    if (await confirmLeaveBindings()) window.location.hash = "";
+}
+
 function showSection(id) {
     initialDraftId.value = "";
     terminalDevice.value = null;
@@ -292,6 +317,7 @@ function onRegistered(registeredUsername) {
 }
 
 function resetSessionView(notice) {
+    bindingDirty.value = false;
     user.value = null;
     initialDraftId.value = "";
     terminalDevice.value = null;
@@ -316,7 +342,8 @@ function onPasswordChanged() {
     resetSessionView("密码已修改，请使用新密码登录。");
 }
 
-function logout() {
+async function logout() {
+    if (bindingDirty.value && !(await confirmLeaveBindings())) return;
     return run(async () => {
         await logoutAccount();
         resetSessionView("已退出登录。");
@@ -484,7 +511,7 @@ onMounted(() =>
                             :aria-current="
                                 section === item.id ? 'page' : undefined
                             "
-                            @click="showSection(item.id)"
+                            @click="chooseSection(item.id)"
                         >
                             {{ item.label }}
                         </button>
@@ -533,7 +560,12 @@ onMounted(() =>
                         }}
                     </h1>
                 </div>
-                <a class="button-link secondary" href="#">返回套件目录</a>
+                <a
+                    class="button-link secondary"
+                    href="#"
+                    @click="returnToCatalog"
+                    >返回套件目录</a
+                >
             </header>
             <p v-if="error" class="error">{{ error }}</p>
             <button
@@ -704,6 +736,7 @@ onMounted(() =>
             >
                 <div v-if="section === 'auto-acceptance'" v-show="!listTrace">
                     <AdminAutoAcceptancePage
+                        @binding-dirty="recordBindingChanges"
                         :initial-project-id="initialProjectId"
                         @track="openMonitoredRun"
                     />

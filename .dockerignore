@@ -37,3 +37,4 @@
 !worker/sspks/acceptance/sspks_probe_http.py
 !worker/sspks/acceptance/sspks_probe_pg.py
 !worker/sspks/acceptance/sspks_probe_steps.py
+!worker/sspks/config/managed.py

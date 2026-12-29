@@ -69,6 +69,17 @@ public interface VerificationMapper extends BaseMapper<VerificationReportDo> {
         @Param("cutoff") long cutoff);
 
     /**
+     * 将实际执行的受信检查修订关联到本次报告。
+     *
+     * @param report 验收报告
+     * @param packageId 套件标识
+     * @param revision 执行时使用的审批修订
+     */
+    void pinBinding(@Param("report") String report,
+        @Param("packageId") String packageId,
+        @Param("revision") long revision);
+
+    /**
      * 保存执行结论与诊断。
      *
      * @param row 验收报告

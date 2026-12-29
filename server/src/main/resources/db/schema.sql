@@ -3006,3 +3006,51 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_verification_policy_history','created_at','保存时间，Unix 毫秒'),
  ('spk_verification_policy_history','template_id','来源模板，独立策略为空'),
  ('spk_verification_policy_history','template_revision','固定的已审批模板修订');
+
+-- 安装基线只导入可管理参数，执行器、密钥与强制检查仍由受信文件提供。
+CREATE TABLE IF NOT EXISTS spk_trusted_binding_revisions (
+    package_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    source_hash TEXT NOT NULL,
+    parameters TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    approved_by TEXT,
+    approved_at INTEGER,
+    restored_from INTEGER,
+    PRIMARY KEY (package_id, revision),
+    FOREIGN KEY (package_id, restored_from) REFERENCES spk_trusted_binding_revisions(package_id, revision),
+    CHECK ((approved_at IS NULL) = (approved_by IS NULL))
+);
+CREATE TABLE IF NOT EXISTS spk_trusted_binding_reports (
+    report_id TEXT PRIMARY KEY REFERENCES spk_verification_reports(id) ON DELETE CASCADE,
+    package_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    FOREIGN KEY (package_id,revision) REFERENCES spk_trusted_binding_revisions(package_id,revision)
+);
+CREATE TABLE IF NOT EXISTS spk_trusted_binding_claims (
+    task_id TEXT NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    package_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    PRIMARY KEY(task_id, package_id),
+    FOREIGN KEY (package_id,revision) REFERENCES spk_trusted_binding_revisions(package_id,revision)
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_trusted_binding_revisions','','迁入受信验收规则的参数修订'),
+ ('spk_trusted_binding_revisions','package_id','受信安装绑定的套件标识'),
+ ('spk_trusted_binding_revisions','revision','从一开始递增的修订号'),
+ ('spk_trusted_binding_revisions','source_hash','安装业务规则和迁移契约的摘要'),
+ ('spk_trusted_binding_revisions','parameters','可配置字段的完整参数，不含执行脚本和凭据'),
+ ('spk_trusted_binding_revisions','author','初始迁入来源或编辑管理员'),
+ ('spk_trusted_binding_revisions','created_at','创建时间，Unix 毫秒'),
+ ('spk_trusted_binding_revisions','approved_by','审核管理员，待审时为空'),
+ ('spk_trusted_binding_revisions','approved_at','生效时间，Unix 毫秒'),
+ ('spk_trusted_binding_revisions','restored_from','回滚所依据的历史修订'),
+ ('spk_trusted_binding_reports','','受信业务检查回执对应的参数修订'),
+ ('spk_trusted_binding_reports','report_id','验收报告编号'),
+ ('spk_trusted_binding_reports','package_id','已核对的套件标识'),
+ ('spk_trusted_binding_reports','revision','报告实际使用的审批修订'),
+ ('spk_trusted_binding_claims','','构建任务领取时携带的受信验收参数版本'),
+ ('spk_trusted_binding_claims','task_id','任务编号'),
+ ('spk_trusted_binding_claims','package_id','绑定的套件标识'),
+ ('spk_trusted_binding_claims','revision','本次租约使用的已审批修订号');

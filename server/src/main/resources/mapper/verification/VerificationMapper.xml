@@ -41,6 +41,10 @@
         WHERE NOT EXISTS (SELECT 1 FROM spk_verification_reports WHERE project_id=#{row.projectId}
             AND run_id IS NULL AND status='RUNNING' AND created_at &gt; #{cutoff})
     </insert>
+    <insert id="pinBinding">
+        INSERT INTO spk_trusted_binding_reports(report_id,package_id,revision)
+        VALUES (#{report},#{packageId},#{revision})
+    </insert>
     <update id="finish">
         UPDATE spk_verification_reports SET status=#{row.status},message=#{row.message},ai_status=#{row.aiStatus},
             report_json=#{row.reportJson},fingerprint=#{row.fingerprint},generated_checks=#{row.generatedChecks}
@@ -63,14 +67,24 @@
     </select>
     <!-- 未入库的下载暂存包按运行和摘要绑定。独立重跑必须晚于本次运行且匹配同一制品。 -->
     <select id="blocked" resultType="boolean">
+        WITH approved AS (
+            SELECT package_id,MAX(revision) AS revision FROM spk_trusted_binding_revisions
+            WHERE approved_at IS NOT NULL AND revision &gt; 1 GROUP BY package_id
+        )
         SELECT EXISTS (
             SELECT 1 FROM upstream_workflow_runs r
             JOIN spk_artifacts a ON a.id IN
             <foreach collection="artifacts" item="id" open="(" separator="," close=")">#{id}</foreach>
             LEFT JOIN spk_verification_policies p ON p.project_id=r.project_id
+            LEFT JOIN approved b ON b.package_id=a.package_id
             WHERE r.id=#{runId}
               AND COALESCE((
-                SELECT CASE WHEN v.status='UNCOVERED' AND v.report_json IS NULL AND NOT #{externalOnly}
+                SELECT CASE
+                    WHEN b.revision IS NOT NULL AND v.report_json IS NOT NULL
+                         AND NOT EXISTS (SELECT 1 FROM spk_trusted_binding_reports t
+                             WHERE t.report_id=v.id AND t.package_id=a.package_id AND t.revision=b.revision)
+                    THEN 'MISSING'
+                    WHEN v.status='UNCOVERED' AND v.report_json IS NULL AND NOT #{externalOnly}
                     THEN 'MISSING' ELSE v.status END
                 FROM spk_verification_reports v
                 WHERE v.project_id=r.project_id AND v.revision=COALESCE(p.revision,0)

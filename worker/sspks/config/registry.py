@@ -1,15 +1,23 @@
 """Load the distribution and optional operator-only verification declarations."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import os
 import re
 from pathlib import Path
+import tempfile
+
+from sspks.config import managed
 
 LIMIT = 4 << 20
 BASELINE = "baseline.json"
 CONTRACTS = "upgrade-contracts.json"
 EXTENSIONS = "acceptance-extensions.json"
 BUNDLED = Path(__file__).resolve().parent
+MANAGED = "SPK_MANAGED_ACCEPTANCE"
+MANAGED_DIGEST = "SPK_MANAGED_ACCEPTANCE_SHA256"
+_LEASE = ContextVar("acceptance_lease", default=None)
 
 
 def _unique(pairs):
@@ -68,7 +76,10 @@ def baseline_bytes(directory):
 
 
 def baseline(directory):
-    files = baseline_bytes(directory)
+    return _baseline(baseline_bytes(directory))
+
+
+def _baseline(files):
     contracts = _decode(files[CONTRACTS])
     groups = _decode(files[EXTENSIONS])
     try:
@@ -78,9 +89,52 @@ def baseline(directory):
     return contracts, groups
 
 
+def _hashes(files):
+    return tuple(hashlib.sha256(files[name]).hexdigest() for name in (EXTENSIONS, CONTRACTS))
+
+
+def installed_hashes():
+    """The lease contract only covers the distributed baseline, including upgraded installations."""
+    return _hashes(baseline_bytes(BUNDLED))
+
+
+def managed_source():
+    """Only isolated platform verification tools use the environment entry point."""
+    lease = _LEASE.get()
+    if lease is not None:
+        return lease
+    return os.environ.get(MANAGED), os.environ.get(MANAGED_DIGEST)
+
+
+@contextmanager
+def lease_file(bundle):
+    """Keep a read-only snapshot outside the checkout for trusted -IB subprocesses."""
+    if bundle is None:
+        token = _LEASE.set((None, None))
+        try:
+            yield
+        finally:
+            _LEASE.reset(token)
+        return
+    raw = json.dumps(bundle, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > LIMIT:
+        raise ValueError("Oversized verification parameters")
+    with tempfile.TemporaryDirectory(prefix="sspks-accept-") as directory:
+        path = Path(directory).resolve() / "parameters.json"
+        path.write_bytes(raw)
+        path.chmod(0o400)
+        token = _LEASE.set((str(path), hashlib.sha256(raw).hexdigest()))
+        try:
+            yield
+        finally:
+            _LEASE.reset(token)
+
+
 def load_config():
-    """Allow new bindings only. The source tree, SPK and job environment cannot select these files."""
-    contracts, extensions = baseline(BUNDLED)
+    """The operator can add bindings. The lease may only vary reviewed baseline parameters."""
+    files = baseline_bytes(BUNDLED)
+    contracts, extensions = _baseline(files)
+    packages = set(contracts) | set(extensions["bindings"])
     configured = os.environ.get("SPK_ACCEPTANCE_CONFIG")
     if configured:
         directory = Path(configured)
@@ -93,8 +147,17 @@ def load_config():
         for section, extra in additions.items():
             _add(extensions[section], extra)
     try:
+        source, expected_digest = managed_source()
+        if source is not None:
+            path = Path(source)
+            if not path.is_absolute() or path.resolve() != path:
+                raise ValueError("Invalid managed acceptance file")
+            raw = content(path.parent, path.name)
+            if expected_digest is not None and hashlib.sha256(raw).hexdigest() != expected_digest:
+                raise ValueError("Managed acceptance parameters changed")
+            managed.apply(_decode(raw), _hashes(files), packages, contracts, extensions)
         _validate(contracts, extensions)
-    except (KeyError, TypeError, AttributeError) as exc:
+    except (KeyError, TypeError, AttributeError, IndexError) as exc:
         raise ValueError("Incomplete verification declarations") from exc
     return contracts, extensions
 

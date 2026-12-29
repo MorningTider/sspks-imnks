@@ -282,7 +282,7 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     check(report, "archive", "PASSED", "安装包摘要、标识、文件结构及可解包性已核对")
     contracts, script = store.runtime()
     dedicated = package in contracts
-    extra = package in extensions.EXTENSIONS
+    extra = package in extensions.active_extensions()
     supplemental = dedicated or extra
     runnable, explicit = prepare(report, policy, rows, startup, extra, dedicated)
     if dedicated:
@@ -330,10 +330,10 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     if not platform:
         return failure(report, "architecture", "当前隔离运行环境未覆盖该目标架构。")
     if dedicated:
-        target_platform = store.MIGRATIONS[contracts[package]["verifier"]]["sourceChecks"]["platform"]
+        target_platform = extensions.active_configuration()["migrations"][contracts[package]["verifier"]]["sourceChecks"]["platform"]
         if not store.matches_arch(arch, target_platform):
             return failure(report, "architecture", "迁移验收环境与套件架构不匹配。")
-    if extra and extensions.EXTENSIONS[package].get("platform", "linux/amd64") != "linux/" + platform:
+    if extra and extensions.active_extensions()[package].get("platform", "linux/amd64") != "linux/" + platform:
         return failure(report, "architecture", "附加检查的运行镜像与架构不匹配。")
     gate = store.load_verifier(script, package) if dedicated else store.load_verifier(script)
     stage = "extension" if supplemental else "runner"

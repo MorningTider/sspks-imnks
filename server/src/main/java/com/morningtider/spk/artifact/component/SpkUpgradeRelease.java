@@ -1,19 +1,18 @@
 package com.morningtider.spk.artifact.component;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
-import com.morningtider.spk.artifact.dto.TrustedBindingDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkOriginDo;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkSourceMapper;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
+import com.morningtider.spk.artifact.service.TrustedBindingService;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkVersion;
-import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -26,8 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.commons.codec.digest.DigestUtils;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.system.ApplicationHome;
 import org.springframework.stereotype.Component;
 
 /**
@@ -42,51 +39,32 @@ public class SpkUpgradeRelease {
     @Resource
     private SpkSourceMapper sources;
 
-    @Value("${SPK_ACCEPTANCE_CONFIG:}")
-    private String configDirectory;
+    @Resource
+    private UpgradeDeclarations declarations;
 
-    @Value("${SPK_ACCEPTANCE_BASELINE:}")
-    private String baselineDirectory;
+    @Resource
+    private TrustedBindingService bindingService;
 
-    private List<TrustedBindingDto> bindings;
-    private Map<String, Contract> contracts;
-    private final LinkedHashMap<Identity, Evidence> verified =
+    private record CacheKey(Identity identity, Contract contract) {}
+
+    private final LinkedHashMap<CacheKey, Evidence> verified =
         new LinkedHashMap<>();
 
-    /**
-     * 启动时读取受信声明。文件丢失或格式错误时不能退回无门禁状态。
-     */
-    @PostConstruct
-    public void load() {
-        File source = new ApplicationHome(SpkUpgradeRelease.class).getSource();
-        Path baseline = null;
-        if (source != null && source.isFile()) {
-            Path directory = source.toPath().toAbsolutePath().getParent();
-            // 单机发行包的 JAR 和 Worker 必须读取同一份安装基线。独立容器使用持久卷。
-            if (Files.exists(directory.resolve("sspks"),
-                    LinkOption.NOFOLLOW_LINKS)) {
-                baseline = directory.resolve("sspks/config");
-            } else if ("platform.jar".equals(source.getName()) &&
-                (baselineDirectory == null || baselineDirectory.isBlank())) {
-                throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID);
-            }
-        }
-        if (baseline == null &&
-            baselineDirectory != null &&
-            !baselineDirectory.isBlank()) baseline = Path.of(baselineDirectory);
-        UpgradeDeclarations.Loaded loaded = UpgradeDeclarations.load(baseline,
-            configDirectory);
-        contracts = loaded.contracts();
-        bindings = loaded.bindings();
-    }
-
-    /**
-     * 返回启动时已核实的套件绑定。
-     *
-     * @return 安装基线和运维补充项的只读列表
-     */
-    public List<TrustedBindingDto> bindings() {
-        return bindings;
+    private ManagedAcceptance.Rule approved(String id) {
+        if (declarations
+                .bindings()
+                .stream()
+                .noneMatch(row ->
+                        row.packageId().equals(id) &&
+                        "BASELINE".equals(row.source()))) return null;
+        ManagedAcceptance snapshot = bindingService.snapshot();
+        return snapshot
+            .rules()
+            .stream()
+            .filter(row -> row.packageId().equals(id))
+            .findFirst()
+            .orElseThrow(() ->
+                new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID));
     }
 
     /**
@@ -98,11 +76,21 @@ public class SpkUpgradeRelease {
      * @throws ArtifactException 文件、来源或升级证据无法核实时拒绝放行
      */
     public Check require(SpkArtifactDto candidate, Path storage) {
-        Contract contract = contracts.get(candidate.getPackageId());
-        if (contract == null) return null;
+        String id = candidate.getPackageId();
+        ManagedAcceptance.Rule active = approved(id);
+        bindingService.requireEvidence(candidate, active);
+        if (!declarations.hasContract(id)) return active == null
+            ? null
+            : new Check("", Map.of(), active.revision());
+        Contract contract = declarations.contract(id,
+            active == null ? null : active.values());
         String commit = sourceCommit(candidate);
         List<SpkArtifactDto> previousVersions = baselines(candidate);
-        Check check = snapshot(candidate, storage, commit, previousVersions);
+        Check check = snapshot(candidate,
+            storage,
+            commit,
+            previousVersions,
+            active);
         Evidence current = inspect(candidate, contract, storage, false);
         if (!commit.equals(current.commit())) {
             throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_SOURCE_INVALID);
@@ -146,12 +134,19 @@ public class SpkUpgradeRelease {
      * @param check 事务前完成整包核验的快照
      */
     public void recheck(SpkArtifactDto candidate, Path storage, Check check) {
-        if (!contracts.containsKey(candidate.getPackageId())) return;
+        ManagedAcceptance.Rule active = approved(candidate.getPackageId());
+        if (active != null &&
+            (check == null || active.revision() != check.revision())) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_STALE);
+        }
+        bindingService.requireEvidence(candidate, active);
+        if (!declarations.hasContract(candidate.getPackageId())) return;
         if (check == null ||
             !check.equals(snapshot(candidate,
                     storage,
                     sourceCommit(candidate),
-                    baselines(candidate)))) {
+                    baselines(candidate),
+                    active))) {
             throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_STALE);
         }
     }
@@ -187,13 +182,16 @@ public class SpkUpgradeRelease {
     private Check snapshot(SpkArtifactDto candidate,
         Path storage,
         String commit,
-        List<SpkArtifactDto> baselines) {
+        List<SpkArtifactDto> baselines,
+        ManagedAcceptance.Rule rule) {
         Map<String, Stamp> files = new HashMap<>();
         files.put(candidate.getId(), stamp(candidate, storage, false));
         for (SpkArtifactDto old : baselines) {
             files.put(old.getId(), stamp(old, storage, true));
         }
-        return new Check(commit, Map.copyOf(files));
+        return new Check(commit,
+            Map.copyOf(files),
+            rule == null ? 0L : rule.revision());
     }
 
     private Stamp stamp(SpkArtifactDto artifact,
@@ -223,7 +221,9 @@ public class SpkUpgradeRelease {
     }
 
     /** 单次放行的验收凭据。仅限进程内传递，不能从请求体反序列化。 */
-    public record Check(String commit, Map<String, Stamp> files) {}
+    public record Check(String commit,
+        Map<String, Stamp> files,
+        long revision) {}
 
     private record Stamp(Identity identity,
         long bytes,
@@ -243,13 +243,14 @@ public class SpkUpgradeRelease {
         Path storage,
         boolean baseline) {
         Identity key = identity(artifact, baseline);
+        CacheKey cacheKey = new CacheKey(key, contract);
         Path path = storage.resolve(artifact.getId() + ".spk");
         try (InputStream input = Files.newInputStream(path,
                 LinkOption.NOFOLLOW_LINKS)) {
             // 只缓存逐字节核验过的解析结果。命中时仍须验证整包摘要，不能仅凭文件时间或旧版记录放行。
             Evidence known;
             synchronized (verified) {
-                known = verified.get(key);
+                known = verified.get(cacheKey);
             }
             if (known != null) {
                 if (!key.sha().equals(DigestUtils.sha256Hex(input))) throw invalid(baseline, null);
@@ -257,7 +258,7 @@ public class SpkUpgradeRelease {
             }
             Evidence result = new UpgradeArchive(contract, key).read(input);
             synchronized (verified) {
-                verified.put(key, result);
+                verified.put(cacheKey, result);
                 if (verified.size() > 128) verified.pollFirstEntry();
             }
             return result;

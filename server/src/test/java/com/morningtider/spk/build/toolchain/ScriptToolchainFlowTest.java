@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.morningtider.spk.artifact.component.UpgradeDeclarations;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
@@ -48,6 +49,9 @@ import org.springframework.transaction.annotation.Transactional;
     })
 @Transactional
 class ScriptToolchainFlowTest {
+
+    @Resource
+    private UpgradeDeclarations bindingCatalog;
 
     private static final String IMAGE = "sha256:" + "c".repeat(64);
     private static final String SHA = "a".repeat(64);
@@ -295,6 +299,9 @@ class ScriptToolchainFlowTest {
                 schema +
                 "' > \"$2/ready\"\ncat >/dev/null\n");
         PythonBuildExecutor executor = new PythonBuildExecutor();
+        ReflectionTestUtils.setField(executor,
+            "bindingCatalog",
+            bindingCatalog);
         ReflectionTestUtils.setField(executor, "toolsDirectory", root);
         ReflectionTestUtils.setField(executor, "storage", artifacts);
         ReflectionTestUtils.setField(executor, "configDirectory", config);

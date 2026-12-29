@@ -45,7 +45,7 @@
 
 - 内置检查包括安装包结构、进程、TCP、HTTP、文件、SQLite、接口、升级、重启、备份、依赖服务和业务读写。临时服务支持 PostgreSQL、MySQL、Redis 和 RabbitMQ，需准备匹配的隔离环境和镜像。
 - 接口步骤最多 32 项，可在 `SEED`、`VERIFY`、`AFTER`、`RESTART`、`RESTORE` 阶段写入合成数据、提取字段并核对结果。见[按接口文档验证业务](automatic-business.md)。本地路径、请求头、变量和入口参数须通过平台与验收工具校验。
-- 模板只接受工具支持的声明。需要自定义脚本时，在流水线中配置并审核[脚本步骤](../projects/configuration.md)。原安装和运维目录提供的附加规则在[受信绑定](trusted-bindings.md)查看，导入模板不会安装执行程序或授权连接设备。
+- 模板只接受工具支持的声明。需要自定义脚本时，在流水线中配置并审核[脚本步骤](../projects/configuration.md)。原安装迁入的参数可在[受信绑定](trusted-bindings.md)编辑、审批和回滚，部署追加项只读。导入模板不会安装执行程序或授权连接设备。
 
 ## 实现和故障定位
 

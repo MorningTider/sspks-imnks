@@ -977,17 +977,26 @@ class OfflineImageArchiveTest(unittest.TestCase):
 
 class RepositorySpkValidationTest(unittest.TestCase):
     def test_server_native_policy_rejection_closes_upload_as_failed(self):
+        self.check_rejection(400, "0040020")
+
+    def test_new_binding_revision_closes_upload_as_failed(self):
+        self.check_rejection(409, "0010054", "重新验收")
+
+    def check_rejection(self, status, code, hint=None):
         with tempfile.TemporaryDirectory() as directory:
             workspace = Path(directory)
             result = {"phaseTrace": ["claimed:0", "validate-spk:1", "upload-spk:2"],
                       "recipeSha256": "b" * 64}
             with patch.object(worker, "execute_attempt", return_value=(workspace / "package.spk", result)), \
-                    patch.object(worker, "request", side_effect=[sspks_transport.WorkerApiError(400, "0040020"), None]) as report:
+                    patch.object(worker, "request", side_effect=[sspks_transport.WorkerApiError(status, code), None]) as report:
                 worker.run_claimed_task("fixture", workspace, {}, {"id": "native-policy"},
                                         "lease", 0, lambda phase: None)
             path, fields = report.call_args.args[1:]
             self.assertEqual(path, "/native-policy/finish")
-            self.assertIn("0040020", (workspace / "upload-spk.log").read_text())
+            diagnostic = (workspace / "upload-spk.log").read_text()
+            self.assertIn(code, diagnostic)
+            if hint:
+                self.assertIn(hint, diagnostic)
             self.assertIn("failureStage=upload-spk", fields)
             self.assertFalse(any(field.startswith(("file=", "recipeSha256=")) for field in fields))
 

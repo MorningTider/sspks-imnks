@@ -54,3 +54,5 @@ npm run build
 在 `web/` 运行 `node tests/browser/select-menu.mjs`。此项独立于 `npm test`，需要另行准备 Playwright 和 Chromium。默认加载 Node 可解析的 `playwright` 模块及其浏览器。也可用 `PLAYWRIGHT_DIR` 指向已有的 `node_modules/playwright` 目录，用 `CHROMIUM_PATH` 指向本机 Chrome 或 Chromium 可执行文件。
 
 [浏览器用例](tests/browser/select-menu.mjs)在内存中挂载实际菜单和全局样式，无需后端。桌面 1280 px 与模拟触屏 360 px 均应通过键盘、禁用分组、动态选项、表单值同步和弹窗边界检查。
+
+在同样的浏览器环境下运行 `node tests/browser/trusted-bindings.mjs`，可用模拟的管理员接口检查无项目时的受信模板编辑、切换保护、审批与历史回滚。该用例同时挂载实际页面、下拉菜单及确认弹窗，覆盖桌面键盘与窄屏触摸操作。

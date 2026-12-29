@@ -41,6 +41,7 @@ import com.morningtider.spk.ai.exception.AiException;
 import com.morningtider.spk.ai.mapper.AiProviderMapper;
 import com.morningtider.spk.ai.service.AiDraftService;
 import com.morningtider.spk.ai.service.impl.AiProviderServiceImpl;
+import com.morningtider.spk.artifact.component.UpgradeDeclarations;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactException;
@@ -215,6 +216,9 @@ import org.springframework.web.client.RestClient;
     TransactionalTestExecutionListener.class,
 })
 class DsmPublishingFlowTest {
+
+    @Resource
+    private UpgradeDeclarations bindingCatalog;
 
     private static final byte[] ICON = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAmUlEQVR4nO3QMREAIBDAsNeAOSTgXwHIyECH7L3OOvv+bHSA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AFaA3SA1gAdoDVAB2gN0AHaAwJx8aUlCh4YAAAAAElFTkSuQmCC");
 
@@ -1670,6 +1674,9 @@ class DsmPublishingFlowTest {
         Path tools) throws IOException {
         LocalBuildScheduler executor = new LocalBuildScheduler();
         PythonBuildExecutor buildExecutor = new PythonBuildExecutor();
+        ReflectionTestUtils.setField(buildExecutor,
+            "bindingCatalog",
+            bindingCatalog);
         ReflectionTestUtils.setField(buildExecutor,
             "environmentMonitor",
             new BuildEnvironmentMonitor());

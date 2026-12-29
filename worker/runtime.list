@@ -32,6 +32,7 @@ sspks/config/__init__.py
 sspks/config/acceptance-extensions.json
 sspks/config/architectures.json
 sspks/config/baseline.json
+sspks/config/managed.py
 sspks/config/migrate.py
 sspks/config/registry.py
 sspks/config/upgrade-contracts.json

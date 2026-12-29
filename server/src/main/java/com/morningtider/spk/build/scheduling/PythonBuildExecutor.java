@@ -1,6 +1,8 @@
 package com.morningtider.spk.build.scheduling;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.component.UpgradeDeclarations;
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildCapacity;
@@ -98,6 +100,9 @@ public class PythonBuildExecutor implements BuildExecutor {
     private WorkerRoutePolicy workerRoutes;
 
     @Resource
+    private UpgradeDeclarations bindingCatalog;
+
+    @Resource
     private BuildEnvironmentMonitor environmentMonitor;
 
     @Value("${platform.local-build.tools-directory}")
@@ -151,6 +156,16 @@ public class PythonBuildExecutor implements BuildExecutor {
             recordEnvironment(exchange,
                 schema == null ? State.NO_RESPONSE : State.READY);
             if (schema == null) {
+                return null;
+            }
+            Path marker = exchange.resolve("managed-acceptance");
+            String fingerprint =
+                Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS) &&
+                Files.size(marker) == 129
+                    ? Files.readString(marker)
+                    : null;
+            if (!bindingCatalog.compatible(fingerprint)) {
+                recordEnvironment(exchange, State.BUILD_TOOLS_UNAVAILABLE);
                 return null;
             }
             Path limits = exchange.resolve("capacity.json");
@@ -337,7 +352,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.releaseAssets(),
                             claim.gitFetchSettings(),
                             checked(claim.resourceFetchSettings()),
-                            claim.executionBudget()));
+                            claim.executionBudget(),
+                            claim.managedAcceptance()));
                 }
                 if (!helper.waitFor(claim.executionBudget().buildSeconds() + 300L,
                         TimeUnit.SECONDS)) {
@@ -524,7 +540,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         List<BuildReleaseAssetDto> releaseAssets,
         GitFetchSettings gitFetchSettings,
         ResourceFetchSettings resourceFetchSettings,
-        ExecutionBudget executionBudget) {}
+        ExecutionBudget executionBudget,
+        ManagedAcceptance managedAcceptance) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

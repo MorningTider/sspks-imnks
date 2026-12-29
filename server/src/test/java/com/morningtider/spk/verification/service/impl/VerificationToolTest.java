@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
+import com.morningtider.spk.artifact.service.TrustedBindingService;
 import com.morningtider.spk.verification.dto.VerificationDto.Target;
 import com.morningtider.spk.verification.exception.VerificationException;
 import java.io.IOException;
@@ -17,6 +19,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /** 用临时工具检查参数、报告、进程中断与隔离。 */
@@ -49,6 +52,7 @@ class VerificationToolTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private Target verified;
     private Path script;
+    private final TrustedBindingService bindings = Mockito.mock(TrustedBindingService.class);
 
     @BeforeEach
     void setup() throws IOException {
@@ -60,6 +64,7 @@ class VerificationToolTest {
             "example",
             "1.0-1");
         ReflectionTestUtils.setField(upgrade, "mapper", mapper);
+        ReflectionTestUtils.setField(upgrade, "bindings", bindings);
         ReflectionTestUtils.setField(upgrade, "python", "python3");
         ReflectionTestUtils.setField(upgrade, "toolsDirectory", root);
         ReflectionTestUtils.setField(upgrade,
@@ -100,6 +105,43 @@ class VerificationToolTest {
         assertEquals("PREVIEW",
             upgrade.invoke(mapper.createObjectNode(), verified, true).status());
         assertCleaned();
+    }
+
+    @Test
+    void requiresMatchingRevisionAndSuccessfulSupplementalCheck() throws IOException {
+        ManagedAcceptance first = approval(2);
+        Mockito.when(bindings.snapshot()).thenReturn(first);
+        Files.writeString(script, WRITER);
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.createObjectNode(), verified, false));
+        Files.createDirectories(root.resolve("sspks/config"));
+        Files.createFile(root.resolve("sspks/config/managed.py"));
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.createObjectNode(), verified, false));
+        Files.writeString(script,
+            WRITER +
+                """
+                import hashlib
+                data=Path(os.environ['SPK_MANAGED_ACCEPTANCE']).read_bytes()
+                assert hashlib.sha256(data).hexdigest()==os.environ['SPK_MANAGED_ACCEPTANCE_SHA256']
+                assert json.loads(data)['rules'][0]['revision']==2
+                report['checks'].append(dict(id='extension',status='PASSED',detail='ok'))
+                output.write_text(json.dumps(report))
+                """);
+        assertEquals(first.rules().getFirst(),
+            upgrade.run(mapper.createObjectNode(), verified, false).binding());
+        Mockito.when(bindings.snapshot()).thenReturn(first, approval(3));
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.createObjectNode(), verified, false));
+        assertCleaned();
+    }
+
+    private ManagedAcceptance approval(long revision) {
+        return new ManagedAcceptance("aa".repeat(32),
+            "bb".repeat(32),
+            List.of(new ManagedAcceptance.Rule("example",
+                    revision,
+                    mapper.createObjectNode())));
     }
 
     @Test

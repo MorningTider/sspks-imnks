@@ -169,6 +169,33 @@ class VerificationApiTest {
     }
 
     @Test
+    void workflowRejectsAnEarlierReportAfterApprovalButDraftIsHarmless() {
+        db.update("""
+            INSERT INTO upstream_workflow_runs (id,project_id,revision,steps_json,candidate_json,state,next_step,artifact_id,created_at,available_at)
+            VALUES ('fresh','example','1','[]','{}','WAITING',0,'artifact',10,10)
+            """);
+        try {
+            Report report = service.verify("example", "fresh", target);
+            List<String> ids = List.of("artifact");
+            db.update("""
+                INSERT INTO spk_trusted_binding_revisions(package_id,revision,source_hash,parameters,author,created_at,approved_by,approved_at)
+                VALUES ('example',1,'abc','{}','initial',1,'admin',1),('example',2,'abc','{}','editor',2,NULL,NULL)
+                """);
+            service.requireEvidence("fresh", ids);
+            db.update("UPDATE spk_trusted_binding_revisions SET approved_by='owner',approved_at=3 WHERE revision=2 AND package_id='example'");
+            assertThrows(VerificationException.class, () ->
+                service.requireEvidence("fresh", ids));
+            db.update("INSERT INTO spk_trusted_binding_reports(report_id,package_id,revision) VALUES (?,'example',2)",
+                report.id());
+            service.requireEvidence("fresh", ids);
+        } finally {
+            db.update("DELETE FROM spk_verification_reports WHERE run_id='fresh'");
+            db.update("DELETE FROM spk_trusted_binding_revisions WHERE package_id='example'");
+            db.update("DELETE FROM upstream_workflow_runs WHERE id='fresh'");
+        }
+    }
+
+    @Test
     void validatesAuthorizationRevisionProjectArtifactAndIndependentReplay() throws Exception {
         mvc.perform(get(URL).with(user("visitor").roles("USER"))).andExpect(status().isForbidden());
         mvc.perform(get(URL).with(user("admin").roles("ADMIN")))

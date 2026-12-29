@@ -10,7 +10,7 @@
 
 ## 1.3 和 1.4 安装升级时保留的六项历史规则
 
-下表来自[旧版回归样本](../../worker/tests/fixtures/legacy/acceptance-extensions.json)和[迁移契约样本](../../worker/tests/fixtures/legacy/upgrade-contracts.json)。这些文件只用于测试，实际升级从原安装提取声明。
+下表来自[旧版回归样本](../../worker/tests/fixtures/legacy/acceptance-extensions.json)和[迁移契约样本](../../worker/tests/fixtures/legacy/upgrade-contracts.json)。这些文件只用于测试，实际升级从原安装提取声明。管理页按协议列出可编辑参数，审批记录保存在数据库中。下表描述原有检查范围，具体可调项以[受信绑定](../verification/trusted-bindings.md)表单为准。
 
 | 套件标识 | 选用的规则 | 影响范围 |
 | --- | --- | --- |

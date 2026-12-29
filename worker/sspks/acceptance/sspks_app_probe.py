@@ -1,5 +1,7 @@
 """Run a trusted declarative exercise on two read-only, untrusted Linux payloads."""
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 import importlib.util
 import json
 import os
@@ -53,6 +55,27 @@ EXTENSIONS = {} if Path(__file__) == Path("/exercise.py") else extensions(CONFIG
 # A different runner must be pinned in the trusted profile for other architectures.
 RUNNER = "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64"
 HERE = Path(__file__).resolve().parent
+_ACTIVE = ContextVar("acceptance_profiles", default=None)
+
+
+@contextmanager
+def bind(configuration):
+    """A task never mutates the module defaults used by another verification."""
+    token = _ACTIVE.set((configuration, extensions(configuration)))
+    try:
+        yield
+    finally:
+        _ACTIVE.reset(token)
+
+
+def active_configuration():
+    active = _ACTIVE.get()
+    return active[0] if active is not None else CONFIGURATION
+
+
+def active_extensions():
+    active = _ACTIVE.get()
+    return active[1] if active is not None else EXTENSIONS
 
 
 def load(path):
@@ -103,7 +126,8 @@ def exercise():
         os.dup2(sink.fileno(), 1)
         os.dup2(sink.fileno(), 2)
         try:
-            package, profile = json.loads(Path("/profile.json").read_bytes())
+            # Consume the isolated runner's input before any candidate program starts.
+            package, profile = json.load(sys.stdin.buffer)
             roots = (Path("/previous"), Path("/target"), state)
             if "postgres" in profile:
                 load(Path("/sspks_probe_pg.py")).run(*roots, profile["postgres"])
@@ -124,20 +148,17 @@ def mount(path, destination):
 
 def run(gate, args, work):
     uid, gid = os.getuid() or 1000, os.getgid() or 1000
-    spec = EXTENSIONS[args.package]
+    spec = active_extensions()[args.package]
     image = spec.get("runnerImage", RUNNER)
     platform = spec.get("platform", "linux/amd64")
     gate.verify_image(image, platform=platform)
     shim = work / "python3"
     shim.write_text('#!/bin/sh\nexec /usr/local/bin/python3 -IB "$@"\n')
     shim.chmod(0o555)
-    profile = work / "profile.json"
-    profile.write_text(json.dumps([args.package, spec]))
-    profile.chmod(0o444)
     mounts = []
     for path, target in [(args.previous, "/previous"), (args.target, "/target"),
                          (args.previous_scripts, "/previous-scripts"), (args.target_scripts, "/target-scripts"),
-                         (Path(__file__), "/exercise.py"), (profile, "/profile.json"),
+                         (Path(__file__), "/exercise.py"),
                          *((HERE / name, "/" + name) for name in MODULES),
                          (shim, "/usr/bin/python3")]:
         mounts.extend(mount(path, target))
@@ -161,8 +182,8 @@ def run(gate, args, work):
                         "--env", "SSPKS_CLEANUP=" + args.cleanup,
                         "--entrypoint", "/bin/sleep", image, "870",
                         scratch="/tmp:rw,nosuid,nodev,exec,mode=1777,size=1536m") as container:
-        result = gate.docker("exec", container, "/usr/local/bin/python3", "-IBS", "/exercise.py",
-                             "--inside", timeout=810)
+        result = gate.docker("exec", "-i", container, "/usr/local/bin/python3", "-IBS", "/exercise.py",
+                             "--inside", data=json.dumps([args.package, spec]), timeout=810)
         if re.fullmatch(r"[a-z0-9_]{1,16}-[a-z0-9-]{1,55}", result):
             raise ValueError(result)
         check(result == "passed", "application-check")
@@ -170,7 +191,7 @@ def run(gate, args, work):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--package", choices=EXTENSIONS, required=True)
+    parser.add_argument("--package", choices=active_extensions(), required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--cleanup", required=True, choices=("0", "1"))
     for name in ("previous", "previous-scripts", "target", "target-scripts"):

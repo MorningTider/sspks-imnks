@@ -11,7 +11,10 @@ import { statusLabels } from "../utils/autoAcceptance";
 import { formatDateTime } from "../utils/dateTime";
 
 const props = defineProps<{ initialProjectId?: string }>();
-const emit = defineEmits<{ track: [project: string, run: string] }>();
+const emit = defineEmits<{
+    track: [project: string, run: string];
+    bindingDirty: [value: boolean];
+}>();
 const {
     interval,
     current,
@@ -53,6 +56,12 @@ function runLatest() {
     return run(overview.value?.artifact?.id);
 }
 const templatesOpened = ref(false);
+const bindingsOpened = ref(false);
+const bindingDirty = ref(false);
+function recordBindingChanges(value: boolean) {
+    bindingDirty.value = value;
+    emit("bindingDirty", value);
+}
 const templateDirty = ref(false);
 const revisionToRestore = ref(0);
 function recordUnsaved(changed: boolean) {
@@ -60,6 +69,7 @@ function recordUnsaved(changed: boolean) {
 }
 watch(screen, (active) => {
     if (active === "templates") templatesOpened.value = true;
+    if (active === "bindings") bindingsOpened.value = true;
 });
 watch(overview, () => {
     revisionToRestore.value = 0;
@@ -134,7 +144,7 @@ onMounted(refresh);
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="notice" class="notice" role="status">{{ notice }}</p>
         <p v-if="!busy && !projects.length && !error" class="empty">
-            暂无可验收的项目。创建流水线后可配置验收策略。
+            暂无可验收的项目。可先管理验收模板和受信绑定，创建流水线后再配置项目策略。
         </p>
         <template v-if="overview">
             <div class="context">
@@ -208,7 +218,7 @@ onMounted(refresh);
                 :aria-pressed="screen === 'bindings'"
                 @click="select('bindings')"
             >
-                受信绑定
+                受信绑定{{ bindingDirty ? " · 未保存" : "" }}
             </button>
             <button
                 v-if="preview"
@@ -220,7 +230,11 @@ onMounted(refresh);
                 计划预览
             </button>
         </div>
-        <TrustedBindingsPanel v-if="screen === 'bindings'" />
+        <TrustedBindingsPanel
+            v-if="bindingsOpened"
+            v-show="screen === 'bindings'"
+            @dirty="recordBindingChanges"
+        />
         <AcceptanceTemplatesPanel
             v-if="templatesOpened"
             v-show="screen === 'templates'"

@@ -6,6 +6,8 @@ import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Contract;
 import com.morningtider.spk.artifact.dto.TrustedBindingDto;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
+import jakarta.annotation.PostConstruct;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -19,12 +21,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.system.ApplicationHome;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Component;
 
 /**
  * 只合并安装时迁移的受信基线和运维目录提供的声明。按完整条目追加，不能通过覆盖子字段放宽已发布的验收要求。
  */
-final class UpgradeDeclarations {
+@Component
+public class UpgradeDeclarations {
 
     private static final String CONTRACTS = "upgrade-contracts.json";
     private static final String EXTENSIONS = "acceptance-extensions.json";
@@ -32,10 +38,125 @@ final class UpgradeDeclarations {
     private static final String VERIFIER = "[a-z0-9_-]{1,80}";
     private static final int MAX_BYTES = 4 << 20;
 
-    private UpgradeDeclarations() {}
+    @Value("${SPK_ACCEPTANCE_CONFIG:}")
+    private String configDirectory;
+
+    @Value("${SPK_ACCEPTANCE_BASELINE:}")
+    private String baselineDirectory;
+
+    private Loaded loaded;
+
+    /**
+     * 启动时读取受信声明。文件丢失或格式错误时不能退回无门禁状态。
+     */
+    @PostConstruct
+    public void load() {
+        File source = new ApplicationHome(SpkUpgradeRelease.class).getSource();
+        Path baseline = null;
+        if (source != null && source.isFile()) {
+            Path directory = source.toPath().toAbsolutePath().getParent();
+            // 单机发行包的 JAR 和 Worker 必须读取同一份安装基线。独立容器使用持久卷。
+            if (Files.exists(directory.resolve("sspks"),
+                    LinkOption.NOFOLLOW_LINKS)) {
+                baseline = directory.resolve("sspks/config");
+            } else if ("platform.jar".equals(source.getName()) &&
+                (baselineDirectory == null || baselineDirectory.isBlank())) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID);
+            }
+        }
+        if (baseline == null &&
+            baselineDirectory != null &&
+            !baselineDirectory.isBlank()) baseline = Path.of(baselineDirectory);
+        loaded = UpgradeDeclarations.load(baseline, configDirectory);
+    }
+
+    /**
+     * @return 启动时核验的绑定清单
+     */
+    public List<TrustedBindingDto> bindings() {
+        return loaded.bindings();
+    }
+
+    /**
+     * 比对执行端基线，旧执行端不能领取带受信参数的任务。
+     *
+     * @param fingerprint 执行端按顺序上报的两份文件摘要
+     * @return 是否可向该执行端下发参数
+     */
+    public boolean compatible(String fingerprint) {
+        return ((fingerprint == null && loaded.templates().isEmpty()) ||
+            (extensionsSha256() + " " + contractsSha256()).equals(fingerprint));
+    }
+
+    /**
+     * @return 业务协议文件摘要
+     */
+    public String extensionsSha256() {
+        return loaded.extensionsSha256();
+    }
+
+    /**
+     * @return 迁移契约文件摘要
+     */
+    public String contractsSha256() {
+        return loaded.contractsSha256();
+    }
+
+    /**
+     * 获取一份独立的受信定义，禁止通过共享协议修改其他套件。
+     *
+     * @param id 已由安装流程迁入的套件
+     * @return 部署基线的深复制，仅限进程内部使用
+     */
+    public ObjectNode template(String id) {
+        ObjectNode profile = loaded.templates().get(id);
+        if (profile == null) throw new ArtifactException(ArtifactErrorCode.BINDING_MISSING);
+        return profile.deepCopy();
+    }
+
+    /**
+     * 参数替换后再次走与安装相同的声明校验。
+     *
+     * @param definition 完整绑定
+     */
+    public void validate(ObjectNode definition) {
+        if (definition.has("contract")) migration(definition);
+        else verifyExercise(object(definition.get("profile")));
+    }
+
+    boolean hasContract(String id) {
+        return loaded.contracts().containsKey(id);
+    }
+
+    Contract contract(String id, ObjectNode changes) {
+        if (changes == null || changes.isEmpty()) return loaded
+            .contracts()
+            .get(id);
+        ObjectNode original = template(id);
+        ObjectNode values = BindingParameters.values(original);
+        values.setAll(changes);
+        return migration(BindingParameters.apply(original, values));
+    }
+
+    private static Contract migration(ObjectNode definition) {
+        ObjectNode contract = object(definition.get("contract"));
+        ObjectNode profile = object(definition.get("profile"));
+        verifyMigration(profile);
+        ObjectNode selected = UpgradeArchive.JSON.createObjectNode();
+        selected.set(text(contract.get("verifier")), profile);
+        try {
+            return resolve(contract, selected);
+        } catch (IOException e) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID,
+                e);
+        }
+    }
 
     record Loaded(Map<String, Contract> contracts,
-        List<TrustedBindingDto> bindings) {}
+        List<TrustedBindingDto> bindings,
+        Map<String, ObjectNode> templates,
+        String extensionsSha256,
+        String contractsSha256) {}
 
     /**
      * 启动时一次性关联套件与验证器，失败时阻止服务带着不完整的审批条件启动。
@@ -61,6 +182,24 @@ final class UpgradeDeclarations {
                 .path("bindings")
                 .fieldNames()
                 .forEachRemaining(installed::add);
+            Map<String, ObjectNode> templates = new HashMap<>();
+            for (String id : installed) {
+                ObjectNode definition = UpgradeArchive.JSON.createObjectNode();
+                if (contracts.has(id)) {
+                    JsonNode contract = contracts.get(id);
+                    definition.set("contract", contract);
+                    definition.set("profile",
+                        extensions
+                            .path("migrations")
+                            .get(text(contract.get("verifier"))));
+                } else {
+                    definition.set("profile",
+                        extensions
+                            .path("profiles")
+                            .get(text(extensions.path("bindings").get(id))));
+                }
+                templates.put(id, definition);
+            }
             if (configured != null && !configured.isEmpty()) {
                 Path directory = Path.of(configured);
                 require(directory.isAbsolute() &&
@@ -95,7 +234,9 @@ final class UpgradeDeclarations {
                         text(profile.path("phase")),
                         profile.path("platform").asText("linux/amd64"),
                         installed.contains(key) ? "BASELINE" : "OPERATOR",
-                        profile.has("postgres") ? "POSTGRES" : "HTTP"));
+                        profile.has("postgres") ? "POSTGRES" : "HTTP",
+                        null,
+                        null));
             }
             rules.forEach((key, rule) ->
                 summaries.add(new TrustedBindingDto(key,
@@ -103,9 +244,15 @@ final class UpgradeDeclarations {
                         "upgrade",
                         rule.platform(),
                         installed.contains(key) ? "BASELINE" : "OPERATOR",
-                        "MIGRATION")));
+                        "MIGRATION",
+                        null,
+                        null)));
             summaries.sort(Comparator.comparing(TrustedBindingDto::packageId));
-            return new Loaded(Map.copyOf(rules), List.copyOf(summaries));
+            return new Loaded(Map.copyOf(rules),
+                List.copyOf(summaries),
+                Map.copyOf(templates),
+                text(manifest.get(EXTENSIONS)),
+                text(manifest.get(CONTRACTS)));
         } catch (IOException | IllegalArgumentException invalid) {
             throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID,
                 invalid);

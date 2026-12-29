@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.dto;
 
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
@@ -24,7 +25,8 @@ public record BuildClaimDto(BuildTaskDto task,
     List<BuildReleaseAssetDto> releaseAssets,
     GitFetchSettings gitFetchSettings,
     ResourceFetchSettings resourceFetchSettings,
-    ExecutionBudget executionBudget) {
+    ExecutionBudget executionBudget,
+    ManagedAcceptance managedAcceptance) {
     public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";
     public static final String APPLICATION_BUILD = "@application-build";
     public static final String APPLICATION_INPUT = "@application-input";

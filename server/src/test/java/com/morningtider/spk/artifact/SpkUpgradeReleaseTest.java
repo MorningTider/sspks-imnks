@@ -2,22 +2,30 @@ package com.morningtider.spk.artifact;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import com.morningtider.spk.artifact.controller.TrustedBindingController;
+import com.morningtider.spk.artifact.dto.BindingDetail;
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
+import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.TrustedBindingService;
 import com.morningtider.spk.channel.component.ChannelAccess;
+import com.morningtider.spk.verification.mapper.VerificationMapper;
 import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -95,7 +103,9 @@ class SpkUpgradeReleaseTest {
         assertEquals(6, summaries.size());
         for (JsonNode summary : summaries) {
             assertEquals("BASELINE", summary.path("source").asText());
-            assertEquals(6, summary.size());
+            assertEquals(8, summary.size());
+            assertEquals(1, summary.path("activeRevision").asInt());
+            assertEquals(1, summary.path("latestRevision").asInt());
         }
         assertEquals("MIGRATION",
             summaries
@@ -104,6 +114,231 @@ class SpkUpgradeReleaseTest {
                 .filter("MIGRATION"::equals)
                 .findFirst()
                 .orElseThrow());
+    }
+
+    @Resource
+    private TrustedBindingService rules;
+
+    @Resource
+    private SpkUpgradeRelease release;
+
+    @Test
+    void revisionsAreIsolatedApprovedAndRestoredAsAuditedCopies() {
+        String key = "MoviePilot";
+        BindingDetail initial = rules.read(key, null);
+        assertEquals(1, initial.activeRevision());
+        assertEquals(6, rules.snapshot().rules().size());
+        assertTrue(rules
+                .snapshot()
+                .rules()
+                .stream()
+                .allMatch(item -> item.values().isEmpty()));
+        for (ManagedAcceptance.Rule rule : rules.snapshot().rules()) {
+            BindingDetail item = rules.read(rule.packageId(), null);
+            assertTrue(!item.fields().isEmpty());
+            assertEquals(item.fields().size(), item.values().size());
+        }
+        String field = "/profile/aliases/python";
+        ObjectNode values = initial.values().deepCopy();
+        assertTrue(values.has(field));
+        assertThrows(ArtifactException.class, () ->
+            rules.save(key,
+                1,
+                values.deepCopy().put("/profile/shell", true),
+                "author"));
+        assertThrows(ArtifactException.class, () ->
+            rules.save(key,
+                1,
+                values.deepCopy().put(field, "../python"),
+                "author"));
+        values.put(field, "alt_runtime/target/bin/python3");
+        BindingDetail draft = rules.save(key, 1, values, "author");
+        assertEquals(2, draft.latestRevision());
+        assertEquals(1, draft.activeRevision());
+        assertTrue(rules
+                .snapshot()
+                .rules()
+                .stream()
+                .allMatch(item -> item.values().isEmpty()));
+        assertThrows(ArtifactException.class, () ->
+            rules.save(key, 1, values, "other"));
+        assertThrows(ArtifactException.class, () ->
+            rules.restore(key, 2, 2, "other"));
+        assertEquals(2, rules.approve(key, 2, "reviewer").activeRevision());
+        assertThrows(ArtifactException.class, () ->
+            rules.approve(key, 2, "other"));
+        ManagedAcceptance first = rules.snapshot();
+        assertEquals(1,
+            first
+                .rules()
+                .stream()
+                .filter(row -> !row.values().isEmpty())
+                .count());
+        assertEquals("alt_runtime/target/bin/python3",
+            first
+                .rules()
+                .stream()
+                .filter(row -> row.packageId().equals(key))
+                .findFirst()
+                .orElseThrow()
+                .values()
+                .get(field)
+                .asText());
+        BindingDetail restored = rules.restore(key, 1, 2, "operator");
+        assertEquals(2, restored.activeRevision());
+        assertEquals(3, restored.latestRevision());
+        assertEquals(initial.values(), restored.values());
+        assertEquals(1L, restored.history().getFirst().restoredFrom());
+        assertEquals("reviewer", restored.history().get(1).approvedBy());
+        assertEquals(values, rules.read(key, 2L).values());
+        assertEquals(3, rules.approve(key, 3, "reviewer").activeRevision());
+        assertTrue(rules
+                .snapshot()
+                .rules()
+                .stream()
+                .allMatch(item -> item.values().isEmpty()));
+        assertThrows(ArtifactException.class, () -> rules.read("absent", null));
+    }
+
+    @Test
+    void olderDraftCannotBeApprovedAfterAnotherRevisionAndConfigurationCannotDisappear() {
+        String key = "siyuan-native";
+        ObjectNode values = rules.read(key, null).values().deepCopy();
+        rules.save(key, 1, values.put("/profile/http/port", 19888), "one");
+        rules.save(key, 2, values.put("/profile/http/port", 19889), "two");
+        assertThrows(ArtifactException.class, () ->
+            rules.approve(key, 2, "reviewer"));
+        assertEquals(1, rules.read(key, null).activeRevision());
+        assertEquals(3, rules.approve(key, 3, "reviewer").activeRevision());
+        jdbc.update("DELETE FROM spk_trusted_binding_revisions WHERE package_id=?",
+            key);
+        session.clearCache();
+        assertThrows(ArtifactException.class, () -> rules.snapshot());
+    }
+
+    @Test
+    void approvedContractChangesInvalidateOldClaimsAndCachedReleaseEvidence() throws Exception {
+        dependency();
+        legacy("3.13.0-10107", 158);
+        String id = build("missing");
+        Path directory = storage.resolve("spks");
+        SpkArtifactDto artifact = packages.find(id, false);
+        SpkUpgradeRelease.Check check = release.require(artifact, directory);
+        assertEquals(1, check.revision());
+        rules.claim("job");
+        rules.verifyClaim("job", PACKAGE);
+        ObjectNode changed = rules.read(PACKAGE, null).values().deepCopy();
+        changed.put("/contract/metadata", "different.json");
+        rules.save(PACKAGE, 1, changed, "owner");
+        release.recheck(artifact, directory, check);
+        rules.approve(PACKAGE, 2, "reviewer");
+        assertEquals(ArtifactErrorCode.BINDING_RECHECK.getCode(),
+            assertThrows(ArtifactException.class, () ->
+                rules.verifyClaim("job", PACKAGE)).getErrorCode());
+        rules.verifyClaim("job", "MoviePilot");
+        assertEquals(ArtifactErrorCode.SPK_UPGRADE_STALE.getCode(),
+            assertThrows(ArtifactException.class, () ->
+                release.recheck(artifact, directory, check)).getErrorCode());
+        assertThrows(ArtifactException.class, () ->
+            release.require(artifact, directory));
+        rules.restore(PACKAGE, 1, 2, "owner");
+        rules.approve(PACKAGE, 3, "reviewer");
+        assertEquals(ArtifactErrorCode.BINDING_EVIDENCE.getCode(),
+            assertThrows(ArtifactException.class, () ->
+                release.require(artifact, directory)).getErrorCode());
+        rules.claim("job");
+        jdbc.update("UPDATE spk_build_tasks SET artifact_id=? WHERE id='job'",
+            id);
+        session.clearCache();
+        assertEquals(3, release.require(artifact, directory).revision());
+        rules.verifyClaim("job", PACKAGE);
+    }
+
+    @Test
+    void workerConsumesJavaLeaseAndRestoresLocalDeclarationsAfterward() throws Exception {
+        ObjectNode application = rules
+            .read("MoviePilot", null)
+            .values()
+            .deepCopy();
+        application.put("/profile/aliases/python",
+            "alt_runtime/target/bin/python3");
+        rules.save("MoviePilot", 1, application, "owner");
+        rules.approve("MoviePilot", 2, "reviewer");
+        ObjectNode migration = rules.read(PACKAGE, null).values().deepCopy();
+        migration.put("/contract/metadata", "new-record.json");
+        rules.save(PACKAGE, 1, migration, "owner");
+        rules.approve(PACKAGE, 2, "reviewer");
+        Path worker = Path.of("../worker").toRealPath();
+        String exercise = """
+        import sys, json
+        from pathlib import Path
+        sys.path.insert(0, sys.argv[1])
+        from sspks.config import registry
+        registry.BUNDLED = Path(sys.argv[1]) / 'tests/fixtures/legacy'
+        original = registry.load_config()
+        with registry.lease_file(json.load(sys.stdin)):
+            contracts, groups = registry.load_config()
+            alias = groups['bindings']['MoviePilot']
+            assert groups['profiles'][alias]['aliases']['alt_runtime/target/bin/python3'] == 'python'
+            assert contracts['bookorbit-native']['metadata'] == 'new-record.json'
+        assert registry.load_config() == original
+        """;
+        ProcessBuilder command = new ProcessBuilder("python3",
+            "-IB",
+            "-c",
+            exercise,
+            worker.toString());
+        command
+            .environment()
+            .keySet()
+            .removeIf(name -> name.startsWith("SPK_"));
+        Process process = command.redirectErrorStream(true).start();
+        try (OutputStream input = process.getOutputStream()) {
+            json.writeValue(input, rules.snapshot());
+        }
+        String output = new String(process.getInputStream().readAllBytes(),
+            StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), output);
+    }
+
+    @Resource
+    private VerificationMapper reports;
+
+    @Test
+    void ordinaryBindingRequiresFreshEvidenceAndCannotUseAnotherPackageOrDigest() throws Exception {
+        String id = build("missing");
+        SpkArtifactDto artifact = packages.find(id, false);
+        String key = "siyuan-native";
+        artifact.setPackageId(key);
+        Path directory = storage.resolve("spks");
+        SpkUpgradeRelease.Check check = release.require(artifact, directory);
+        rules.save(key,
+            1,
+            rules.read(key, null).values().put("/profile/http/port", 19888),
+            "admin");
+        release.recheck(artifact, directory, check);
+        rules.approve(key, 2, "admin");
+        assertThrows(ArtifactException.class, () ->
+            release.recheck(artifact, directory, check));
+        assertThrows(ArtifactException.class, () ->
+            release.require(artifact, directory));
+        jdbc.update("""
+            INSERT INTO spk_verification_reports(id,project_id,artifact_id,sha256,revision,actor,created_at,status,message,ai_status,report_json)
+            VALUES ('reaudit','project',?,?,0,'owner',100,'PASSED','ok','OFF','{}')
+            """,
+            id,
+            artifact.getSha256());
+        reports.pinBinding("reaudit", key, 2L);
+        checkFreshReport(artifact, directory);
+    }
+
+    private void checkFreshReport(SpkArtifactDto artifact, Path directory) {
+        SpkUpgradeRelease.Check verified = release.require(artifact, directory);
+        assertEquals(2L, verified.revision());
+        release.recheck(artifact, directory, verified);
+        artifact.setSha256("d".repeat(64));
+        assertThrows(ArtifactException.class, () ->
+            release.require(artifact, directory));
     }
 
     @DynamicPropertySource

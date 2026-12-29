@@ -8,4 +8,6 @@ public record TrustedBindingDto(String packageId,
     String phase,
     String platform,
     String source,
-    String protocol) {}
+    String protocol,
+    Long activeRevision,
+    Long latestRevision) {}

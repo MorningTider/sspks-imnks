@@ -2,6 +2,8 @@ package com.morningtider.spk.verification.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
+import com.morningtider.spk.artifact.service.TrustedBindingService;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.build.support.BuildUpgradeEnvironment;
 import com.morningtider.spk.verification.dto.VerificationDto.Check;
@@ -18,8 +20,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.FileSystemUtils;
@@ -38,6 +42,9 @@ class VerificationTool {
 
     @Resource
     private ObjectMapper mapper;
+
+    @Resource
+    private TrustedBindingService bindings;
 
     @Value("${platform.local-build.enabled:false}")
     private boolean localBuild;
@@ -76,7 +83,15 @@ class VerificationTool {
         invoke(policy, null, false);
     }
 
+    // 修订来自实际传给工具的快照，不能在报告落库时重新读取当前版本。
+    record Execution(Findings report, ManagedAcceptance.Rule binding) {}
+
     Findings invoke(JsonNode policy, Target target, boolean preview) {
+        Execution result = run(policy, target, preview);
+        return result == null ? null : result.report();
+    }
+
+    Execution run(JsonNode policy, Target target, boolean preview) {
         if (!available()) throw new VerificationException(VerificationErrorCode.TOOL);
         try {
             Path state = Files.createDirectories(stateDirectory.toAbsolutePath());
@@ -96,7 +111,7 @@ class VerificationTool {
         }
     }
 
-    private Findings execute(Path work,
+    private Execution execute(Path work,
         JsonNode policy,
         Target target,
         boolean preview) throws IOException, InterruptedException {
@@ -131,6 +146,21 @@ class VerificationTool {
             storage,
             datasource,
             configDirectory);
+        ManagedAcceptance approved =
+            target == null ? null : bindings.snapshot();
+        if (approved != null) {
+            if (!Files.isRegularFile(toolsDirectory.resolve("sspks/config/managed.py"),
+                    LinkOption.NOFOLLOW_LINKS)) {
+                throw new VerificationException(VerificationErrorCode.TOOL);
+            }
+            Path rules = work.resolve("approved-parameters.json");
+            byte[] content = mapper.writeValueAsBytes(approved);
+            Files.write(rules, content);
+            environment.put("SPK_MANAGED_ACCEPTANCE_SHA256",
+                DigestUtils.sha256Hex(content));
+            environment.put("SPK_MANAGED_ACCEPTANCE",
+                rules.toRealPath().toString());
+        }
         environment.put("TMPDIR", work.toString());
         command
             .directory(work.toFile())
@@ -154,10 +184,37 @@ class VerificationTool {
             }
             Findings report = mapper.readValue(output.toFile(), Findings.class);
             validateReport(report, target, policy, preview, helper.exitValue());
-            return report;
+            ManagedAcceptance.Rule binding = forTarget(approved, target);
+            if (approved != null &&
+                !Objects.equals(binding, forTarget(bindings.snapshot(), target))) {
+                throw new VerificationException(VerificationErrorCode.CHANGED);
+            }
+            if (binding != null &&
+                !preview &&
+                !"FAILED".equals(report.status()) &&
+                report
+                    .checks()
+                    .stream()
+                    .noneMatch(check ->
+                            "extension".equals(check.id()) &&
+                            "PASSED".equals(check.status()))) {
+                throw new VerificationException(VerificationErrorCode.REPORT);
+            }
+            return new Execution(report, binding);
         } finally {
             if (helper.isAlive()) terminate(helper);
         }
+    }
+
+    private ManagedAcceptance.Rule forTarget(ManagedAcceptance snapshot,
+        Target target) {
+        if (snapshot == null) return null;
+        return snapshot
+            .rules()
+            .stream()
+            .filter(r -> r.packageId().equals(target.packageId()))
+            .findFirst()
+            .orElse(null);
     }
 
     private void validateReport(Findings report,

@@ -10,7 +10,9 @@ public record TrustedBindingVo(String packageId,
     String phase,
     String platform,
     String source,
-    String protocol) {
+    String protocol,
+    Long activeRevision,
+    Long latestRevision) {
     /**
      * 转换启动时核验过的绑定摘要。
      *
@@ -23,6 +25,8 @@ public record TrustedBindingVo(String packageId,
             binding.phase(),
             binding.platform(),
             binding.source(),
-            binding.protocol());
+            binding.protocol(),
+            binding.activeRevision(),
+            binding.latestRevision());
     }
 }

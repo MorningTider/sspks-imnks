@@ -41,6 +41,19 @@ class UpgradeDeclarationsTest {
         .toAbsolutePath()
         .normalize();
 
+    @Test
+    void workerDeclaringAnotherBaselineCannotClaimEvenOnEmptyInstallation() {
+        UpgradeDeclarations catalog = new UpgradeDeclarations();
+        catalog.load();
+        assertEquals(true, catalog.compatible(null));
+        assertEquals(true,
+            catalog.compatible(catalog.extensionsSha256() + " " + catalog.contractsSha256()));
+        UpgradeDeclarations.Loaded old = UpgradeDeclarations.load(PREVIOUS,
+            null);
+        assertEquals(false,
+            catalog.compatible(old.extensionsSha256() + " " + old.contractsSha256()));
+    }
+
     private Map<String, Contract> loadInstalled(String extra) {
         return UpgradeDeclarations.load(PREVIOUS, extra).contracts();
     }

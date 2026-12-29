@@ -216,7 +216,15 @@ public class VerificationServiceImpl implements VerificationService {
                         saved.path("aiProvider").asText(),
                         preview);
                 }
-                Findings findings = tool.invoke(plan, verified, false);
+                VerificationTool.Execution execution = tool.run(plan,
+                    verified,
+                    false);
+                Findings findings = execution.report();
+                if (execution.binding() != null) {
+                    records.pinBinding(row.getId(),
+                        verified.packageId(),
+                        execution.binding().revision());
+                }
                 row.setStatus(findings.status());
                 row.setMessage(summary(findings, row.getRunId() != null));
                 row.setReportJson(mapper.writeValueAsString(findings));
@@ -229,10 +237,13 @@ public class VerificationServiceImpl implements VerificationService {
             }
         } catch (RuntimeException | JsonProcessingException error) {
             row.setStatus("FAILED");
-            row.setMessage(error instanceof VerificationException verification &&
-                    VerificationErrorCode.REPORT.getCode().equals(verification.getErrorCode())
-                    ? VerificationErrorCode.REPORT.getMessage()
-                    : FAILED);
+            row.setMessage(FAILED);
+            if (error instanceof VerificationException verification) {
+                for (VerificationErrorCode reason : List.of(VerificationErrorCode.REPORT,
+                    VerificationErrorCode.CHANGED)) {
+                    if (reason.getCode().equals(verification.getErrorCode())) row.setMessage(reason.getMessage());
+                }
+            }
         }
         if (records.finish(row) != 1) throw new VerificationException(VerificationErrorCode.CHANGED);
         return report(row);

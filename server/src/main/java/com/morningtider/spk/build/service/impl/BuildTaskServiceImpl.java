@@ -8,6 +8,7 @@ import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.TrustedBindingService;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
@@ -122,6 +123,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private TrustedBindingService trustedBindings;
 
     @Resource
     private PlatformSettingsService platformSettings;
@@ -827,7 +831,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             buildTaskMapper.releaseAssets(task.getId()),
             fetch.workerGit(),
             fetch,
-            budget);
+            budget,
+            trustedBindings.claim(task.getId()));
     }
 
     @Override
@@ -1227,6 +1232,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     }
                     throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
                 }
+                // 先核对包内实际标识，重放记录与普通入库均不能使用已被替代的验收。
+                if (prepared != null) trustedBindings.verifyClaim(id,
+                    prepared.info().get("package"));
                 if (replay &&
                     file != null &&
                     pipelineMapper.attestReplay(id,

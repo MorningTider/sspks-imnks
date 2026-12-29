@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.vo;
 
+import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto;
@@ -29,4 +30,5 @@ public record BuildClaimVo(BuildTaskVo task,
     List<BuildReleaseAssetDto> releaseAssets,
     GitFetchSettings gitFetchSettings,
     ResourceFetchSettings resourceFetchSettings,
-    ExecutionBudget executionBudget) {}
+    ExecutionBudget executionBudget,
+    ManagedAcceptance managedAcceptance) {}

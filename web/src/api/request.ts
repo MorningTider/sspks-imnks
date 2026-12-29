@@ -21,6 +21,10 @@ export function requestErrorCode(error: unknown) {
     return error instanceof RequestFailure ? error.errorCode : undefined;
 }
 
+export function revisionConflict(error: unknown) {
+    return error instanceof RequestFailure && error.status === 409;
+}
+
 export function authorizationDenied(error: unknown) {
     return (
         error instanceof RequestFailure &&

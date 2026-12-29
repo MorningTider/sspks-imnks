@@ -52,7 +52,8 @@ from sspks.runtime.sspks_core import (
     run_build_command,
     stage_log_report,
 )
-from sspks.upgrade.sspks_upgrade_contract import UpgradeError, prepare_finished_upgrade
+from sspks.config.registry import installed_hashes
+from sspks.upgrade.sspks_upgrade_contract import UpgradeError, managed_attempt, prepare_finished_upgrade
 from sspks.acceptance.sspks_accept_discovery import remember
 from sspks.packaging.sspks_package import (
     spk_validation_diagnostic,
@@ -534,7 +535,9 @@ def run_task(password, workspace, lock_fd, active=None):
     if run_image_preparation(password, workspace):
         return
     schema = worker_schema_version()
-    capabilities = ["httpsGit=true", "heartbeat=true"]
+    extensions, contracts = installed_hashes()
+    capabilities = ["httpsGit=true", "heartbeat=true", "managedAcceptance=true",
+                    f"acceptanceExtensionsSha256={extensions}", f"acceptanceContractsSha256={contracts}"]
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
     if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
@@ -601,7 +604,7 @@ def finish_cancelled_attempt(password, workspace, task, lease):
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
                     report_phase=None, *, native_package_required=False, script=None,
                     script_files=None, read_script_input=None, script_values=None, source_archive=None,
-                    application_only=False, application_archive=None):
+                    application_only=False, application_archive=None, managed_acceptance=None):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
@@ -610,7 +613,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                                  report_phase, native_package_required, script, script_files, read_script_input,
-                                 script_values, source_archive, application_only, application_archive)
+                                 script_values, source_archive, application_only, application_archive, managed_acceptance)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -622,7 +625,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 
 def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                   report_phase, native_package_required, script=None, script_files=None, read_script_input=None,
-                  script_values=None, source_archive=None, application_only=False, application_archive=None):
+                  script_values=None, source_archive=None, application_only=False, application_archive=None,
+                  managed_acceptance=None):
     started = time.monotonic_ns()
     phases = []
 
@@ -640,30 +644,35 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
 
     log_stage("claimed")
     try:
-        independent = task.get("source") == "WORKSPACE"
-        log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
-        source_icon = package_icon and not package_icon.startswith(("base64:", "payload:"))
-        access = None if independent or (application_archive and not source_icon) else fetch_access()
-        if script is not None and script_files is not None:
-            script = {
-                **script,
-                "fileInputs": stage_script_inputs(workspace, script_files["inputs"], read_script_input),
-                "producesFile": script_files["output"],
-            }
-        if script is not None and script_values is not None:
-            script = {**script, "structuredValues": script_values}
-        deadline_token = ATTEMPT_DEADLINE.set(time.monotonic() + execution_budget(task)["buildSeconds"] + 180)
-        try:
-            artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
-                                 package_icon, native_package_required=native_package_required, script=script,
-                                 source_archive=source_archive, application_only=application_only,
-                                 application_archive=application_archive)
-            require_active_attempt()
-        finally:
-            ATTEMPT_DEADLINE.reset(deadline_token)
+        with managed_attempt(managed_acceptance):
+            independent = task.get("source") == "WORKSPACE"
+            log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
+            source_icon = package_icon and not package_icon.startswith(("base64:", "payload:"))
+            access = None if independent or (application_archive and not source_icon) else fetch_access()
+            if script is not None and script_files is not None:
+                script = {
+                    **script,
+                    "fileInputs": stage_script_inputs(workspace, script_files["inputs"], read_script_input),
+                    "producesFile": script_files["output"],
+                }
+            if script is not None and script_values is not None:
+                script = {**script, "structuredValues": script_values}
+            deadline_token = ATTEMPT_DEADLINE.set(time.monotonic() + execution_budget(task)["buildSeconds"] + 180)
+            try:
+                artifact, digest = build(task, workspace, log_stage, lock_fd, pipeline, package_version, access,
+                                     package_icon, native_package_required=native_package_required, script=script,
+                                     source_archive=source_archive, application_only=application_only,
+                                     application_archive=application_archive)
+                require_active_attempt()
+            finally:
+                ATTEMPT_DEADLINE.reset(deadline_token)
     except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
+        verification_rejected = stage == "claimed" and managed_acceptance is not None
+        if verification_rejected:
+            stage = "prepare-workspace"
+            log_stage(stage)
         if stage == "fetch-source" and task.get("executionBudget") and not source_archive:
             stage = source_failure(error)
             if stage != "fetch-source":
@@ -672,6 +681,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
                 with suppress(OSError):
                     (workspace / "fetch-source.log").replace(workspace / f"{stage}.log")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
+        if verification_rejected:
+            diagnostic += " - 无法核验平台验收参数，请检查 Worker 基线和审批修订。"
         if stage in ("assemble-spk", "validate-spk") and type(error) is UpgradeError:
             diagnostic += f" - {error}"
         if stage == "validate-spk" and (reason := spk_validation_diagnostic(error)):
@@ -704,6 +715,7 @@ def run_local(exchange, workspace, lock_fd):
 
 
 def exchange_task(exchange, workspace, lock_fd):
+    (exchange / "managed-acceptance").write_text(" ".join(installed_hashes()), encoding="ascii")
     (exchange / "script-tasks").touch()
     (exchange / "script-file-transfers").touch()
     (exchange / "script-value-transfers").touch()
@@ -740,6 +752,7 @@ def exchange_task(exchange, workspace, lock_fd):
             source_archive=spec.get("sourceArchive"),
             application_only=spec.get("applicationOnly", False),
             application_archive=spec.get("applicationArchive"),
+            managed_acceptance=spec.get("managedAcceptance"),
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -775,6 +788,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         source_archive=claim.get("sourceArchive"),
         application_only=claim.get("applicationOnly", False),
         application_archive=claim.get("applicationArchive"),
+        managed_acceptance=claim.get("managedAcceptance"),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:
@@ -810,6 +824,8 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         stage = "report-script" if claim.get("script") else "upload-archive" if claim.get("applicationOnly") else "upload-spk"
         failure = [field for field in fields if not field.startswith(("recipeSha256=", "scriptSucceeded="))]
         diagnostic = f"Platform rejected output (HTTP {error.status}, code {error.error_code or 'unknown'})."
+        if error.error_code == "0010054":
+            diagnostic += " 任务领取后受信规则已变更，请按新版本重新验收。"
         (workspace / f"{stage}.log").write_text(diagnostic + "\n", encoding="utf-8")
         failure = [field for field in failure if not field.startswith("buildLog=")]
         report = stage_log_report(workspace, phase_trace)

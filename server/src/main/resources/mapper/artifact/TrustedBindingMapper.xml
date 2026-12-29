@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.TrustedBindingMapper">
+    <sql id="columns">package_id,revision,source_hash,parameters,author,created_at,approved_by,approved_at,restored_from</sql>
+    <select id="active" resultType="com.morningtider.spk.artifact.entity.TrustedBindingRevisionDo">
+        SELECT <include refid="columns"/> FROM spk_trusted_binding_revisions r
+        WHERE r.revision = (SELECT MAX(revision) FROM spk_trusted_binding_revisions
+                             WHERE package_id=r.package_id AND approved_at IS NOT NULL)
+        ORDER BY r.package_id
+    </select>
+    <select id="history" resultType="com.morningtider.spk.artifact.dto.BindingDetail$History">
+        SELECT revision, author, created_at, approved_by, approved_at, restored_from
+        FROM spk_trusted_binding_revisions WHERE package_id=#{id} ORDER BY revision DESC
+    </select>
+    <select id="find" resultType="com.morningtider.spk.artifact.entity.TrustedBindingRevisionDo">
+        SELECT <include refid="columns"/> FROM spk_trusted_binding_revisions
+        WHERE package_id=#{id} AND revision=#{revision}
+    </select>
+    <insert id="append">
+        INSERT INTO spk_trusted_binding_revisions (<include refid="columns"/>)
+        SELECT #{row.packageId}, #{row.revision}, #{row.sourceHash}, #{row.parameters}, #{row.author},
+               #{row.createdAt}, #{row.approvedBy}, #{row.approvedAt}, #{row.restoredFrom}
+        WHERE #{row.revision} = 1 + COALESCE((SELECT MAX(revision) FROM spk_trusted_binding_revisions WHERE package_id=#{row.packageId}),0)
+    </insert>
+    <update id="approve">
+        UPDATE spk_trusted_binding_revisions SET approved_by=#{actor},approved_at=#{now}
+        WHERE package_id=#{id} AND revision=#{revision} AND approved_at IS NULL
+          AND revision=(SELECT MAX(revision) FROM spk_trusted_binding_revisions WHERE package_id=#{id})
+    </update>
+    <insert id="pin">
+        INSERT INTO spk_trusted_binding_claims(task_id,package_id,revision)
+        VALUES(#{task},#{id},#{revision})
+        ON CONFLICT(task_id,package_id) DO UPDATE SET revision=excluded.revision
+    </insert>
+    <!-- 尚未入库的下载可按相同文件摘要匹配。已关联制品的报告不能挪给其他制品。 -->
+    <select id="verified" resultType="boolean">
+        SELECT COALESCE((
+            SELECT v.status IN ('PASSED','UNCOVERED')
+            FROM spk_verification_reports v
+            JOIN spk_trusted_binding_reports t ON t.report_id=v.id
+            WHERE t.package_id=#{id} AND t.revision=#{revision}
+              AND (v.artifact_id=#{artifact} OR v.artifact_id IS NULL)
+              AND v.sha256=#{sha256} COLLATE NOCASE AND v.report_json IS NOT NULL
+            ORDER BY v.created_at DESC,v.rowid DESC LIMIT 1
+        ), #{built} AND EXISTS (
+            SELECT 1 FROM spk_build_tasks t JOIN spk_trusted_binding_claims c ON c.task_id=t.id
+            WHERE t.artifact_id=#{artifact} AND t.state='SUCCEEDED'
+              AND c.package_id=#{id} AND c.revision=#{revision}
+        ))
+    </select>
+    <select id="pinned" resultType="long">
+        SELECT revision FROM spk_trusted_binding_claims WHERE task_id=#{task} AND package_id=#{id}
+    </select>
+</mapper>

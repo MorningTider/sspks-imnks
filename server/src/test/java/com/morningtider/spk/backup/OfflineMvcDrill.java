@@ -7,9 +7,11 @@ import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
+import com.morningtider.spk.artifact.component.UpgradeDeclarations;
 import com.morningtider.spk.artifact.controller.SpkArtifactPublicController;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.service.TrustedBindingService;
 import com.morningtider.spk.artifact.service.impl.PackageStoreImpl;
 import com.morningtider.spk.artifact.service.impl.SpkArtifactDoServiceImpl;
 import com.morningtider.spk.artifact.service.impl.SpkSourceServiceImpl;
@@ -315,6 +317,7 @@ public final class OfflineMvcDrill {
         SpkArtifactPublicController.class,
         PackageStoreImpl.class,
         SpkUpgradeRelease.class,
+        UpgradeDeclarations.class,
         SpkArtifactDoServiceImpl.class,
         SigningKeys.class,
         SpkSigningServiceImpl.class,
@@ -358,6 +361,12 @@ public final class OfflineMvcDrill {
             factory.setDataSource(source);
             factory.setMapperLocations(new PathMatchingResourcePatternResolver().getResources("classpath*:mapper/**/*.xml"));
             return factory.getObject();
+        }
+
+        // 离线演练仅复核登录、目录与文件读取。禁止在备份上初始化或审批受信修订。
+        @Bean
+        TrustedBindingService trustedBindings() {
+            return blocked(TrustedBindingService.class);
         }
 
         @Bean
