@@ -1,14 +1,17 @@
 package com.morningtider.spk.build.toolchain;
 
+import com.morningtider.spk.build.entity.ToolchainMirrorDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.ToolchainOriginMapper;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
+import com.morningtider.spk.build.vo.ToolchainMirrorVo;
 import com.morningtider.spk.platform.component.DeploymentProxies;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.net.Proxy;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -18,6 +21,17 @@ import org.springframework.stereotype.Service;
 /** 管理目录授权。拉取加速配置不自动授予解析版本的权限。 */
 @Service
 public class MirrorCatalog {
+
+    private static final String MANAGED = "@managed:";
+    private static final String DEPLOYED = "@deployed:";
+
+    /** 一次读取绑定到同一地址、下载域名和授权修订。 */
+    public record Endpoint(String host, String cdn, long revision) {
+        /** 页面登记的站点仅可直连公网。 */
+        public boolean managed() {
+            return revision > 0;
+        }
+    }
 
     private static final String OFFICIAL = "@official";
 
@@ -41,6 +55,7 @@ public class MirrorCatalog {
     /** 下载配置文件时允许的精确 HTTPS 域名，每个镜像站至多一个。 */
     @PostConstruct
     void configure() {
+        if (initial != null && initial.startsWith(MANAGED)) throw new IllegalArgumentException("SPK_TOOLCHAIN_DEFAULT_SOURCE");
         for (String pair : downloads.split(",")) {
             if (pair.isBlank()) continue;
             String[] item = pair.trim().split("=", 2);
@@ -53,11 +68,21 @@ public class MirrorCatalog {
         }
     }
 
-    /** 有效来源和部署登记的可选目录。 */
-    public record Options(String selected, Map<String, String> mirrors) {}
+    /** 兼容已有的候选主机映射，另列出可在平台维护的站点。 */
+    public record Options(String selected,
+        Map<String, String> mirrors,
+        List<ToolchainMirrorVo> managed) {}
 
     /** 用平台模板确定检查仓库，禁止外部输入地址。 */
-    public record Probe(String id, String template, String platform) {}
+    public record Probe(String id,
+        String template,
+        String platform,
+        long revision) {
+        /** 旧客户端只允许选择部署登记的站点。 */
+        public Probe(String id, String template, String platform) {
+            this(id, template, platform, 0);
+        }
+    }
 
     /** 分阶段报告已检查的能力。 */
     public record Report(boolean tags,
@@ -67,16 +92,69 @@ public class MirrorCatalog {
         String version,
         String failure) {}
 
-    /** 列出允许选择的目录，保留已撤销标识供管理员切回。 */
-    public Options options() {
-        String id = Objects.requireNonNullElse(mapper.selected(), initial);
-        return new Options(id.isBlank() ? OFFICIAL : id, approved.mirrors());
+    private String selection() {
+        String saved = Objects.requireNonNullElse(mapper.selected(), initial);
+        return saved.isBlank() ? OFFICIAL : saved;
     }
 
-    /** 返回当前生效的 Docker 版本目录主机，仅使用部署授权的地址。 */
+    /** 列出可选目录。部署撤销某标识后，不允许同名站点自动接替。 */
+    public Options options() {
+        String selected = selection();
+        boolean managed = selected.startsWith(MANAGED);
+        String id = managed ? selected.substring(MANAGED.length()) : selected;
+        Map<String, String> hosts = new LinkedHashMap<>(approved.mirrors());
+        List<ToolchainMirrorVo> entries = mapper
+            .entries()
+            .stream()
+            .map(row ->
+                new ToolchainMirrorVo(row.id(),
+                    row.host(),
+                    row.cdn(),
+                    row.revision()))
+            .toList();
+        for (ToolchainMirrorVo entry : entries) {
+            // 重启时部署配置可能新增与平台记录同名的站点。保留两个选项，禁止改变现有来源。
+            String other = hosts.put(entry.id(), entry.host());
+            if (other != null) {
+                hosts.put(DEPLOYED + entry.id(), other);
+                if (selected.equals(entry.id())) id = DEPLOYED + entry.id();
+            }
+        }
+        return new Options(id, hosts, entries);
+    }
+
+    /**
+     * 返回当前获准使用的来源。数据库在标识前保留来源类型，防止启用状态跨授权边界迁移。
+     *
+     * @return 当前目录和下载域名
+     */
+    public Endpoint current() {
+        String selected = selection();
+        if (OFFICIAL.equals(selected)) return new Endpoint("hub.docker.com",
+            null,
+            0);
+        if (selected.startsWith(MANAGED)) return managed(selected.substring(MANAGED.length()));
+        return deployed(selected);
+    }
+
+    private Endpoint managed(String id) {
+        ToolchainMirrorDo entry = mapper.entry(id);
+        if (entry == null) throw new BuildException(BuildErrorCode.TOOLCHAIN_ENTRY_CONFLICT);
+        return new Endpoint(entry.host(), entry.cdn(), entry.revision());
+    }
+
+    private Endpoint deployed(String id) {
+        return new Endpoint(approved.mirror(id), cdns.get(id), 0);
+    }
+
+    /** 切换网络策略前识别需要公网直连的来源。 */
+    public boolean usesManagedSite() {
+        return selection().startsWith(MANAGED);
+    }
+
+    /** 返回当前生效的 Docker 版本目录主机。 */
     public String origin() {
-        String id = options().selected();
-        return OFFICIAL.equals(id) ? "hub.docker.com" : approved.mirror(id);
+        return current().host();
     }
 
     /** 探测不写状态。显式选择时重新核验并确认路由未变才写入。
@@ -91,22 +169,34 @@ public class MirrorCatalog {
             return new Report(false, false, false, false, null, null);
         }
         if (request.id() == null ||
+            request.revision() < 0 ||
             request.template() == null ||
             !"docker.io".equals(TrustedToolImages.registry(request.template())) ||
             request.platform() == null ||
             !request.platform().matches("linux/(amd64|arm64)")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
-        String host = approved.mirror(request.id());
-        TrustedToolImages.Access before = images.routeForOrigin(host);
-        RegistryIndex.Result check = registry.check(host,
-            cdns.get(request.id()),
+        String id = request.id();
+        if (request.revision() == 0 && id.startsWith(DEPLOYED)) id =
+            id.substring(DEPLOYED.length());
+        Endpoint endpoint =
+            request.revision() == 0 ? deployed(id) : managed(id);
+        if (request.revision() != endpoint.revision()) throw new BuildException(BuildErrorCode.TOOLCHAIN_ENTRY_CONFLICT);
+        TrustedToolImages.Access before = images.routeForOrigin(endpoint.host());
+        RegistryIndex.Result check = check(endpoint,
             request.template(),
             request.platform(),
             List.of(),
             before.proxy(),
             true);
         if (actor != null && check.download()) {
-            if (!before.equals(images.routeForOrigin(host))) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
-            mapper.choose(request.id(), actor, System.currentTimeMillis());
+            if (!before.equals(images.routeForOrigin(endpoint.host()))) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+            if (endpoint.managed()) {
+                if (mapper.activate(request.id(),
+                        endpoint.revision(),
+                        actor,
+                        System.currentTimeMillis()) != 1) throw new BuildException(BuildErrorCode.TOOLCHAIN_ENTRY_CONFLICT);
+            } else {
+                mapper.choose(id, actor, System.currentTimeMillis());
+            }
         }
         return new Report(check.tags(),
             check.architecture(),
@@ -116,20 +206,40 @@ public class MirrorCatalog {
             check.failure());
     }
 
-    List<Candidate> resolve(String origin,
-        Proxy proxy,
+    private RegistryIndex.Result check(Endpoint endpoint,
         String template,
         String platform,
-        List<ToolRequirement> rules) {
-        String id = options().selected();
-        if (!origin.equals(approved.mirror(id))) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
-        RegistryIndex.Result result = registry.check(origin,
-            cdns.get(id),
+        List<ToolRequirement> rules,
+        Proxy proxy,
+        boolean probe) {
+        if (endpoint.managed()) return registry.checkPublic(endpoint.host(),
+            endpoint.cdn(),
             template,
             platform,
             rules,
             proxy,
-            false);
-        return List.of(result.candidate());
+            probe);
+        return registry.check(endpoint.host(),
+            endpoint.cdn(),
+            template,
+            platform,
+            rules,
+            proxy,
+            probe);
+    }
+
+    List<Candidate> resolve(TrustedToolImages.Access access,
+        String template,
+        String platform,
+        List<ToolRequirement> rules) {
+        Endpoint endpoint = current();
+        if (!endpoint.host().equals(access.origin()) ||
+            endpoint.revision() != access.revision()) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+        return List.of(check(endpoint,
+                template,
+                platform,
+                rules,
+                access.proxy(),
+                false).candidate());
     }
 }

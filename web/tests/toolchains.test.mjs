@@ -376,7 +376,10 @@ test("目录查询失败显示实际出口，重新检测区分在线和离线�
     };
     const calls = requests(t, [
         overview,
-        Response.json({ msg: "无法连接工具目录", errorCode: "0040095" }, { status: 502 }),
+        Response.json(
+            { msg: "无法连接工具目录", errorCode: "0040095" },
+            { status: 502 },
+        ),
         { ...approved, cache: { ...cache, state: "LIVE", warning: null } },
         { ...approved, cache },
     ]);
@@ -387,7 +390,16 @@ test("目录查询失败显示实际出口，重新检测区分在线和离线�
     state.context("registry.example", "代理 lab");
     await state.preview();
     const html = await render();
-    for (const part of ["重新检测", "配置版本目录", "配置网络", "查看环境预设", "代理 lab", "无法连接工具目录", "可离线复用的缓存", "linux/arm64"]) {
+    for (const part of [
+        "重新检测",
+        "配置版本目录",
+        "配置网络",
+        "查看环境预设",
+        "代理 lab",
+        "无法连接工具目录",
+        "可离线复用的缓存",
+        "linux/arm64",
+    ]) {
         assert.ok(html.includes(part));
     }
     await state.preview(true);
@@ -398,25 +410,222 @@ test("目录查询失败显示实际出口，重新检测区分在线和离线�
 });
 
 test("镜像目录探测失败保留原选择，不能将未验证的下载标记为通过", async (t) => {
-    const status = { entries: 1, fresh: 0, stale: 1, offlineHours: 24, ttlMinutes: 15, route: "direct" };
-    const options = { selected: "@official", mirrors: { test: "mirror.example" } };
-    const calls = requests(t, [status, options, { tags: true, architecture: true, digest: false, download: false, failure: "摘要不一致" }]);
-    const { state, render } = await mount("components/ToolchainDirectoryPanel", { template: "go", platform: "linux/amd64", automatic: ["go"] });
+    const status = {
+        entries: 1,
+        fresh: 0,
+        stale: 1,
+        offlineHours: 24,
+        ttlMinutes: 15,
+        route: "direct",
+    };
+    const options = {
+        selected: "@official",
+        mirrors: { test: "mirror.example" },
+    };
+    const calls = requests(t, [
+        status,
+        options,
+        {
+            tags: true,
+            architecture: true,
+            digest: false,
+            download: false,
+            failure: "摘要不一致",
+        },
+    ]);
+    const { state, render } = await mount(
+        "components/ToolchainDirectoryPanel",
+        { template: "go", platform: "linux/amd64", automatic: ["go"] },
+    );
     await state.load();
     state.selected.value = "test";
     await state.verify(false);
-    assert.deepEqual(calls.at(-1), ["/api/admin/toolchains/mirrors/test", "POST", { id: "test", template: "go", platform: "linux/amd64" }]);
-    assert.match(await render(), /清单摘要 · 失败.*配置与镜像层下载 · 未检测.*摘要不一致/s);
+    assert.deepEqual(calls.at(-1), [
+        "/api/admin/toolchains/mirrors/test",
+        "POST",
+        { id: "test", template: "go", platform: "linux/amd64", revision: 0 },
+    ]);
+    assert.match(
+        await render(),
+        /清单摘要 · 失败.*配置与镜像层下载 · 未检测.*摘要不一致/s,
+    );
     assert.equal(state.active.value, "hub.docker.com");
 });
 
-test("未登记镜像站时提供部署位置与选择步骤，不自动启用第三方来源", async (t) => {
+const catalogStatus = {
+    entries: 0,
+    fresh: 0,
+    stale: 0,
+    offlineHours: 0,
+    ttlMinutes: 15,
+    route: "direct",
+};
+const sourcePath = "/api/admin/toolchains/mirrors";
+const target = {
+    template: "",
+    platform: "linux/amd64",
+    automatic: ["dotnet", "go", "npm"],
+};
+const station = {
+    id: "edge",
+    host: "registry.example.org",
+    cdn: "files.example.org",
+    revision: 152,
+};
+const candidates = {
+    selected: "@official",
+    mirrors: { edge: station.host, old: "old.example.org" },
+    managed: [station],
+};
+
+test("官方目录也能直接新增镜像站，保存后仅选中待核验站点，未选预览模板仍可独立检测", async (t) => {
     const calls = requests(t, [
-        { entries: 0, fresh: 0, stale: 0, offlineHours: 0, ttlMinutes: 15, route: "direct" },
-        { selected: "@official", mirrors: {} },
+        catalogStatus,
+        { selected: "@official", mirrors: {}, managed: [] },
+        catalogStatus,
+        candidates,
+        {
+            tags: true,
+            architecture: true,
+            digest: true,
+            download: true,
+            version: "1.2.3",
+        },
     ]);
-    const { state, render } = await mount("components/ToolchainDirectoryPanel", { template: "npm", platform: "linux/amd64", automatic: ["npm"] });
+    const { state, render } = await mount(
+        "components/ToolchainDirectoryPanel",
+        target,
+    );
     await state.load();
-    assert.match(await render(), /配置版本目录.*SPK_TOOLCHAIN_MIRRORS.*config.env.*SPK_TOOLCHAIN_CDN_HOSTS.*核验并启用/s);
+    assert.match(await render(), /配置版本目录.*新增镜像站/s);
+    assert.doesNotMatch(await render(), /config\.env|SPK_TOOLCHAIN/);
+    await state.saved(station.id);
+    assert.equal(state.active.value, "hub.docker.com");
+    assert.equal(state.selected.value, station.id);
+    assert.match(await render(), /编辑.*删除.*检测能力.*核验并启用/s);
+    assert.ok(calls.every(([, method]) => method === "GET"));
+    await state.verify(false);
+    assert.deepEqual(calls.at(-1), [
+        sourcePath + "/test",
+        "POST",
+        {
+            id: station.id,
+            revision: station.revision,
+            template: "go",
+            platform: "linux/amd64",
+        },
+    ]);
+    assert.match(await render(), /配置与镜像层下载 · 通过/);
+});
+
+test("平台登记和编辑仅发送镜像站字段，冲突保留草稿，删除仅携带标识与原修订", async (t) => {
+    const calls = requests(t, [
+        null,
+        Response.json({ msg: "镜像站已更新" }, { status: 409 }),
+        null,
+        null,
+    ]);
+    const { state, render } = await mount("components/ToolchainMirrorEditor");
+    state.start();
+    state.id.value = "edge";
+    state.url.value = "https://registry.example.org";
+    await state.submit();
+    assert.deepEqual(calls[0], [
+        sourcePath + "/entries",
+        "PUT",
+        {
+            id: "edge",
+            url: "https://registry.example.org",
+            cdn: null,
+            revision: 0,
+        },
+    ]);
+    state.start(station);
+    assert.match(await render(), /编辑镜像站/);
+    state.cdn.value = "new.example.org";
+    await state.submit();
+    assert.match(await render(), /镜像站已更新/);
+    assert.equal(state.cdn.value, "new.example.org");
+    await state.submit();
+    assert.deepEqual(calls[2], [
+        sourcePath + "/entries",
+        "PUT",
+        {
+            id: station.id,
+            url: "https://" + station.host,
+            cdn: "new.example.org",
+            revision: station.revision,
+        },
+    ]);
+    state.start(station, true);
+    assert.match(await render(), /确认删除/);
+    await state.submit();
+    assert.deepEqual(calls[3], [
+        sourcePath + "/entries/remove",
+        "POST",
+        {
+            id: station.id,
+            revision: station.revision,
+        },
+    ]);
+});
+
+test("启用时重新核验所选架构和修订，使用中的镜像站及部署来源不显示编辑或删除", async (t) => {
+    const calls = requests(t, [
+        catalogStatus,
+        candidates,
+        {
+            tags: true,
+            architecture: true,
+            digest: true,
+            download: true,
+            version: "2.2.2",
+        },
+        catalogStatus,
+        { ...candidates, selected: station.id },
+    ]);
+    const { state, render } = await mount(
+        "components/ToolchainDirectoryPanel",
+        { ...target, template: "npm", platform: "linux/arm64" },
+    );
+    await state.load();
+    state.selected.value = "old";
+    assert.match(await render(), /部署配置/);
+    assert.doesNotMatch(await render(), /编辑镜像站|删除镜像站/);
+    state.selected.value = station.id;
+    await state.verify(true);
+    assert.deepEqual(calls[2], [
+        sourcePath,
+        "PUT",
+        {
+            id: station.id,
+            revision: station.revision,
+            template: "npm",
+            platform: "linux/arm64",
+        },
+    ]);
+    assert.equal(state.active.value, station.host);
+    assert.doesNotMatch(await render(), /编辑镜像站|删除镜像站|核验并启用/);
+});
+
+test("遇到代理或无自动模板时，管理入口仍可用且解释原因，恢复官方不依赖模板", async (t) => {
+    const calls = requests(t, [
+        { ...catalogStatus, route: "proxy:lab" },
+        { ...candidates, selected: station.id },
+        { download: false, failure: null },
+        catalogStatus,
+        candidates,
+    ]);
+    const { state, render } = await mount(
+        "components/ToolchainDirectoryPanel",
+        { ...target, automatic: ["dotnet"] },
+    );
+    await state.load();
+    assert.match(await render(), /新增镜像站.*直连/s);
+    await state.verify(false);
     assert.equal(calls.length, 2);
+    state.selected.value = "@official";
+    assert.match(await render(), /恢复官方目录/);
+    await state.verify(true);
+    assert.equal(state.active.value, "hub.docker.com");
 });

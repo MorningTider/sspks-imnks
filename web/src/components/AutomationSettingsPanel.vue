@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import WorkerSchedulingFields from "./WorkerSchedulingFields.vue";
 import StageLimitsEditor from "./StageLimitsEditor.vue";
+import OperationsPolicyFields from "./OperationsPolicyFields.vue";
 import ServicePolicyFields from "./ServicePolicyFields.vue";
 import MirrorRegistry from "./MirrorRegistry.vue";
 import { computed, ref, onMounted } from "vue";
@@ -27,8 +28,14 @@ const props = defineProps<{
 const scope = computed(() =>
     props.presetsOnly ? "presets" : (props.section ?? "workers"),
 );
+const hasOperations = computed(() =>
+    ["monitoring", "publishing", "catalogPolicy"].includes(scope.value),
+);
 const needsLimits = computed(
-    () => scope.value === "routes" || scope.value === "workers",
+    () =>
+        scope.value === "routes" ||
+        scope.value === "workers" ||
+        hasOperations.value,
 );
 const environmentPanel = ref<HTMLDetailsElement>();
 const environmentError = ref("");
@@ -102,6 +109,14 @@ const executors = [
     "compose",
 ];
 const baseline = ref("");
+const savedOperations = computed(() =>
+    baseline.value
+        ? (JSON.parse(baseline.value) as Automation).operations
+        : undefined,
+);
+function restoredOperations() {
+    message.value = "已载入本组部署默认值，请保存策略后生效。";
+}
 function apply(value: Automation) {
     environmentError.value = "";
     if (scope.value === "workers") {
@@ -319,6 +334,16 @@ onMounted(load);
         </header>
         <form v-if="policy" @submit.prevent="save" @input="message = ''">
             <fieldset :disabled="busy">
+                <OperationsPolicyFields
+                    v-if="
+                        hasOperations && policy.operations && limits?.operations
+                    "
+                    v-model="policy.operations"
+                    :limits="limits.operations"
+                    :section="scope"
+                    :saved="savedOperations"
+                    @restore="restoredOperations"
+                />
                 <WorkerSchedulingFields
                     v-if="scope === 'workers'"
                     v-model="policy"

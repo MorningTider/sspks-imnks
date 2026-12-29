@@ -18,7 +18,6 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /** 自动构建只选目标架构的明确版本。手动固定镜像只按管理员登记的实际工具清单匹配。 */
@@ -60,9 +59,6 @@ public class ToolchainCatalog {
 
     @Resource
     private BuildPipelineMapper pipelines;
-
-    @Value("${SPK_TOOLCHAIN_PUBLIC_ENABLED:true}")
-    private boolean publicEnabled;
 
     /** 预览输入仅允许稳定版约束和固定枚举，不接受镜像地址。 */
     public record Query(String template,
@@ -126,10 +122,9 @@ public class ToolchainCatalog {
     /** 返回模板、实际启用的公共目录及最近五十条锁。 */
     public Overview overview() {
         List<String> templates = EXECUTORS.keySet().stream().sorted().toList();
-        List<String> automatic = templates
-            .stream()
-            .filter(this::publicAllowed)
-            .toList();
+        List<String> automatic = settings.operations().toolchainPublicEnabled()
+            ? templates.stream().filter(this::registryAllowed).toList()
+            : List.of();
         return new Overview(templates,
             automatic
                 .stream()
@@ -142,10 +137,14 @@ public class ToolchainCatalog {
     }
 
     boolean publicAllowed(String template) {
+        return (settings.operations().toolchainPublicEnabled() &&
+            registryAllowed(template));
+    }
+
+    private boolean registryAllowed(String template) {
         String registry = TrustedToolImages.registry(template);
         Set<String> allowed = registries.registries();
-        return (publicEnabled &&
-            registry != null &&
+        return (registry != null &&
             (allowed.isEmpty() || allowed.contains(registry)));
     }
 

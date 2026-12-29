@@ -28,7 +28,6 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 /**
@@ -184,7 +183,7 @@ public class PlatformWebhookServiceImpl implements PlatformWebhookService {
     /**
      * 定期投递到期队列，网络失败或远端临时错误留下重试状态。
      */
-    @Scheduled(fixedDelayString = "${SPK_WEBHOOK_POLL_MS:30000}")
+    @Override
     public void deliverPending() {
         if (destination != null) {
             deliver(destination,

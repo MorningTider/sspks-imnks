@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PlatformDateTime from "./PlatformDateTime.vue";
-import { onMounted, ref, useTemplateRef } from "vue";
+import { onActivated, onMounted, ref, useTemplateRef } from "vue";
 import {
     fetchBuildDependencyArchive,
     importBuildDependencyArchive,
@@ -96,6 +96,10 @@ function refreshList() {
 }
 
 onMounted(refresh);
+onActivated(() => {
+    if (settings.value && !loading.value && !uploading.value && !fetching.value)
+        void refresh();
+});
 </script>
 
 <template>

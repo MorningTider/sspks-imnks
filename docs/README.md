@@ -23,7 +23,7 @@
 | 3. [流水线节点](development/workflow-design.md)与[调度](development/scheduling-design.md) | 谁推进节点，哪里会等待、重试或去重 |
 | 4. [Worker 设计](development/worker-design.md)与[资源配置](operations/resources.md) | 何时创建进程，何时阻止扩容，缩容后如何确认资源释放 |
 | 5. [自动构建](development/automatic-build.md)与[网络和目录](operations/network.md) | 怎样识别工具、核验镜像和处理断网 |
-| 6. [工程规范](../AGENTS.md)与[版本升级](releases/1.2.1.md) | 改哪几层、如何回归和怎样回切 |
+| 6. [工程规范](../AGENTS.md)与[版本升级](releases/1.3.0.md) | 改哪几层、如何回归和怎样回切 |
 
 技术文档中的流程图和时序图使用 Mermaid。GitHub 可直接查看，离线阅读可使用支持 Mermaid 的 Markdown 预览器。每张图旁的表格和文字说明包含状态判定条件。
 
@@ -65,6 +65,7 @@
 | 系统管理 | 成员授权 | [项目成员和测试设备权限](projects/project-access.md) |
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](platform/administration.md) · [AI 修复试构建](projects/recipe-replay.md) |
 | 系统管理 | 平台服务器监控 | [页面刷新与主机、进程和设备监控](operations/monitoring.md) |
+| 构建配置 | 构建环境 → 目录与上传设置 | [管理镜像站和八项运行参数](operations/runtime-settings.md) |
 | 系统管理 | 资源与存储 | [用量统计、告警和清理预览](operations/storage.md) |
 | 系统管理 | 账号设置、账号审计、平台事件、通知配置、告警与通知重试、保留与归档、部署信息 | [权限、配置和通知](platform/administration.md) |
 

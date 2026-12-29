@@ -20,7 +20,8 @@ import com.morningtider.spk.build.mapper.ToolchainOriginMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Query;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
-import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.OperationFixtures;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.net.InetSocketAddress;
@@ -99,6 +100,7 @@ class ToolchainCacheTest {
     private final BuildImageService registries = mock(BuildImageService.class);
     private final ObjectMapper json = new ObjectMapper();
     private final Query go = new Query("go", "linux/amd64", List.of());
+    private final PlatformSettingsService settings = OperationFixtures.settings(1024L * 1024);
     private final ToolchainCatalog catalog = new ToolchainCatalog();
     private final ToolchainCache cache = new ToolchainCache();
     private final ToolchainCacheSync sync = new ToolchainCacheSync();
@@ -147,13 +149,10 @@ class ToolchainCacheTest {
 
     @BeforeEach
     void configure() {
-        PlatformSettingsService settings = mock(PlatformSettingsService.class);
-        when(settings.automation()).thenReturn(AutomationSettings.defaults());
         when(registries.registries()).thenReturn(Set.of("docker.io"));
         ReflectionTestUtils.setField(catalog, "settings", settings);
         ReflectionTestUtils.setField(catalog, "registries", registries);
         ReflectionTestUtils.setField(catalog, "pipelines", pipelines);
-        ReflectionTestUtils.setField(catalog, "publicEnabled", true);
         ReflectionTestUtils.setField(catalog, "images", images);
         ReflectionTestUtils.setField(sync, "cache", cache);
         ReflectionTestUtils.setField(sync, "catalog", catalog);
@@ -164,8 +163,7 @@ class ToolchainCacheTest {
         ReflectionTestUtils.setField(target, "records", records);
         ReflectionTestUtils.setField(target, "images", images);
         ReflectionTestUtils.setField(target, "json", json);
-        ReflectionTestUtils.setField(target, "ttlMinutes", 15);
-        ReflectionTestUtils.setField(target, "offlineHours", 24);
+        ReflectionTestUtils.setField(target, "settings", settings);
         ReflectionTestUtils.setField(catalog, "cache", target);
     }
 
@@ -244,10 +242,18 @@ class ToolchainCacheTest {
         assertThrows(BuildException.class, () -> catalog.resolve(go, true));
         assertEquals(offline.cache().verifiedAt(),
             records.all().getFirst().verifiedAt());
-        ReflectionTestUtils.setField(cache, "offlineHours", 0);
+        OperationsPolicy baseline = settings.operationLimits();
+        when(settings.operations()).thenReturn(new OperationsPolicy(null,
+                0,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null).effective(baseline));
         assertThrows(BuildException.class, () -> catalog.resolve(go));
         age(25);
-        ReflectionTestUtils.setField(cache, "offlineHours", 24);
+        when(settings.operations()).thenReturn(baseline);
         assertThrows(BuildException.class, () -> catalog.resolve(go));
         failure = 0;
         sync.synchronize(false);

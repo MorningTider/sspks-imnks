@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.service.impl.BuildDependencyArchiveServiceImpl;
+import com.morningtider.spk.platform.OperationFixtures;
 import com.morningtider.spk.upstream.component.GithubAssetDownloader;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -46,7 +47,9 @@ class UpstreamAssetArchiveReuseTest {
         BuildDependencyArchiveServiceImpl archives =
             new BuildDependencyArchiveServiceImpl();
         ReflectionTestUtils.setField(archives, "directory", storage.toString());
-        ReflectionTestUtils.setField(archives, "maxUploadBytes", 1024L * 1024);
+        ReflectionTestUtils.setField(archives,
+            "settings",
+            OperationFixtures.settings(1024L * 1024));
         ReflectionTestUtils.setField(archives, "mirrors", mirrors);
         ReflectionTestUtils.setField(service, "dependencyArchives", archives);
         ReflectionTestUtils.setField(service,

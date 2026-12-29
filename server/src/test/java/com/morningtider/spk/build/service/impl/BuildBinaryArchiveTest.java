@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.platform.OperationFixtures;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -35,7 +36,9 @@ class BuildBinaryArchiveTest {
         ReflectionTestUtils.setField(archives,
             "directory",
             directory.toString());
-        ReflectionTestUtils.setField(archives, "maxUploadBytes", 4096L);
+        ReflectionTestUtils.setField(archives,
+            "settings",
+            OperationFixtures.settings(4096L));
         ReflectionTestUtils.setField(archives,
             "mirrors",
             new BuildDependencyMirrorClient() {

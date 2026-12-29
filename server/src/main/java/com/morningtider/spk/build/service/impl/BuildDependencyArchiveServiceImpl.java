@@ -7,6 +7,7 @@ import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Settings;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
@@ -56,11 +57,12 @@ public class BuildDependencyArchiveServiceImpl
     @Value("${SPK_BUILD_DEPENDENCY_ARCHIVES:}")
     private String directory;
 
-    @Value("${SPK_BUILD_DEPENDENCY_UPLOAD_BYTES:536870912}")
-    private long maxUploadBytes;
+    @Resource
+    private PlatformSettingsService settings;
 
     @Override
     public Settings list() {
+        long maxUploadBytes = settings.operations().dependencyUploadBytes();
         if (directory.isBlank()) {
             return new Settings(false,
                 maxUploadBytes,
@@ -94,6 +96,10 @@ public class BuildDependencyArchiveServiceImpl
     public Optional<BuildDependencyArchiveDto> findMatching(Settings settings,
         List<EntryDigest> entries) {
         Path root = storage();
+        // 业务上传额度仅约束新写入，复核既有归档仍须遵守部署上限。
+        long hardLimit = this.settings
+            .operationLimits()
+            .dependencyUploadBytes();
         // 缓存命中与管理台分页无关。按需遍历，不在内存中收集全部归档。
         try (Stream<Path> paths = Files.list(root)) {
             return paths
@@ -103,7 +109,7 @@ public class BuildDependencyArchiveServiceImpl
                 .map(this::metadata)
                 .filter(archive ->
                         SHA256.matcher(archive.sha256()).matches() &&
-                        archive.size() <= settings.maxUploadBytes() &&
+                        archive.size() <= hardLimit &&
                         matches(root.resolve(archive.sha256() + SUFFIX),
                             archive,
                             entries))
@@ -187,7 +193,7 @@ public class BuildDependencyArchiveServiceImpl
         String name,
         String expectedSha256) {
         if (size <= 0) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
-        if (size > maxUploadBytes) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
+        if (size > settings.operations().dependencyUploadBytes()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
         try {
             if (Files.getFileStore(root).getUsableSpace() - DISK_RESERVE < size) {
                 throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_SPACE);
@@ -258,7 +264,7 @@ public class BuildDependencyArchiveServiceImpl
                 !SHA256.matcher(expectedSha256).matches())) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_INVALID);
         }
-        if (size > maxUploadBytes) {
+        if (size > settings.operations().dependencyUploadBytes()) {
             throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_TOO_LARGE);
         }
         Path root = storage();

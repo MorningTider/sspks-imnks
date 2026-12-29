@@ -5,9 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.DsmTarget;
+import com.morningtider.spk.platform.OperationFixtures;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.source.component.SynologyDownloadCenter.Lookup;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -39,6 +43,7 @@ class SynologyDownloadCenterTest {
     "packages":{"detail":[{"items":[{"package":"Tools.v2","version":"2.5-14","tag":"","beta":false,
     "files":[{"url":"%s"}]}]}]}}}
     """.formatted(DOWNLOAD);
+    private final PlatformSettingsService settings = OperationFixtures.settings(1024L * 1024);
     private final Stub client = new Stub();
     private final SynologyDownloadCenter center = new SynologyDownloadCenter();
 
@@ -46,7 +51,7 @@ class SynologyDownloadCenterTest {
     void setup() {
         ReflectionTestUtils.setField(center, "client", client);
         ReflectionTestUtils.setField(center, "json", new ObjectMapper());
-        ReflectionTestUtils.setField(center, "enabled", true);
+        ReflectionTestUtils.setField(center, "settings", settings);
     }
 
     @AfterEach
@@ -194,10 +199,18 @@ class SynologyDownloadCenterTest {
                 .lookup(new DsmTarget(null, "armv8"), DSM, true)
                 .find("Tools.v2")
                 .version());
-        ReflectionTestUtils.setField(center, "enabled", false);
+        OperationsPolicy baseline = settings.operationLimits();
+        when(settings.operations()).thenReturn(new OperationsPolicy(null,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null).effective(baseline));
         assertNull(center.lookup(NAS, DSM, true).find("Tools.v2").version());
         assertTrue(client.requests.isEmpty());
-        ReflectionTestUtils.setField(center, "enabled", true);
+        when(settings.operations()).thenReturn(baseline);
         client.body = CATALOG.replace("DS920%2B", "DS223j").replace("x86_64",
             "armv8");
         assertEquals("2.5-14",
@@ -226,7 +239,7 @@ class SynologyDownloadCenterTest {
             SynologyDownloadCenter isolated = new SynologyDownloadCenter();
             ReflectionTestUtils.setField(isolated, "client", client);
             ReflectionTestUtils.setField(isolated, "json", new ObjectMapper());
-            ReflectionTestUtils.setField(isolated, "enabled", true);
+            ReflectionTestUtils.setField(isolated, "settings", settings);
             client.body = invalid;
             assertNull(isolated.lookup(NAS, DSM, true).find("Tools.v2").version());
         }

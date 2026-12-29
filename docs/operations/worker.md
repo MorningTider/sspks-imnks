@@ -101,7 +101,7 @@ Worker 默认先查本地缓存，再用普通和分批 Git 拉取固定提交�
 
 管理员可在受信构建机用 `docker image inspect --format '{{.Id}}' 镜像引用` 获取完整镜像 ID，用 `docker image save --output image.tar 镜像引用` 导出一个未压缩的 Docker 归档。在「构建配置 → 构建环境 → 镜像缓存 → 导入离线镜像」上传归档并填写完整 ID。执行端核对所选 Linux 目标架构、配置摘要和各镜像层的内容摘要，只将校验通过的单镜像导入本地 Docker。归档中携带的标签会被移除。之后在流水线填写同一个完整镜像 ID。镜像 ID 是镜像配置的摘要，可用于离线复现。
 
-在平台服务和执行构建的 Worker 或 Java 本地调度中配置同一个 `SPK_BUILD_IMAGE_ARCHIVES` 绝对路径。systemd 部署可用 `/var/lib/sspks-platform/image-archives`，归档目录由平台服务账号所有，组为 Worker 账号的组，权限为 `2750`。平台将文件保存为 `0640`，Worker 只读。默认每包最大 1 GiB，可用 `SPK_BUILD_IMAGE_ARCHIVE_BYTES` 配合反向代理的请求限制调整。当前归档用于重复准备镜像，部署者可在镜像稳定入库后按磁盘空间清理留存文件。接口为 `POST /api/admin/build-images/offline`，上传原始 `application/x-tar` 内容，并用 `X-Build-Image-Id` 请求头提供完整 ID。
+在平台服务和执行构建的 Worker 或 Java 本地调度中配置同一个 `SPK_BUILD_IMAGE_ARCHIVES` 绝对路径。systemd 部署可用 `/var/lib/sspks-platform/image-archives`，归档目录由平台服务账号所有，组为 Worker 账号的组，权限为 `2750`。平台将文件保存为 `0640`，Worker 只读。默认每包最大 1 GiB，可在[目录与上传设置](runtime-settings.md)调整，受 `SPK_BUILD_IMAGE_ARCHIVE_BYTES` 和反向代理请求上限约束。当前归档用于重复准备镜像，部署者可在镜像稳定入库后按磁盘空间清理留存文件。接口为 `POST /api/admin/build-images/offline`，上传原始 `application/x-tar` 内容，并用 `X-Build-Image-Id` 请求头提供完整 ID。
 
 ## 构建依赖缓存
 
@@ -117,7 +117,7 @@ Worker 默认先查本地缓存，再用普通和分批 Git 拉取固定提交�
 
 在 Java 服务与执行构建的 HTTP Worker（或同进程 Java 调度）的部署环境设置同一个 `SPK_BUILD_DEPENDENCY_ARCHIVES` 绝对路径。systemd 单机可使用 `/var/lib/sspks-platform/dependency-archives`。目录所有者为平台服务账号，组为 Worker 账号的组，权限设置为 `2750`。平台写入归档时使用 `0640`，Worker 通过组权限读取。中间目录需允许 Worker 遍历。已有 `SPK_WORKER_DEPENDENCY_ROOT/archives` 继续可读。容器部署将同一卷以可写方式挂给平台，以只读方式挂给 HTTP Worker。
 
-管理 API 为 `GET /api/admin/build-dependencies` 和 `POST /api/admin/build-dependencies`。上传直接发送文件作为 `application/gzip` 请求体，带上 `Content-Length`，可用 `X-Dependency-SHA256` 声明预期摘要。上限可用 `SPK_BUILD_DEPENDENCY_UPLOAD_BYTES` 调整，同时确认反向代理允许该请求大小。上传流直接写入归档卷中的临时文件。
+管理 API 为 `GET /api/admin/build-dependencies` 和 `POST /api/admin/build-dependencies`。上传直接发送文件作为 `application/gzip` 请求体，带上 `Content-Length`，可用 `X-Dependency-SHA256` 声明预期摘要。上限可在[目录与上传设置](runtime-settings.md)调整，受 `SPK_BUILD_DEPENDENCY_UPLOAD_BYTES` 约束，同时确认反向代理允许该请求大小。上传流直接写入归档卷中的临时文件。
 
 镜像有固定的 HTTPS 下载地址时，可提前将已锁定的归档拉进同一个缓存。平台服务配置 `SPK_BUILD_DEPENDENCY_MIRROR_ORIGINS`，填允许的 HTTPS 来源，多个来源以逗号分隔。来源包含主机和非默认端口，例如 `https://artifacts.example.com:8443`。配置后，在「构建依赖归档」使用「从 HTTPS 镜像预取」，填写直接下载的 URL 和预期 SHA-256。镜像应返回 HTTP 200、原始 tar.gz 字节和准确的 Content-Length。
 

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.source.component.ExternalCatalogClient.Route;
 import com.morningtider.spk.source.component.SynologyCatalog.File;
 import com.morningtider.spk.source.component.SynologyCatalog.Profile;
@@ -15,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -38,8 +38,8 @@ public class SynologyDownloadCenter {
     @Resource
     private ObjectMapper json;
 
-    @Value("${SPK_SYNOLOGY_DEPENDENCIES_ENABLED:true}")
-    private boolean enabled;
+    @Resource
+    private PlatformSettingsService settings;
 
     /** 仅向解算器提供已核实的版本或阻断原因。 */
     public record Match(String version, String problem) {}
@@ -67,7 +67,8 @@ public class SynologyDownloadCenter {
      * @return 本次分析专用的按 ID 查询
      */
     public Lookup lookup(DsmTarget target, String firmware, boolean refresh) {
-        if (!enabled) return id -> new Match(null, "群晖官方依赖查询已关闭");
+        if (!settings.operations().synologyDependenciesEnabled()) return id ->
+            new Match(null, "群晖官方依赖查询已关闭");
         Profile profile = Profile.from(target, firmware);
         if (profile == null) return id ->
             new Match(null, "请指定完整的群晖机型及 DSM 版本后重试");

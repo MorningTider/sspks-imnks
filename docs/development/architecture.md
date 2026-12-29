@@ -7,6 +7,7 @@ SSPKS 将上游项目变成 DSM 可安装、可追溯的 SPK。输入可以是�
 | 开发时要回答的问题 | 从哪里开始 |
 | --- | --- |
 | 谁接请求、谁真正运行代码、数据放在哪里 | [系统边界与部署拓扑](#系统边界与部署拓扑) · [仓库结构与模块依赖](#仓库结构与模块依赖) |
+| 谁决定工具版本、谁下载镜像 | [工具目录与拉取权限](#工具目录与拉取权限) · [镜像站登记与启用时序](automatic-build.md#镜像站登记与启用时序) |
 | 修改一个上游项目，会改变哪些运行 | [项目与运行的关系](#项目与运行的关系) · [流水线快照](workflow-design.md#修订与运行快照) |
 | 队列里明明有任务，为什么还没开工 | [调度设计](scheduling-design.md) · [Worker 生命周期](worker-design.md) |
 | 构建成功后，设备为什么仍看不到新版本 | [发布时序](#一次发布经过哪些组件) · [发布条件](#从构建结果到正式发布) · [故障恢复](#故障边界与恢复依据) |
@@ -192,12 +193,19 @@ sequenceDiagram
 | 注册、会话与权限 | [请求封装](../../web/src/api/request.ts) | [auth](../../server/src/main/java/com/morningtider/spk/auth/) |
 | 项目、资源和 GitHub 查询 | [上游资源](../../web/src/pages/UpstreamResourcesPage.vue) | [版本服务](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/GithubUpstreamVersionService.java) · [凭证](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/GitCredentialServiceImpl.java) |
 | 画布、触发和执行 | [流水线](../../web/src/pages/AdminWorkflowPage.vue) · [调度](../../web/src/pages/AdminSchedulesPage.vue) | [图校验](../../server/src/main/java/com/morningtider/spk/upstream/component/UpstreamWorkflowGraph.java) · [调度](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowScheduling.java) · [运行](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowExecution.java) |
+| Docker 版本目录 | [工具目录面板](../../web/src/components/ToolchainDirectoryPanel.vue) · [查询接口](../../web/src/api/toolchainResolution.ts) | [目录管理](../../server/src/main/java/com/morningtider/spk/build/controller/ToolchainSourceController.java) · [站点维护](../../server/src/main/java/com/morningtider/spk/build/service/impl/ToolchainMirrorServiceImpl.java) · [选源与核验](../../server/src/main/java/com/morningtider/spk/build/toolchain/MirrorCatalog.java) |
 | 任务与执行端协议 | [运行监控](../../web/src/pages/AdminWorkflowMonitorPage.vue) · [日志检索](../../web/src/pages/AdminWorkflowLogsPage.vue) | [任务服务](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildTaskServiceImpl.java) · [Worker 接口](../../server/src/main/java/com/morningtider/spk/build/controller/BuildWorkerController.java) |
 | SPK 检查、存储与状态 | [安装包列表](../../web/src/pages/AdminPackagesPage.vue) · [版本详情](../../web/src/components/PackageVersionDialog.vue) | [包存储](../../server/src/main/java/com/morningtider/spk/artifact/service/impl/PackageStoreImpl.java) · [兼容性](../../server/src/main/java/com/morningtider/spk/artifact/support/DsmCompatibility.java) |
 | DSM 目录与保留策略 | [目录入口](../../server/src/main/java/com/morningtider/spk/repository/controller/DsmRepositoryController.java) | [正式源](../../server/src/main/java/com/morningtider/spk/repository/service/impl/DsmRepositoryServiceImpl.java) · [分类](../../server/src/main/java/com/morningtider/spk/repository/dto/DsmCategoryDto.java) · [清理](../../server/src/main/java/com/morningtider/spk/repository/service/impl/RepositoryRetentionServiceImpl.java) |
 | 第三方源 | [第三方套件源](../../web/src/components/ExternalCatalogPanel.vue) | [source](../../server/src/main/java/com/morningtider/spk/source/) · [实时读取](../../server/src/main/java/com/morningtider/spk/source/component/LiveDirectoryReader.java) |
 | NAS Agent 配置和采集脚本维护 | [设备详情](../../web/src/components/DeviceAgentPanel.vue) | [设备模块](../../server/src/main/java/com/morningtider/spk/device/) · [受管目录与脚本](../../server/src/main/resources/device/) |
 | 系统设置与外部集成 | [系统设置](../../web/src/components/PlatformSettingsPanel.vue) | [platform](../../server/src/main/java/com/morningtider/spk/platform/) · [ai](../../server/src/main/java/com/morningtider/spk/ai/) · [mcp](../../server/src/main/java/com/morningtider/spk/mcp/) |
+
+### 工具目录与拉取权限
+
+管理员在「构建配置 → 构建环境 → 工具目录 → 配置版本目录」新增镜像站。平台保存候选地址，核验通过并启用后，后续目录查询才会向该站点请求版本和镜像摘要。登记与切换均无需重启。现有部署通过 `SPK_TOOLCHAIN_MIRRORS` 提供的站点仍可选择，工作台不能覆盖部署端维护的地址。
+
+[平台目录查询](../../server/src/main/java/com/morningtider/spk/build/toolchain/RegistryIndex.java)使用模板对应的仓库和目标架构，工作台新增的站点只允许公网 HTTPS 直连。[Worker 租约](../../server/src/main/java/com/morningtider/spk/build/component/WorkerRoutePolicy.java)只传递本次任务需要的出口标识。平台登记的地址不会进入 Worker 拉取授权。若版本预览成功而下载失败，应检查目标 Worker 的部署授权、Docker 配置和固定摘要。详见[目录登记与核验](../operations/network.md#二核验并切换版本目录)。
 
 ### NAS Agent 采集脚本维护
 
@@ -224,12 +232,22 @@ Agent 通过 HTTPS 主动上报。配对、心跳、页面刷新和平台升级�
 | 检查与补查 | `upstream_workflow_schedules`、`upstream_workflow_schedule_checks`、`upstream_workflow_schedule_retries` |
 | 流程定义与运行状态 | `upstream_workflows`、`upstream_workflow_entries`、`upstream_workflow_runs`、`upstream_workflow_runtime` |
 | 可复用节点模板、脚本类型与端口 | `upstream_workflow_node_templates`、`upstream_workflow_node_runtimes`、`upstream_workflow_node_contracts` |
-| 工具目录选源、匹配缓存和配方锁定 | `spk_toolchain_origin`、`spk_toolchain_cache`、`spk_build_stage_toolchains` |
+| 工具目录候选、选源、匹配缓存和配方锁定 | `spk_toolchain_mirrors`、`spk_toolchain_origin`、`spk_toolchain_cache`、`spk_build_stage_toolchains` |
 | 构建修订、任务、尝试日志 | `spk_build_pipeline_revisions`、`spk_build_tasks`、`spk_build_attempt_logs` |
 | 池策略、实例和伸缩事件 | `spk_worker_pools`、`spk_worker_instances`、`spk_worker_pool_events` |
 | 发布与实机证据 | `spk_artifacts`、`spk_publication_events`、`spk_runtime_checks` |
 | DSM 分类、保留策略与升级规则 | `spk_dsm_categories`、`spk_package_retention`、`spk_build_upgrade_policies` |
 | 第三方源与解析配置 | `spk_external_sources`、`spk_external_feeds`、`spk_external_feed_adapters` |
+
+[目录选源记录](../../server/src/main/resources/mapper/build/ToolchainOriginMapper.xml)和站点记录分开保存。`spk_toolchain_mirrors` 保存管理员新增的域名、下载域名、修订和最近修改人。`spk_toolchain_origin` 只保存当前选择及其变更信息，选择值有三种形式。
+
+| `selection` | 如何定位目录 |
+| --- | --- |
+| `@official` | 使用官方目录 |
+| `@managed:edge` | 在平台站点表按 `edge` 查找。接口和页面使用标识 `edge` 与修订，前缀只用于持久化 |
+| `edge` | 按标识查找部署登记的地址，沿用已有站点配置 |
+
+尚无选源记录时使用部署默认值 `SPK_TOOLCHAIN_DEFAULT_SOURCE`，未指定则使用官方目录。回退到只认识部署标识的程序前，先在工作台恢复官方目录。站点修订冲突和在途核验的处理见[镜像站登记与启用时序](automatic-build.md#镜像站登记与启用时序)。
 
 表用途和字段含义以中文保存在 SQLite 的 `spk_schema_comments` 表中。表说明的 `column_name` 为空字符串。支持 SQL 查询的数据库工具均可读取。下面的只读查询显示安装包表的说明。
 

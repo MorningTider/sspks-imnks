@@ -41,6 +41,7 @@ const panels = [
     { id: "images", label: "镜像缓存" },
     { id: "dependencies", label: "依赖归档" },
     { id: "storage", label: "资源与存储" },
+    { id: "catalogPolicy", label: "目录与上传设置" },
 ] as const;
 type PanelId = (typeof panels)[number]["id"];
 const activePanel = ref<PanelId>("catalog");
@@ -181,8 +182,15 @@ onMounted(load);
     <KeepAlive>
         <AutomationSettingsPanel
             v-if="activePanel === 'presets'"
+            key="presets"
             presets-only
             @saved="resetPreview"
+        />
+        <AutomationSettingsPanel
+            v-else-if="activePanel === 'catalogPolicy'"
+            key="catalogPolicy"
+            section="catalogPolicy"
+            @saved="load"
         />
         <BuildImagesPanel v-else-if="activePanel === 'images'" />
         <BuildDependencyArchivesPanel

@@ -8,4 +8,37 @@
         INSERT INTO spk_toolchain_origin(id,selection,changed_by,changed_at) VALUES(1,#{selection},#{actor},#{now})
         ON CONFLICT(id) DO UPDATE SET selection=excluded.selection,changed_by=excluded.changed_by,changed_at=excluded.changed_at
     </insert>
+    <select id="entries" resultType="com.morningtider.spk.build.entity.ToolchainMirrorDo">
+        SELECT id,host,cdn,revision FROM spk_toolchain_mirrors ORDER BY id
+    </select>
+    <select id="entry" resultType="com.morningtider.spk.build.entity.ToolchainMirrorDo">
+        SELECT id,host,cdn,revision FROM spk_toolchain_mirrors WHERE id=#{id}
+    </select>
+    <insert id="activate">
+        INSERT INTO spk_toolchain_origin(id,selection,changed_by,changed_at)
+        SELECT 1,'@managed:' || id,#{actor},#{now} FROM spk_toolchain_mirrors
+        WHERE id=#{id} AND revision=#{revision}
+        ON CONFLICT(id) DO UPDATE SET selection=excluded.selection,changed_by=excluded.changed_by,changed_at=excluded.changed_at
+    </insert>
+    <sql id="inactive">
+        NOT EXISTS (SELECT 1 FROM spk_toolchain_origin WHERE selection='@managed:' || spk_toolchain_mirrors.id)
+    </sql>
+    <update id="save">
+        <choose>
+            <when test="previous == 0">
+                INSERT OR IGNORE INTO spk_toolchain_mirrors(id,host,cdn,revision,changed_by,changed_at)
+                SELECT #{row.id},#{row.host},#{row.cdn},#{row.revision},#{actor},#{now}
+                WHERE (SELECT COUNT(*) FROM spk_toolchain_mirrors) &lt; 100
+                AND NOT EXISTS (SELECT 1 FROM spk_toolchain_origin WHERE selection IN (#{row.id},'@managed:' || #{row.id}))
+            </when>
+            <otherwise>
+                UPDATE spk_toolchain_mirrors SET host=#{row.host},cdn=#{row.cdn},revision=#{row.revision},
+                    changed_by=#{actor},changed_at=#{now}
+                WHERE id=#{row.id} AND revision=#{previous} AND <include refid="inactive"/>
+            </otherwise>
+        </choose>
+    </update>
+    <delete id="remove">
+        DELETE FROM spk_toolchain_mirrors WHERE id=#{id} AND revision=#{revision} AND <include refid="inactive"/>
+    </delete>
 </mapper>

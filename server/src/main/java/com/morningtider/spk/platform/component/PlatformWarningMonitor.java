@@ -7,7 +7,6 @@ import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.util.HashSet;
 import java.util.Set;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,8 +24,6 @@ public class PlatformWarningMonitor {
     private PlatformSettingsService settings;
 
     /** 告警和投递任务共享事务，读取失败时保持上一次状态。 */
-    @Scheduled(fixedDelayString = "${SPK_WARNING_POLL_MS:60000}",
-        initialDelayString = "${SPK_WARNING_POLL_MS:60000}")
     @Transactional
     public void check() {
         Set<String> active = new HashSet<>(history.activeWarnings());

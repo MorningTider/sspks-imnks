@@ -3,6 +3,7 @@ package com.morningtider.spk.platform.service;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
 import com.morningtider.spk.platform.dto.PolicyRevision;
 import java.util.List;
@@ -33,6 +34,20 @@ public interface PlatformSettingsService {
 
     /** 读取队列、重试、发布保护和构建环境。 */
     AutomationSettings automation();
+
+    /**
+     * 读取运行参数基线。
+     *
+     * @return 部署默认值及上限
+     */
+    OperationsPolicy operationLimits();
+
+    /**
+     * 读取当前运行参数。
+     *
+     * @return 修订覆盖部署基线后的实际值
+     */
+    OperationsPolicy operations();
 
     /** 保存经校验的自动化策略。 */
     void saveAutomation(AutomationSettings settings, String operator);

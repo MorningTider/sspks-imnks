@@ -404,3 +404,83 @@ test("六类出口按部署标识检测，变更选项不会显示旧结果", as
     assert.match(await render(), /部署授权已撤销/);
     assert.doesNotMatch(await render(), /HTTP 200/);
 });
+
+const operatingLimits = {
+    toolchainCacheMinutes: 15,
+    toolchainOfflineHours: 24,
+    toolchainPublicEnabled: true,
+    synologyDependenciesEnabled: false,
+    dependencyUploadBytes: 512 * 1048576,
+    imageArchiveBytes: 1024 * 1048576,
+    warningPollMs: 60000,
+    webhookPollMs: 30000,
+};
+test("目录、发布和告警分开保存，保留零与继承值", async () => {
+    const current = { ...automation, operations: operatingLimits };
+    const edited = {
+        ...automation,
+        operations: {
+            ...operatingLimits,
+            toolchainOfflineHours: 0,
+            toolchainCacheMinutes: null,
+            toolchainPublicEnabled: false,
+            synologyDependenciesEnabled: null,
+            warningPollMs: 5000,
+        },
+    };
+    assert.deepEqual(
+        mergeSection(current, edited, "catalogPolicy").operations,
+        {
+            ...operatingLimits,
+            toolchainOfflineHours: 0,
+            toolchainCacheMinutes: null,
+            toolchainPublicEnabled: false,
+        },
+    );
+    assert.deepEqual(mergeSection(current, edited, "publishing").operations, {
+        ...operatingLimits,
+        synologyDependenciesEnabled: null,
+    });
+    assert.deepEqual(mergeSection(current, edited, "monitoring").operations, {
+        ...operatingLimits,
+        warningPollMs: 5000,
+    });
+    assert.deepEqual(
+        mergeSection(current, edited, "workers").operations,
+        operatingLimits,
+    );
+    const { state, render } = await mount("OperationsPolicyFields", {
+        section: "catalogPolicy",
+        limits: operatingLimits,
+        modelValue: structuredClone(edited.operations),
+    });
+    assert.match(await render(), /镜像归档上限/);
+    assert.doesNotMatch(await render(), /告警检查间隔/);
+    state.changeNumber("imageArchiveBytes", 1048576, {
+        target: { value: "88", valueAsNumber: 88 },
+    });
+    assert.equal(state.policy.value.imageArchiveBytes, 88 * 1048576);
+    state.changeNumber("toolchainOfflineHours", 1, {
+        target: { value: "0", valueAsNumber: 0 },
+    });
+    assert.equal(state.policy.value.toolchainOfflineHours, 0);
+    state.changeNumber("toolchainOfflineHours", 1, { target: { value: "" } });
+    assert.equal(state.policy.value.toolchainOfflineHours, null);
+    state.changeNumber("warningPollMs", 1000, {
+        target: { value: "8.001", valueAsNumber: 8.001 },
+    });
+    assert.equal(state.policy.value.warningPollMs, 8001);
+    state.changeNumber("toolchainCacheMinutes", 1, {
+        target: { value: "22.5", valueAsNumber: 22.5 },
+    });
+    assert.equal(state.policy.value.toolchainCacheMinutes, 22.5);
+    state.restoreGroup();
+    assert.equal(state.policy.value.toolchainCacheMinutes, null);
+    assert.equal(state.policy.value.warningPollMs, 8001);
+    const publishing = await mount("OperationsPolicyFields", {
+        section: "publishing",
+        limits: operatingLimits,
+        modelValue: edited.operations,
+    });
+    assert.match(await publishing.render(), /部署已关闭/);
+});

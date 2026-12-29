@@ -2937,6 +2937,25 @@ CREATE TABLE IF NOT EXISTS spk_toolchain_origin (
 INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
  ('spk_toolchain_origin','','工具目录管理员选源，独立于 Docker 拉取出口'),
  ('spk_toolchain_origin','id','固定为 1'),
- ('spk_toolchain_origin','selection','部署授权 ID 或官方目录'),
  ('spk_toolchain_origin','changed_by','最近切换的管理员'),
  ('spk_toolchain_origin','changed_at','切换时间，Unix 毫秒');
+
+INSERT OR REPLACE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_toolchain_origin','selection','部署授权 ID、@official 官方目录或 @managed: 加平台镜像站 ID');
+
+CREATE TABLE IF NOT EXISTS spk_toolchain_mirrors (
+    id TEXT PRIMARY KEY NOT NULL,
+    host TEXT NOT NULL,
+    cdn TEXT,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    changed_by TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_toolchain_mirrors','','管理员登记的公开 OCI 版本目录，不授予 Worker 拉取权限'),
+ ('spk_toolchain_mirrors','id','不可变的站点标识'),
+ ('spk_toolchain_mirrors','host','HTTPS 镜像主机，固定 443 端口'),
+ ('spk_toolchain_mirrors','cdn','可接收一次镜像文件跳转的精确域名'),
+ ('spk_toolchain_mirrors','revision','每次保存重新生成的修订标识，用于并发校验'),
+ ('spk_toolchain_mirrors','changed_by','最近保存的管理员'),
+ ('spk_toolchain_mirrors','changed_at','保存时间，Unix 毫秒');

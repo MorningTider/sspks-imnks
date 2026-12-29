@@ -13,6 +13,7 @@ import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.platform.OperationFixtures;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -64,7 +65,9 @@ class BuildLockedDependencyServiceTest {
         BuildDependencyArchiveServiceImpl archives =
             new BuildDependencyArchiveServiceImpl();
         ReflectionTestUtils.setField(archives, "directory", storage.toString());
-        ReflectionTestUtils.setField(archives, "maxUploadBytes", 1024L * 1024);
+        ReflectionTestUtils.setField(archives,
+            "settings",
+            OperationFixtures.settings(1024L * 1024));
         ReflectionTestUtils.setField(archives, "mirrors", client);
         ReflectionTestUtils.setField(service, "archives", archives);
         ReflectionTestUtils.setField(service, "mirrors", client);

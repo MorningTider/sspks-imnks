@@ -34,7 +34,7 @@
 
 ## 自动核实群晖官方依赖
 
-默认开启。部署时设置 `SPK_SYNOLOGY_DEPENDENCIES_ENABLED=false` 并重启服务即可关闭。查询沿用平台的外部源代理，独立于第三方源的域名白名单。该功能只访问下面两个固定 HTTPS 地址，不接受自定义地址或重定向。
+默认开启。管理员可在「套件发布 → 校验与发布保护」调整[群晖官方依赖查询](../operations/runtime-settings.md)。部署侧设置 `SPK_SYNOLOGY_DEPENDENCIES_ENABLED=false` 时，页面无法开启。关闭后仍须满足运行依赖。查询沿用平台的外部源代理，独立于第三方源的域名白名单。该功能只访问下面两个固定 HTTPS 地址，不接受自定义地址或重定向。
 
 1. 从 `www.synology.com/api/support/findDownloadInfo` 查询公开产品型号和 DSM 主次版本。请求不含 NAS 主机地址、账号、序列号、设备 ID 或项目配置。服务端核对返回的系统版本与构建号，只接受与套件 ID、数字版本、架构、机型和固件匹配的正式 SPK 链接。
 2. 对匹配的 `global.synologydownload.com/download/Package/spk/` 文件发出 `HEAD`，核对状态码、文件类型和大小。无法核验的链接不参与放行。同一目标的目录与文件检查共享「服务连接与代理 → 外部套件目录」时限，上限 15 秒。每次最多发起八次文件检查，含重试。

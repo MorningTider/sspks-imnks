@@ -20,6 +20,7 @@ import com.morningtider.spk.auth.service.DatabaseAdminDetailsService;
 import com.morningtider.spk.auth.service.impl.AccountAuditServiceImpl;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.common.component.FileDownloadResponse;
+import com.morningtider.spk.platform.component.DeploymentOperations;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.platform.service.impl.PlatformSettingsServiceImpl;
@@ -319,6 +320,7 @@ public final class OfflineMvcDrill {
         SpkSigningServiceImpl.class,
         SpkSourceServiceImpl.class,
         PlatformSettingsServiceImpl.class,
+        DeploymentOperations.class,
         ResourceFetchServiceImpl.class,
         DsmArtifactIndex.class,
         FileDownloadResponse.class,

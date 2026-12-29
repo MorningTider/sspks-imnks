@@ -71,6 +71,42 @@ sequenceDiagram
 
 [配方映射](../../server/src/main/resources/mapper/build/BuildPipelineMapper.xml)的 `findStages` 保留预设标记供平台复核，`findTaskStages` 在派发时过滤 `preset:` 工具锁。Worker 按已锁定的镜像和资源边界执行该预设，不能据此获得额外公共下载权限。公共工具链使用协议 17，脚本和 BuildKit 客户端工具锁分别使用 19、20。节点支持范围见[领取能力](../operations/worker.md#领取能力)。
 
+### 镜像站登记与启用时序
+
+管理员从「工具目录 → 配置版本目录 → 新增镜像站」保存候选。只有保存接口接收镜像地址和可选 CDN 域名。检测与启用都提交已登记的站点标识、修订、模板和目标架构，服务端再读取地址。完整请求体见[接口说明](../operations/network.md#开发与集成入口)。
+
+```mermaid
+sequenceDiagram
+    participant A as 管理员
+    participant P as 平台
+    participant D as SQLite
+    participant O as OCI 镜像站
+    A->>P: 保存候选站点
+    P->>D: 检查标识和修订，写入候选
+    A->>P: 刷新列表
+    P-->>A: 返回当前选择及候选修订
+    A->>P: 检测能力
+    P->>D: 按标识读取并核对修订
+    P->>O: 按模板检查标签、架构、摘要和下载
+    P-->>A: 返回各阶段结果，保留当前选择
+    A->>P: 核验并启用
+    P->>D: 重新读取并核对修订
+    P->>O: 重新执行能力检查
+    alt 核验通过且出口未变
+        P->>D: 仅在站点修订仍相符时更新当前选择
+        D-->>P: 返回实际写入行数
+        P-->>A: 切换成功或报告修订冲突
+    else 检查失败或出口变化
+        P-->>A: 说明原因，保留当前选择
+    end
+```
+
+[站点维护服务](../../server/src/main/java/com/morningtider/spk/build/service/impl/ToolchainMirrorServiceImpl.java)在保存时检查地址格式，不联网。新增以修订 `0` 提交，每次保存后生成新的正整数修订。编辑、删除只允许操作尚未启用且修订一致的站点。标识删除后重新登记也要使用新的修订，旧页面不能沿用原检测结果。部署站点的地址由启动配置提供，检测和切换使用修订 `0`。
+
+[目录核验](../../server/src/main/java/com/morningtider/spk/build/toolchain/MirrorCatalog.java)在写入选源记录前完成网络请求。平台新增的站点只允许直连。[连接检查](../../server/src/main/java/com/morningtider/spk/build/component/PublicMirrorSockets.java)覆盖版本请求、本站匿名令牌请求和下载跳转，检查 DNS 返回的所有地址及实际套接字对端。文件请求只可跳转一次到该站点登记的精确 CDN 域名，不转发认证头。工具目录的网络出口测试遵守相同规则。
+
+[缓存范围](../../server/src/main/java/com/morningtider/spk/build/toolchain/ToolchainCache.java)包含目录主机、出口和实际代理。平台站点还包含站点修订，修改 CDN 后也要重新核验。启用站点只影响后续需要目录查询的操作。既有构建锁和镜像摘要仍受原修订约束，镜像拉取须由 Worker 独立授权。
+
 ## 支持的工具与限制
 
 | 工作目录所需的工具 | 自动目录和执行方式 |
@@ -130,7 +166,7 @@ sequenceDiagram
 在仓库根目录运行下列定向检查。服务端使用 JDK 21，Worker 使用具备 Pillow、packaging 和归档过滤能力的 Python 环境。工作台需已安装锁定依赖。
 
 ```sh
-mvn -f server/pom.xml -Dtest=ToolchainCatalogTest,ToolchainCacheTest,RegistryIndexTest,AutomaticToolchainFlowTest,WorkflowToolchainMigrationTest,ScriptToolchainFlowTest,NetworkRoutesTest test
+mvn -f server/pom.xml -Dtest=ToolchainCatalogTest,ToolchainCacheTest,ToolchainDirectoryTest,RegistryIndexTest,PublicMirrorSocketsTest,AutomaticToolchainFlowTest,WorkflowToolchainMigrationTest,ScriptToolchainFlowTest,NetworkRoutesTest test
 (cd worker && python3 -B -m unittest tests.test_network_routes tests.test_toolchain tests.test_script_tools)
 (cd web && npm run typecheck && npm test)
 python3 -B tools/docs/check-links.py

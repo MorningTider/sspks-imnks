@@ -2,6 +2,7 @@ package com.morningtider.spk.build.toolchain;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.component.PublicMirrorSockets;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
@@ -25,7 +26,7 @@ import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLException;
 import org.springframework.stereotype.Component;
 
-/** 只读 OCI 分发接口。浏览器和上游都不能指定远程主机、认证地址、仓库路径或摘要。 */
+/** 只读 OCI 分发接口。使用已登记的站点和固定仓库，查询请求不能附加任意地址。 */
 @Component
 public class RegistryIndex {
 
@@ -41,6 +42,9 @@ public class RegistryIndex {
 
     record Tag(String name, Map<String, String> versions) {}
 
+    // 目录、令牌、配置文件和镜像层下载共用同一出口约束。
+    record Transport(Proxy proxy, boolean managed) {}
+
     record Result(boolean tags,
         boolean architecture,
         boolean digest,
@@ -54,18 +58,18 @@ public class RegistryIndex {
         final String host;
         final String path;
         final String repository;
-        final Proxy proxy;
+        final Transport transport;
         final String downloadHost;
         String token;
 
         Session(String host,
             String repository,
-            Proxy proxy,
+            Transport transport,
             String downloadHost) {
             this.host = host;
             this.repository = repository;
             this.path = "https://" + host + "/v2/" + repository + "/";
-            this.proxy = proxy;
+            this.transport = transport;
             this.downloadHost = downloadHost;
         }
 
@@ -75,7 +79,7 @@ public class RegistryIndex {
 
         byte[] get(String resource, boolean sample) {
             String url = path + resource;
-            Reply reply = request(url, token, proxy, sample);
+            Reply reply = request(url, token, transport, sample);
             if (reply.status() == 401 && token == null) {
                 Matcher realm = REALM.matcher(reply.challenge() == null ? "" : reply.challenge());
                 if (!realm.find() ||
@@ -88,13 +92,13 @@ public class RegistryIndex {
                     "&scope=repository:" +
                     repository +
                     ":pull";
-                JsonNode credentials = json(ok(request(auth, null, proxy, false)));
+                JsonNode credentials = json(ok(request(auth, null, transport, false)));
                 token = credentials
                     .path("token")
                     .asText(credentials.path("access_token").asText(""));
                 if (token.length() > 16384 ||
                     !token.matches("[A-Za-z0-9._~+/=-]+")) throw TrustedToolImages.rejected(401);
-                reply = request(url, token, proxy, sample);
+                reply = request(url, token, transport, sample);
             }
             // 仅允许摘要固定的配置文件或镜像层跳一次指定 CDN。绝不携带仓库令牌。
             if (resource.startsWith("blobs/") &&
@@ -103,7 +107,7 @@ public class RegistryIndex {
                 if (next == null ||
                     downloadHost == null ||
                     !next.startsWith("https://" + downloadHost + "/")) throw TrustedToolImages.rejected(307);
-                reply = request(next, null, proxy, sample);
+                reply = request(next, null, transport, sample);
             }
             return ok(reply);
         }
@@ -116,6 +120,39 @@ public class RegistryIndex {
         List<ToolRequirement> rules,
         Proxy proxy,
         boolean probe) {
+        return check(host,
+            downloadHost,
+            template,
+            platform,
+            rules,
+            new Transport(proxy, false),
+            probe);
+    }
+
+    /** 对管理员在平台登记的站点，强制每次请求都走公网直连。 */
+    Result checkPublic(String host,
+        String downloadHost,
+        String template,
+        String platform,
+        List<ToolRequirement> rules,
+        Proxy proxy,
+        boolean probe) {
+        return check(host,
+            downloadHost,
+            template,
+            platform,
+            rules,
+            new Transport(proxy, true),
+            probe);
+    }
+
+    private Result check(String host,
+        String downloadHost,
+        String template,
+        String platform,
+        List<ToolRequirement> rules,
+        Transport transport,
+        boolean probe) {
         boolean tags = false,
             architecture = false,
             digest = false;
@@ -123,7 +160,7 @@ public class RegistryIndex {
             String image = TrustedToolImages.repository(template);
             if (image == null || !image.startsWith("docker.io/")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
             String repo = image.substring("docker.io/".length());
-            Session session = new Session(host, repo, proxy, downloadHost);
+            Session session = new Session(host, repo, transport, downloadHost);
             JsonNode listing = json(session.get("tags/list"));
             if (!repo.equals(listing.path("name").asText()) ||
                 !listing.path("tags").isArray() ||
@@ -258,23 +295,26 @@ public class RegistryIndex {
 
     private Reply request(String url,
         String token,
-        Proxy proxy,
+        Transport transport,
         boolean sample) {
         try {
-            Reply r = fetch(url, token, proxy, sample);
+            Reply r = fetch(url, token, transport, sample);
             if (r.status() != 502 && r.status() != 503 && r.status() != 504) return r;
         } catch (BuildException ex) {
             if (!TrustedToolImages.transientFailure(ex)) throw ex;
         }
-        return fetch(url, token, proxy, sample);
+        return fetch(url, token, transport, sample);
     }
 
-    Reply fetch(String url, String token, Proxy proxy, boolean sample) {
+    Reply fetch(String url, String token, Transport transport, boolean sample) {
         HttpsURLConnection connection = null;
         try {
-            connection = (HttpsURLConnection) URI.create(url)
-                .toURL()
-                .openConnection(proxy);
+            URI target = URI.create(url);
+            connection = transport.managed()
+                ? PublicMirrorSockets.openToolchain(target, transport.proxy())
+                : (HttpsURLConnection) target
+                      .toURL()
+                      .openConnection(transport.proxy());
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(8000);

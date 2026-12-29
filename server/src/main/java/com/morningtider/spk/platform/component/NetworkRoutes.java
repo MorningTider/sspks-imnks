@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.component;
 
+import com.morningtider.spk.build.component.PublicMirrorSockets;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.MirrorCatalog;
@@ -25,7 +26,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 将已保存的业务策略解析为部署授权的出口。测试只连接固定地址，浏览器仅能选择出口标识。
+ * 将已保存的业务策略解析为授权出口。检测使用业务通道固定地址或当前版本目录。
  */
 @Component
 public class NetworkRoutes {
@@ -79,8 +80,21 @@ public class NetworkRoutes {
         int attempts,
         Instant at) {}
 
+    /**
+     * 切换网络策略时保留工作台目录的公网直连边界。
+     *
+     * @param selection 新的工具目录出口标识，空值沿用部署设置
+     */
+    public void validateToolchain(String selection) {
+        proxies.resolve(selection, null);
+        if (catalog.usesManagedSite() &&
+            !"@direct".equals(selection) &&
+            (selection != null || !catalogDefault.isBlank())) throw new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT);
+    }
+
     /** 工具链目录在每次请求时重读策略。 */
     public Proxy toolchain(Proxy fallback) {
+        if (!settings.operations().toolchainPublicEnabled()) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
         return proxies.resolve(settings.automation().services().toolchainProxy(),
             fallback);
     }
@@ -121,23 +135,32 @@ public class NetworkRoutes {
     private boolean current(Check check) {
         if (check.kind() != Kind.toolchain) return true;
         try {
-            return check.target().equals(catalog.origin());
+            return check.target().equals(catalog.current().host());
         } catch (BuildException revoked) {
             // 撤销目录授权后仍须能打开设置页并改选出口。
             return false;
         }
     }
 
-    private String target(Test test) {
+    private record Target(String host, boolean managed) {
+        Target(String host) {
+            this(host, false);
+        }
+    }
+
+    private Target target(Test test) {
         return switch (test.kind()) {
-            case git -> "github.com";
-            case github -> "api.github.com";
-            case toolchain -> catalog.origin();
-            case docker -> test.selection() == null
-                ? "registry-1.docker.io"
-                : proxies.mirror(test.selection());
-            case dependency -> "registry.npmjs.org";
-            case external -> externalHosts.split(",", -1)[0].strip();
+            case git -> new Target("github.com");
+            case github -> new Target("api.github.com");
+            case toolchain -> {
+                MirrorCatalog.Endpoint endpoint = catalog.current();
+                yield new Target(endpoint.host(), endpoint.managed());
+            }
+            case docker -> new Target(test.selection() == null
+                    ? "registry-1.docker.io"
+                    : proxies.mirror(test.selection()));
+            case dependency -> new Target("registry.npmjs.org");
+            case external -> new Target(externalHosts.split(",", -1)[0].strip());
         };
     }
 
@@ -177,7 +200,8 @@ public class NetworkRoutes {
     /** 真实 HTTPS 检测，只对瞬时失败重试一次。Docker 401 只代表服务可达。 */
     public Check probe(Test test) {
         long started = System.nanoTime();
-        String host = target(test);
+        Target target = target(test);
+        String host = target.host();
         Proxy proxy = route(test);
         int attempts = 0;
         String result = "未登记第三方目录主机";
@@ -196,7 +220,7 @@ public class NetworkRoutes {
                 attempts++;
                 status = null;
                 try {
-                    status = connect(uri, proxy);
+                    status = connect(uri, proxy, target.managed());
                     if (status >= 200 && status < 300) result = "可达";
                     else if (status == 401 || status == 403 || status == 407) result = "可达，需核对授权";
                     else if (status == 429) result = "请求受限，请稍后重试";
@@ -228,10 +252,12 @@ public class NetworkRoutes {
         return check;
     }
 
-    int connect(URI uri, Proxy proxy) throws IOException {
-        HttpsURLConnection connection = (HttpsURLConnection) (proxy == null
-                ? uri.toURL().openConnection()
-                : uri.toURL().openConnection(proxy));
+    int connect(URI uri, Proxy proxy, boolean managed) throws IOException {
+        HttpsURLConnection connection = managed
+            ? PublicMirrorSockets.openToolchain(uri, proxy)
+            : (HttpsURLConnection) (proxy == null
+                  ? uri.toURL().openConnection()
+                  : uri.toURL().openConnection(proxy));
         try {
             connection.setConnectTimeout(3000);
             connection.setReadTimeout(3000);

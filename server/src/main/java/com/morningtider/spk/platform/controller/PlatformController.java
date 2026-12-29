@@ -15,6 +15,7 @@ import com.morningtider.spk.platform.component.PlatformSchedules;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
 import com.morningtider.spk.platform.dto.PolicyRevision;
 import com.morningtider.spk.platform.dto.RuntimePolicy;
@@ -29,6 +30,7 @@ import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import java.security.Principal;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.transaction.annotation.Transactional;
@@ -95,6 +97,8 @@ public class PlatformController {
     /** 测试所选业务及出口，不保存策略，不接收请求地址或凭证。 */
     @PostMapping("/admin/platform/settings/network/probe")
     public Result<Check> probeNetwork(@Valid @RequestBody Test test) {
+        if (test.kind() == NetworkRoutes.Kind.toolchain &&
+            !platformSettingsService.operations().toolchainPublicEnabled()) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
         return ResultUtils.success(routes.probe(test));
     }
 
@@ -170,7 +174,8 @@ public class PlatformController {
                         new Registration(item.origin(),
                             item.version(),
                             item.ciphertext() != null))
-                    .toList()));
+                    .toList(),
+                platformSettingsService.operationLimits()));
     }
 
     /** 只提供脱敏的镜像绑定。 */
@@ -180,7 +185,8 @@ public class PlatformController {
         boolean proxy,
         boolean allowManaged,
         boolean canEncrypt,
-        List<Registration> managed) {}
+        List<Registration> managed,
+        OperationsPolicy operations) {}
 
     /**
      * 读取静态校验默认值和根据设备快照推断的构建架构。
@@ -226,7 +232,10 @@ public class PlatformController {
         }
         proxies.resolve(settings.services().gitProxy(), null);
         proxies.resolve(settings.services().githubProxy(), null);
-        proxies.resolve(settings.services().toolchainProxy(), null);
+        if (!Objects.equals(settings.services().toolchainProxy(),
+                platformSettingsService.automation().services().toolchainProxy())) {
+            routes.validateToolchain(settings.services().toolchainProxy());
+        }
         if (settings.services().imageMirror() != null) proxies.mirror(settings.services().imageMirror());
         proxies.resolve(settings.services().dependencyProxy(), null);
         proxies.resolve(settings.services().externalProxy(), null);

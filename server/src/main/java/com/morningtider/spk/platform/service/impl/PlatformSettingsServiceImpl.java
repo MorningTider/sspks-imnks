@@ -7,9 +7,11 @@ import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.device.mapper.DeviceMapper;
+import com.morningtider.spk.platform.component.DeploymentOperations;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
 import com.morningtider.spk.platform.dto.PlatformSettingsDto;
 import com.morningtider.spk.platform.dto.PolicyRevision;
 import com.morningtider.spk.platform.dto.RuntimePolicy.WarningLimits;
@@ -50,6 +52,9 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
 
     @Resource
     private MultipartProperties multipartProperties;
+
+    @Resource
+    private DeploymentOperations deployment;
 
     @Resource
     private GitFetchSettingsMapper gitFetchSettingsMapper;
@@ -130,6 +135,16 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     }
 
     @Override
+    public OperationsPolicy operationLimits() {
+        return deployment.limits();
+    }
+
+    @Override
+    public OperationsPolicy operations() {
+        return automation().operations().effective(operationLimits());
+    }
+
+    @Override
     public List<PolicyRevision> revisions() {
         return automationSettings.revisions();
     }
@@ -154,12 +169,20 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     @Override
     @Transactional
     public void saveAutomation(AutomationSettings settings, String operator) {
+        AutomationSettings previous = automation();
+        AutomationSettings updated = settings.atRevision(settings.revision() + 1,
+            previous);
+        if (!updated
+                .operations()
+                .permitted(operationLimits(), previous.operations())) {
+            throw new BuildException(BuildErrorCode.BUILD_OPERATIONS_LIMIT);
+        }
         String credential = settings.services().githubCredentialId();
         if (credential != null) {
             gitCredentials.resolveGithubApi(credential);
         }
         try {
-            String snapshot = mapper.writeValueAsString(settings.atRevision(settings.revision() + 1, automation()));
+            String snapshot = mapper.writeValueAsString(updated);
             if (automationSettings.append(settings.revision(), snapshot) != 1) {
                 throw new BuildException(BuildErrorCode.BUILD_POLICY_CONFLICT);
             }

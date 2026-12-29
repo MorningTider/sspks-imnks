@@ -8,6 +8,11 @@ import com.morningtider.spk.platform.dto.PlatformWebhookStatusDto;
  */
 public interface PlatformWebhookService {
     /**
+     * 按当前通道投递已到期的平台事件。
+     */
+    void deliverPending();
+
+    /**
      * 仅为已配置并订阅该类别的接收方登记通知。
      *
      * @param event 对外事件摘要

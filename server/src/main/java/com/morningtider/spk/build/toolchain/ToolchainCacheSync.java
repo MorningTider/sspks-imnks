@@ -3,6 +3,7 @@ package com.morningtider.spk.build.toolchain;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.ToolchainCache.Entry;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Query;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import java.util.HashSet;
@@ -50,7 +51,9 @@ public class ToolchainCacheSync {
      * @return 可查询的条目数、过期策略与最近一次同步状态
      */
     public Status status() {
-        List<Entry> rows = cache.entries(catalog.overview().automaticTemplates());
+        OperationsPolicy policy = cache.policy();
+        List<Entry> rows = cache.entries(catalog.overview().automaticTemplates(),
+            policy);
         long fresh = rows
             .stream()
             .filter(e -> "FRESH".equals(e.verification().state()))
@@ -62,8 +65,8 @@ public class ToolchainCacheSync {
         return new Status(rows.size(),
             fresh,
             stale,
-            cache.offlineHours(),
-            cache.ttlMinutes(),
+            policy.toolchainOfflineHours(),
+            policy.toolchainCacheMinutes(),
             cache.route(),
             rows.isEmpty() ? null : rows.getLast().verification().verifiedAt(),
             syncing.get(),
@@ -101,7 +104,7 @@ public class ToolchainCacheSync {
     void synchronize(boolean manual) {
         cache.retryRevocations();
         List<String> templates = catalog.overview().automaticTemplates();
-        List<Entry> entries = cache.entries(templates);
+        List<Entry> entries = cache.entries(templates, cache.policy());
         List<Query> queries = entries
             .stream()
             .filter(entry -> manual || !"FRESH".equals(entry.verification().state()))

@@ -11,6 +11,7 @@ import {
     type ToolchainPlatform,
 } from "../api/toolchainResolution";
 
+import ToolchainMirrorEditor from "./ToolchainMirrorEditor.vue";
 import RefreshInterval from "./RefreshInterval.vue";
 import { usePolling, useRefreshInterval } from "../utils/useRefreshInterval";
 
@@ -31,6 +32,8 @@ const report = ref<SourceReport>();
 const failure = ref("");
 const notice = ref("");
 const pending = ref(false);
+const checking = ref("");
+const editor = ref<InstanceType<typeof ToolchainMirrorEditor>>();
 const official = "@official";
 const sourcePanel = ref<HTMLDetailsElement>();
 function showSources() {
@@ -44,10 +47,38 @@ const active = computed(() =>
         ? "hub.docker.com"
         : (sources.value?.mirrors[sources.value.selected] ?? "来源未授权"),
 );
-const enabled = computed(
-    () =>
-        props.automatic.includes(props.template) && props.template !== "dotnet",
+const managed = computed(() =>
+    sources.value?.managed?.find((item) => item.id === selected.value),
 );
+const current = computed(() => selected.value === sources.value?.selected);
+const templates = computed(() =>
+    props.automatic.filter((item) => item !== "dotnet"),
+);
+function defaultTemplate() {
+    return templates.value.includes(props.template)
+        ? props.template
+        : (templates.value[0] ?? "");
+}
+// 核验可独立于上方预览进行，切换核验目标不重置预览中的版本约束。
+const probeTemplate = ref(defaultTemplate());
+const probePlatform = ref(props.platform);
+watch([() => props.template, templates], () => {
+    probeTemplate.value = defaultTemplate();
+});
+watch(
+    () => props.platform,
+    (value) => {
+        probePlatform.value = value;
+    },
+);
+const blocked = computed(() => {
+    if (selected.value === official) return "";
+    if (!probeTemplate.value)
+        return "当前没有可检测的 Docker Hub 模板。请先启用公开查询。";
+    if (managed.value && status.value?.route !== "direct")
+        return "平台添加的镜像站仅支持直连。请在「配置网络」将工具版本目录出口切换为直连。";
+    return "";
+});
 const stages = [
     ["tags", "版本标签"],
     ["architecture", "目标架构"],
@@ -55,7 +86,13 @@ const stages = [
     ["download", "配置与镜像层下载"],
 ] as const;
 watch(
-    () => [selected.value, props.template, props.platform],
+    [
+        selected,
+        probeTemplate,
+        probePlatform,
+        () => managed.value?.revision,
+        () => status.value?.route,
+    ],
     () => {
         report.value = undefined;
         notice.value = failure.value = "";
@@ -67,8 +104,8 @@ usePolling(
     computed(() => (status.value?.syncing ? seconds.value : 0)),
     () => load(),
 );
-async function load(sync = false) {
-    if (pending.value) return;
+async function load(sync = false, preferred?: string) {
+    if (pending.value || editor.value?.visible) return;
     pending.value = true;
     failure.value = "";
     try {
@@ -78,15 +115,17 @@ async function load(sync = false) {
         ]);
         if (!summary || !options) throw new Error("无法读取工具目录状态。");
         status.value = summary;
-        if (
-            sources.value &&
-            sources.value.selected !== options.selected &&
-            !notice.value
-        )
-            emit("changed");
-        if (!sources.value || sources.value.selected !== options.selected)
-            selected.value = options.selected;
+        const previous = sources.value;
         sources.value = options;
+        const changed = previous && previous.selected !== options.selected;
+        if (changed) emit("changed");
+        const choice =
+            preferred ??
+            (!previous || changed ? options.selected : selected.value);
+        selected.value =
+            Object.hasOwn(options.mirrors, choice) || choice === official
+                ? choice
+                : official;
         emit("context", active.value, routeLabel(summary.route));
     } catch (e) {
         failure.value = e instanceof Error ? e.message : "读取目录状态失败";
@@ -94,33 +133,55 @@ async function load(sync = false) {
         pending.value = false;
     }
 }
+async function saved(id?: string) {
+    report.value = undefined;
+    await load(false, id ?? sources.value?.selected);
+    notice.value = id
+        ? "已保存镜像站 " + id + "，当前版本目录保持不变。"
+        : "已删除镜像站。";
+}
 async function verify(apply: boolean) {
-    if (pending.value) return;
+    if (pending.value || blocked.value || (apply && current.value)) return;
     const id = selected.value;
-    const template = props.template;
-    const target = props.platform;
+    const template = probeTemplate.value;
+    const target = probePlatform.value;
+    checking.value =
+        id === official
+            ? "正在恢复官方目录…"
+            : apply
+              ? "正在核验镜像站，通过后将启用…"
+              : "正在检测镜像站能力…";
     pending.value = true;
     failure.value = notice.value = "";
     report.value = undefined;
     try {
-        const result = await checkSource(id, template, target, apply);
+        const result = await checkSource(
+            id,
+            template,
+            target,
+            apply,
+            managed.value?.revision ?? 0,
+        );
         if (!result) throw new Error("没有收到目录检测结果");
         if (
-            template === props.template &&
-            target === props.platform &&
+            template === probeTemplate.value &&
+            target === probePlatform.value &&
             id !== official
         )
             report.value = result;
-        if (apply && !result.failure) {
+        if (apply && !result.failure && (id === official || result.download)) {
+            // 切换已经完成，即使随后的状态读取失败，也要清除上个来源的预览。
+            if (sources.value) sources.value.selected = id;
+            emit("changed");
             notice.value =
                 "版本目录已切换，请重新预览。已保存的流水线不会被改写。";
-            emit("changed");
         }
     } catch (e) {
         failure.value = e instanceof Error ? e.message : "目录检查失败";
     } finally {
         pending.value = false;
-        if ((apply && notice.value) || status.value?.syncing) await load();
+        checking.value = "";
+        if (apply && notice.value) await load();
     }
 }
 function time(value: number | null) {
@@ -210,18 +271,11 @@ defineExpose({ load, showSources });
                 }}
             </p>
             <details ref="sourcePanel">
-                <summary>检测与切换镜像源</summary>
-                <p class="muted">
-                    目录决定版本对应的摘要，镜像拉取出口单独配置。检测读取标签、多架构清单、配置文件并试读最小镜像层。超过
-                    8 MiB 的层只读前 64 KiB，完整镜像由 Worker
-                    拉取核验。只可选择部署授权的来源。
-                </p>
+                <summary>镜像站管理</summary>
                 <div class="controls">
-                    <label
-                        >Docker 版本目录<select
-                            v-model="selected"
-                            :disabled="pending"
-                        >
+                    <label class="host"
+                        >Docker 版本目录
+                        <select v-model="selected" :disabled="pending">
                             <option :value="official">
                                 官方 · hub.docker.com
                             </option>
@@ -232,66 +286,114 @@ defineExpose({ load, showSources });
                             >
                                 {{ id }} · {{ host }}
                             </option>
-                        </select></label
-                    >
+                        </select>
+                    </label>
                     <button
                         type="button"
-                        v-if="selected !== official"
+                        :disabled="pending"
+                        @click="editor?.start()"
+                    >
+                        新增镜像站
+                    </button>
+                    <template v-if="managed && !current">
+                        <button
+                            type="button"
+                            class="secondary"
+                            :disabled="pending"
+                            @click="editor?.start(managed)"
+                        >
+                            编辑镜像站
+                        </button>
+                        <button
+                            type="button"
+                            class="secondary danger-action"
+                            :disabled="pending"
+                            @click="editor?.start(managed, true)"
+                        >
+                            删除镜像站
+                        </button>
+                    </template>
+                    <button
+                        v-if="selected === official && !current"
+                        type="button"
                         class="secondary"
-                        :disabled="pending || !enabled"
+                        :disabled="pending"
+                        @click="verify(true)"
+                    >
+                        恢复官方目录
+                    </button>
+                </div>
+                <p class="source">
+                    <strong>{{ current ? "使用中" : "未启用" }}</strong>
+                    <template v-if="selected === official"
+                        >Docker Hub 官方目录</template
+                    >
+                    <template v-else-if="managed">
+                        平台管理 · 仅直连
+                        <span v-if="managed.cdn"
+                            >下载 CDN · {{ managed.cdn }}</span
+                        >
+                        <span v-if="current"
+                            >切换至其他目录后可编辑或删除。</span
+                        >
+                    </template>
+                    <template v-else
+                        >部署配置 · 只读，可新增其他镜像站。</template
+                    >
+                </p>
+                <p v-if="!Object.keys(sources.mirrors).length" class="muted">
+                    点击「新增镜像站」填写地址，保存后即可核验，无需重启平台。
+                </p>
+                <div v-if="selected !== official" class="controls probe">
+                    <label
+                        >检测模板
+                        <select
+                            v-model="probeTemplate"
+                            :disabled="pending || !templates.length"
+                        >
+                            <option v-if="!templates.length" value="">
+                                暂无可用模板
+                            </option>
+                            <option
+                                v-for="item in templates"
+                                :key="item"
+                                :value="item"
+                            >
+                                {{ item }}
+                            </option>
+                        </select>
+                    </label>
+                    <label
+                        >检测架构
+                        <select v-model="probePlatform" :disabled="pending">
+                            <option value="linux/amd64">
+                                x86_64 · linux/amd64
+                            </option>
+                            <option value="linux/arm64">
+                                ARM64 · linux/arm64
+                            </option>
+                        </select>
+                    </label>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="pending || !!blocked"
                         @click="verify(false)"
                     >
                         检测能力
                     </button>
                     <button
                         type="button"
-                        :disabled="
-                            pending ||
-                            selected === sources.selected ||
-                            (selected !== official && !enabled)
-                        "
+                        v-if="!current"
+                        :disabled="pending || !!blocked"
                         @click="verify(true)"
                     >
-                        {{
-                            selected === official
-                                ? "恢复官方目录"
-                                : "核验并启用"
-                        }}
+                        核验并启用
                     </button>
                 </div>
-                <p v-if="selected !== official" class="muted">
-                    {{
-                        enabled
-                            ? "按上方 " +
-                              template +
-                              " · " +
-                              platform +
-                              " 核验。"
-                            : "请先选择支持公开查询的 Docker 模板和目标架构。"
-                    }}
+                <p v-if="blocked || checking" role="status">
+                    {{ blocked || checking }}
                 </p>
-                <p
-                    v-else-if="!Object.keys(sources.mirrors).length"
-                    class="muted"
-                >
-                    目前只有官方目录。请按下方说明登记可直连的镜像站。
-                </p>
-                <details class="registration">
-                    <summary>如何登记镜像站（SPK_TOOLCHAIN_MIRRORS）</summary>
-                    <p>
-                        在平台的启动环境中登记可信 HTTPS 主机。Mac
-                        单机版使用安装目录下的 <code>config.env</code>，每行以
-                        <code>export</code> 开头。以下域名仅作示例。
-                    </p>
-                    <pre>
-export SPK_TOOLCHAIN_MIRRORS=edge=https://registry.example.org
-export SPK_TOOLCHAIN_CDN_HOSTS=edge=cdn.example.org</pre>
-                    <p>
-                        多站用逗号分隔。只有文件下载跳转时才填写对应的 CDN
-                        域名。重启平台后，选择模板、架构和镜像站，点击「检测能力」，通过后再「核验并启用」。切换版本目录不会修改
-                        Docker 引擎配置。
-                    </p>
-                </details>
                 <div v-if="report" class="stages" role="status">
                     <span v-for="([key, title], i) in stages" :key="key"
                         >{{ title }} ·
@@ -307,6 +409,11 @@ export SPK_TOOLCHAIN_CDN_HOSTS=edge=cdn.example.org</pre>
                 <p v-if="report?.failure" class="error" role="alert">
                     {{ report.failure }}
                 </p>
+                <p class="muted">
+                    版本目录提供镜像标签和摘要。检测时仅读取镜像层样本，Worker
+                    的镜像拉取地址需单独配置。
+                </p>
+                <ToolchainMirrorEditor ref="editor" @saved="saved" />
             </details>
         </template>
         <p role="alert" class="error" v-if="failure">{{ failure }}</p>
@@ -326,7 +433,7 @@ export SPK_TOOLCHAIN_CDN_HOSTS=edge=cdn.example.org</pre>
 dl {
     display: grid;
     gap: 16px;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
     background: var(--soft, #f2f8f7);
     border-radius: 8px;
     padding: 16px;
@@ -339,7 +446,10 @@ dd {
     font-weight: 650;
     padding-top: 6px;
 }
+.directory .bar,
+.directory .links,
 .controls,
+.source,
 .stages {
     display: flex;
     flex-wrap: wrap;
@@ -347,9 +457,53 @@ dd {
     gap: 12px;
     margin: 12px 0;
 }
+.directory .bar,
+.directory .links {
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+}
+.directory .bar {
+    justify-content: space-between;
+}
 .controls label {
+    display: grid;
+    gap: 6px;
     min-width: 0;
-    max-width: 100%;
+    width: min(100%, 13rem);
+}
+.controls .host {
+    width: min(100%, 28rem);
+}
+.directory .source {
+    font-size: 14px;
+    margin-bottom: 12px;
+    align-items: center;
+    gap: 8px;
+}
+.source strong {
+    color: var(--admin-accent);
+}
+
+.probe {
+    border-top: 1px solid var(--admin-border);
+    padding-top: 16px;
+}
+@media (max-width: 540px) {
+    .directory .links {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        width: 100%;
+    }
+    .directory .links :deep(label) {
+        grid-column: 1/-1;
+    }
+    .controls {
+        gap: 8px;
+    }
+    .controls label {
+        width: 100%;
+    }
 }
 .stages span {
     padding: 6px;
@@ -363,15 +517,5 @@ details summary {
 .directory details {
     scroll-margin-top: 80px;
     min-width: 0;
-}
-.registration {
-    padding: 12px;
-    background: var(--soft, #f2f8f7);
-    border-radius: 8px;
-    margin: 12px 0;
-}
-.registration pre {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
 }
 </style>

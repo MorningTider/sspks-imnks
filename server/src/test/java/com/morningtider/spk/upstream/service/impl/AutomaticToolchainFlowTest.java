@@ -237,6 +237,7 @@ class AutomaticToolchainFlowTest {
                 null,
                 null,
                 null,
+                null,
                 null),
             "tester");
     }

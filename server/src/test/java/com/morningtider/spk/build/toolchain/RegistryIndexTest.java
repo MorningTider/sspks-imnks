@@ -4,9 +4,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.ToolchainOriginMapper;
 import com.morningtider.spk.platform.component.DeploymentProxies;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -60,7 +62,12 @@ class RegistryIndexTest {
         String manifest = base + "manifests/" + sha(child);
         RegistryIndex index = new RegistryIndex() {
             @Override
-            Reply fetch(String url, String token, Proxy proxy, boolean sample) {
+            Reply fetch(String url,
+                String token,
+                Transport transport,
+                boolean sample) {
+                assertEquals("managed".equals(fault), transport.managed());
+                assertSame(Proxy.NO_PROXY, transport.proxy());
                 if (url.equals(layerBlob)) return new Reply(200,
                     null,
                     null,
@@ -111,6 +118,36 @@ class RegistryIndexTest {
         };
         ReflectionTestUtils.setField(index, "mapper", json);
         return index;
+    }
+
+    @Test
+    void managedSiteKeepsPublicTransportForTokenManifestConfigLayerAndCdn() throws Exception {
+        RegistryIndex.Result result = source("golang",
+            "1.22.8",
+            "managed").checkPublic(HOST, CDN, "go", TARGET, List.of(), Proxy.NO_PROXY, true);
+        assertTrue(result.download());
+        assertEquals("1.22.8", result.candidate().tag());
+    }
+
+    @Test
+    void managedSitesRefuseProxyAndPrivateAddressesBeforeReadingTags() {
+        RegistryIndex index = new RegistryIndex();
+        Proxy proxy = new Proxy(Proxy.Type.HTTP,
+            InetSocketAddress.createUnresolved("gateway.example", 8080));
+        BuildException denied = assertThrows(BuildException.class, () ->
+            index.checkPublic(HOST, CDN, "npm", TARGET, List.of(), proxy, false));
+        assertEquals(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT.getCode(),
+            denied.getErrorCode());
+        RegistryIndex.Result result = index.checkPublic("localhost",
+            CDN,
+            "npm",
+            TARGET,
+            List.of(),
+            Proxy.NO_PROXY,
+            true);
+        assertFalse(result.tags());
+        assertEquals(new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_ADDRESS).getMessage(),
+            result.failure());
     }
 
     @Test

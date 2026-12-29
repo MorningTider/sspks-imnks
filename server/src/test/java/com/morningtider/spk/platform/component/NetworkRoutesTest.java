@@ -13,6 +13,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
+import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.MirrorCatalog;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
@@ -36,6 +37,28 @@ class NetworkRoutesTest {
         return proxies;
     }
 
+    private MirrorCatalog.Endpoint endpoint(String host, boolean managed) {
+        return new MirrorCatalog.Endpoint(host, null, managed ? 1 : 0);
+    }
+
+    @Test
+    void publicCatalogProbeRejectsProxyAndPrivateDestination() {
+        NetworkRoutes routes = new NetworkRoutes();
+        MirrorCatalog catalog = mock(MirrorCatalog.class);
+        when(catalog.current()).thenReturn(endpoint("localhost", true));
+        ReflectionTestUtils.setField(routes, "catalog", catalog);
+        ReflectionTestUtils.setField(routes, "proxies", registered(""));
+        BuildException proxy = assertThrows(BuildException.class, () ->
+            routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.toolchain, "gateway")));
+        assertEquals(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT.getCode(),
+            proxy.getErrorCode());
+        BuildException direct = assertThrows(BuildException.class, () ->
+            routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.toolchain, "@direct")));
+        assertEquals(BuildErrorCode.TOOLCHAIN_PUBLIC_ADDRESS.getCode(),
+            direct.getErrorCode());
+        assertTrue(routes.recent().isEmpty());
+    }
+
     @Test
     void routesOnlyUseDeploymentEndpointsAndRetryTransientErrors() {
         DeploymentProxies proxies = registered("mirror=https://mirror.example");
@@ -43,7 +66,10 @@ class NetworkRoutesTest {
             int calls;
 
             @Override
-            int connect(URI uri, Proxy proxy) throws SSLException {
+            int connect(URI uri,
+                Proxy proxy,
+                boolean managed) throws SSLException {
+                assertFalse(managed);
                 assertEquals("https", uri.getScheme());
                 return switch (uri.getHost()) {
                     case "hub.docker.com" -> {
@@ -65,7 +91,7 @@ class NetworkRoutesTest {
         };
         ReflectionTestUtils.setField(routes, "proxies", proxies);
         MirrorCatalog catalog = mock(MirrorCatalog.class);
-        when(catalog.origin()).thenReturn("hub.docker.com");
+        when(catalog.current()).thenReturn(endpoint("hub.docker.com", false));
         ReflectionTestUtils.setField(routes, "catalog", catalog);
         NetworkRoutes.Check check = routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.toolchain, "gateway"));
         assertEquals(2, check.attempts());
@@ -96,7 +122,8 @@ class NetworkRoutesTest {
     void checksTheSelectedVersionDirectoryAndHidesPreviousOriginResult() {
         NetworkRoutes routes = new NetworkRoutes() {
             @Override
-            int connect(URI uri, Proxy proxy) {
+            int connect(URI uri, Proxy proxy, boolean managed) {
+                assertFalse(managed);
                 assertEquals("https://mirror.example/v2/library/golang/tags/list",
                     uri.toString());
                 assertSame(Proxy.NO_PROXY, proxy);
@@ -104,7 +131,7 @@ class NetworkRoutesTest {
             }
         };
         MirrorCatalog catalog = mock(MirrorCatalog.class);
-        when(catalog.origin()).thenReturn("mirror.example");
+        when(catalog.current()).thenReturn(endpoint("mirror.example", false));
         ReflectionTestUtils.setField(routes, "catalog", catalog);
         ReflectionTestUtils.setField(routes,
             "proxies",
@@ -112,7 +139,7 @@ class NetworkRoutesTest {
         NetworkRoutes.Check result = routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.toolchain, "@direct"));
         assertEquals("mirror.example", result.target());
         assertEquals(1, routes.recent().size());
-        when(catalog.origin()).thenReturn("hub.docker.com");
+        when(catalog.current()).thenReturn(endpoint("hub.docker.com", false));
         assertTrue(routes.recent().isEmpty());
     }
 

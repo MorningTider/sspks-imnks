@@ -54,7 +54,11 @@ public class TrustedToolImages {
         Map.entry("composer", "php"),
         Map.entry("cmake", "gcc"));
 
-    record Access(String origin, String route, Proxy proxy) {}
+    record Access(String origin, String route, Proxy proxy, long revision) {
+        Access(String origin, String route, Proxy proxy) {
+            this(origin, route, proxy, 0);
+        }
+    }
 
     private record Lookup(Access access, Map<String, JsonNode> responses) {}
 
@@ -96,11 +100,6 @@ public class TrustedToolImages {
     @Resource
     private MirrorCatalog mirrors;
 
-    String catalogOrigin(String template) {
-        if ("dotnet".equals(template)) return "mcr.microsoft.com";
-        return mirrors.origin();
-    }
-
     private static String prefix(List<ToolRequirement> rules, String tool) {
         for (ToolRequirement rule : rules) {
             if (!tool.equals(rule.tool())) continue;
@@ -118,8 +117,7 @@ public class TrustedToolImages {
         if (repo == null) return List.of();
         String primary = tool(template);
         if (mirrors != null && !"hub.docker.com".equals(currentOrigin())) {
-            return mirrors.resolve(currentOrigin(),
-                currentProxy(),
+            return mirrors.resolve(lookup.get().access(),
                 template,
                 platform,
                 rules);
@@ -349,7 +347,15 @@ public class TrustedToolImages {
     }
 
     Access access(String template) {
-        return routeForOrigin(catalogOrigin(template));
+        if ("dotnet".equals(template)) return routeForOrigin("mcr.microsoft.com");
+        MirrorCatalog.Endpoint endpoint = mirrors.current();
+        Access access = routeForOrigin(endpoint.host());
+        if (!endpoint.managed()) return access;
+        if (access.proxy() != Proxy.NO_PROXY) throw new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT);
+        return new Access(access.origin(),
+            access.route(),
+            access.proxy(),
+            endpoint.revision());
     }
 
     Access routeForOrigin(String origin) {

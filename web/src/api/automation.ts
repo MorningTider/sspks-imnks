@@ -16,7 +16,22 @@ export interface MirrorRegistration {
     authenticated: boolean;
 }
 
+export interface OperationLimits {
+    toolchainCacheMinutes: number;
+    toolchainOfflineHours: number;
+    toolchainPublicEnabled: boolean;
+    synologyDependenciesEnabled: boolean;
+    imageArchiveBytes: number;
+    dependencyUploadBytes: number;
+    warningPollMs: number;
+    webhookPollMs: number;
+}
+export type OperationsPolicy = {
+    [K in keyof OperationLimits]: OperationLimits[K] | null;
+};
+
 export interface Limits {
+    operations: OperationLimits;
     buildSeconds: number;
     registries: string[];
     mirrors: { origin: string; authenticated: boolean }[];
@@ -138,6 +153,7 @@ export interface Automation extends ResourceScheduling {
     environments: Environment[];
     runtime: Runtime;
     services: ServicePolicy;
+    operations: OperationsPolicy;
 }
 
 export const automationUrl = "/api/admin/platform/settings/automation";

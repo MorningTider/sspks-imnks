@@ -17,7 +17,7 @@ import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Query;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
-import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.OperationFixtures;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import java.net.Proxy;
 import java.util.List;
@@ -33,6 +33,7 @@ class ToolchainCatalogTest {
     private static final String PLATFORM = "linux/amd64";
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private final ObjectMapper mapper = new ObjectMapper();
+    private final PlatformSettingsService settings = OperationFixtures.settings(1024L * 1024);
     private final ToolchainCatalog catalog = new ToolchainCatalog();
     private final BuildImageService registries = mock(BuildImageService.class);
     private int requests;
@@ -57,12 +58,9 @@ class ToolchainCatalogTest {
 
     @BeforeEach
     void setup() {
-        PlatformSettingsService settings = mock(PlatformSettingsService.class);
-        when(settings.automation()).thenReturn(AutomationSettings.defaults());
         when(registries.registries()).thenReturn(Set.of());
         ReflectionTestUtils.setField(catalog, "settings", settings);
         ReflectionTestUtils.setField(catalog, "registries", registries);
-        ReflectionTestUtils.setField(catalog, "publicEnabled", true);
         TrustedToolImages images = new TrustedToolImages() {
             @Override
             Access access(String template) {
@@ -176,6 +174,7 @@ class ToolchainCatalogTest {
         ToolchainCache cache = new ToolchainCache();
         ReflectionTestUtils.setField(cache, "images", images);
         ReflectionTestUtils.setField(cache, "json", mapper);
+        ReflectionTestUtils.setField(cache, "settings", settings);
         ReflectionTestUtils.setField(cache,
             "records",
             mock(ToolchainCacheMapper.class));

@@ -2,6 +2,8 @@ package com.morningtider.spk.build.component;
 
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
+import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -26,8 +28,8 @@ public class BuildImageArchiveStore {
     @Value("${SPK_BUILD_IMAGE_ARCHIVES:}")
     private String directory;
 
-    @Value("${SPK_BUILD_IMAGE_ARCHIVE_BYTES:1073741824}")
-    private long maxBytes;
+    @Resource
+    private PlatformSettingsService settings;
 
     /**
      * 判断是否配置离线归档目录。
@@ -39,12 +41,12 @@ public class BuildImageArchiveStore {
     }
 
     /**
-     * 读取部署的文件大小限制。
+     * 读取当前生效的镜像文件大小限制。
      *
      * @return 上限字节数
      */
     public long maxBytes() {
-        return maxBytes;
+        return settings.operations().imageArchiveBytes();
     }
 
     /**
@@ -83,7 +85,7 @@ public class BuildImageArchiveStore {
         if (!isImageId(image) || size < 1024 || size % 512 != 0) {
             throw new BuildException(BuildErrorCode.BUILD_IMAGE_ARCHIVE_INVALID);
         }
-        if (size > maxBytes) {
+        if (size > maxBytes()) {
             throw new BuildException(BuildErrorCode.BUILD_IMAGE_ARCHIVE_TOO_LARGE);
         }
         Path root = Path.of(directory);

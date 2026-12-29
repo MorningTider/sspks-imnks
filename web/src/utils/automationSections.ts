@@ -10,6 +10,7 @@ export const automationSections = {
     discovery: "定时检查与发现",
     budgets: "AI 计费与预算",
     presets: "环境预设",
+    catalogPolicy: "目录与上传设置",
 } as const;
 
 export type AutomationSection = keyof typeof automationSections;
@@ -31,6 +32,24 @@ export function mergeSection(
         runtime: { ...current.runtime },
         services: { ...current.services },
     };
+    if (edited.operations && current.operations) {
+        const fields =
+            section === "monitoring"
+                ? pick(edited.operations, "warningPollMs", "webhookPollMs")
+                : section === "publishing"
+                  ? pick(edited.operations, "synologyDependenciesEnabled")
+                  : section === "catalogPolicy"
+                    ? pick(
+                          edited.operations,
+                          "toolchainCacheMinutes",
+                          "toolchainOfflineHours",
+                          "toolchainPublicEnabled",
+                          "imageArchiveBytes",
+                          "dependencyUploadBytes",
+                      )
+                    : {};
+        merged.operations = { ...current.operations, ...fields };
+    }
     switch (section) {
         case "workers":
             Object.assign(

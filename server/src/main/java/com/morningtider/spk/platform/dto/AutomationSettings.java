@@ -30,7 +30,8 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
     @Min(1) @Max(16) Integer maxBuildsPerHost,
     @Min(50) @Max(100) Integer cpuPressurePercent,
     @Min(256) @Max(65536) Integer memoryHeadroomMiB,
-    @Min(128) @Max(65536) Integer dockerHeadroomMiB) {
+    @Min(128) @Max(65536) Integer dockerHeadroomMiB,
+    @Valid OperationsPolicy operations) {
     /** 兼容升级前尚未配置运行参数的策略。 */
     public AutomationSettings {
         if (maxConcurrentBuilds == null) maxConcurrentBuilds = 1;
@@ -41,6 +42,11 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
     /** 旧版本未声明资源调度，保持原有并发控制。 */
     public Boolean resourceScheduling() {
         return Boolean.TRUE.equals(resourceScheduling);
+    }
+
+    /** 展示历史修订时补齐可继承的参数，保存时仍能识别旧客户端省略整组字段。 */
+    public OperationsPolicy operations() {
+        return Objects.requireNonNullElse(operations, OperationsPolicy.INHERIT);
     }
 
     /** 单台宿主机同时执行的构建数。 */
@@ -92,7 +98,8 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
             Objects.requireNonNullElse(memoryHeadroomMiB,
                 previous.memoryHeadroomMiB()),
             Objects.requireNonNullElse(dockerHeadroomMiB,
-                previous.dockerHeadroomMiB()));
+                previous.dockerHeadroomMiB()),
+            Objects.requireNonNullElse(operations, previous.operations()));
     }
 
     /** 修订号由数据库分配。 */
@@ -117,7 +124,8 @@ public record AutomationSettings(@Min(1) @Max(10080) int queueMinutes,
             2,
             85,
             2048,
-            1024);
+            1024,
+            OperationsPolicy.INHERIT);
     }
 
     /** 环境名称在选择器中唯一。 */

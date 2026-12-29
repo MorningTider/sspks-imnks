@@ -91,9 +91,16 @@ export interface CatalogStatus {
     lastSyncAt: number | null;
     lastFailures: number;
 }
+export interface ManagedMirror {
+    id: string;
+    host: string;
+    cdn: string | null;
+    revision: number;
+}
 export interface CatalogSources {
     selected: string;
     mirrors: Record<string, string>;
+    managed: ManagedMirror[];
 }
 export interface SourceReport {
     tags: boolean;
@@ -113,18 +120,38 @@ export function cacheStatus(sync = false) {
 export function catalogSources() {
     return request<CatalogSources>(directory + "/mirrors");
 }
+export function saveMirrorEntry(entry: {
+    id: string;
+    url: string;
+    cdn: string | null;
+    revision: number;
+}) {
+    return request<void>(directory + "/mirrors/entries", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(entry),
+    });
+}
+export function removeMirrorEntry(id: string, revision: number) {
+    return request<void>(directory + "/mirrors/entries/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, revision }),
+    });
+}
 export function checkSource(
     id: string,
     template: string,
     platform: ToolchainPlatform,
     apply: boolean,
+    revision: number,
 ) {
     return request<SourceReport>(
         directory + (apply ? "/mirrors" : "/mirrors/test"),
         {
             method: apply ? "PUT" : "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id, template, platform }),
+            body: JSON.stringify({ id, template, platform, revision }),
         },
     );
 }

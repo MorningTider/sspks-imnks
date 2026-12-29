@@ -9,6 +9,8 @@ import com.morningtider.spk.build.mapper.ToolchainCacheMapper;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Query;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Access;
+import com.morningtider.spk.platform.dto.OperationsPolicy;
+import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -23,7 +25,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -48,11 +49,8 @@ public class ToolchainCache {
     @Resource
     private TrustedToolImages images;
 
-    @Value("${SPK_TOOLCHAIN_CACHE_MINUTES:15}")
-    private int ttlMinutes;
-
-    @Value("${SPK_TOOLCHAIN_OFFLINE_HOURS:24}")
-    private int offlineHours;
+    @Resource
+    private PlatformSettingsService settings;
 
     /** 一次工具匹配的验证来源及有效时间，Unix 毫秒。 */
     public record Verification(String state,
@@ -65,17 +63,14 @@ public class ToolchainCache {
 
     record Entry(Query query, Verification verification) {}
 
-    int ttlMinutes() {
-        return Math.clamp(ttlMinutes, 1, 1440);
-    }
-
-    int offlineHours() {
-        return Math.clamp(offlineHours, 0, 168);
+    OperationsPolicy policy() {
+        return settings.operations();
     }
 
     private static String scope(Access access) {
         String value =
             access.origin() + "\n" + access.route() + "\n" + access.proxy();
+        if (access.revision() != 0) value += "\nmanaged:" + access.revision();
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
@@ -98,14 +93,16 @@ public class ToolchainCache {
         }
     }
 
-    private Verification describe(long at,
+    private Verification describe(OperationsPolicy policy,
+        long at,
         Access access,
         String warning,
         boolean live) {
         long now = System.currentTimeMillis();
-        long expires = at + TimeUnit.MINUTES.toMillis(ttlMinutes());
+        long expires =
+            at + TimeUnit.MINUTES.toMillis(policy.toolchainCacheMinutes());
         long until = Math.max(expires,
-            at + TimeUnit.HOURS.toMillis(offlineHours()));
+            at + TimeUnit.HOURS.toMillis(policy.toolchainOfflineHours()));
         String state = live
             ? "LIVE"
             : now < expires
@@ -147,6 +144,7 @@ public class ToolchainCache {
     }
 
     private void confirm(Query query, Access initial) {
+        if (!policy().toolchainPublicEnabled()) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
         if (!initial.equals(images.access(query.template()))) {
             throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
         }
@@ -201,7 +199,11 @@ public class ToolchainCache {
             row = null;
         }
         if (row != null && !refresh) {
-            Verification hit = describe(row.verifiedAt(), access, null, false);
+            Verification hit = describe(policy(),
+                row.verifiedAt(),
+                access,
+                null,
+                false);
             if ("FRESH".equals(hit.state())) {
                 confirm(query, access);
                 return result(query, row, hit);
@@ -217,7 +219,8 @@ public class ToolchainCache {
                 revoke(row);
                 throw failure;
             }
-            Verification stale = describe(row.verifiedAt(),
+            Verification stale = describe(policy(),
+                row.verifiedAt(),
                 access,
                 failure.getMessage(),
                 false);
@@ -239,11 +242,11 @@ public class ToolchainCache {
         records.trim();
         return result(query,
             verified,
-            describe(verified.verifiedAt(), access, null, true));
+            describe(policy(), verified.verifiedAt(), access, null, true));
     }
 
     /** 仅本次仍有权限访问的来源可参与后台刷新。 */
-    List<Entry> entries(List<String> templates) {
+    List<Entry> entries(List<String> templates, OperationsPolicy policy) {
         Map<String, Access> known = new HashMap<>();
         List<Entry> entries = new ArrayList<>();
         for (ToolchainCacheDo row : records.all()) {
@@ -255,7 +258,11 @@ public class ToolchainCache {
                     images::access);
                 if (row.scope().equals(scope(access))) {
                     entries.add(new Entry(query,
-                            describe(row.verifiedAt(), access, null, false)));
+                            describe(policy,
+                                row.verifiedAt(),
+                                access,
+                                null,
+                                false)));
                 }
             } catch (JsonProcessingException malformed) {
                 // 状态查询不修复数据，损坏的行不参与同步。
@@ -263,7 +270,9 @@ public class ToolchainCache {
             } catch (BuildException denied) {
                 // 部署撤回授权后排除对应缓存，仍允许查看目录并切回官方源。
                 if (!BuildErrorCode.NETWORK_ROUTE_INVALID.getCode().equals(denied.getErrorCode()) &&
-                    !BuildErrorCode.TOOLCHAIN_PROXY.getCode().equals(denied.getErrorCode())) throw denied;
+                    !BuildErrorCode.TOOLCHAIN_PROXY.getCode().equals(denied.getErrorCode()) &&
+                    !BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT.getCode().equals(denied.getErrorCode()) &&
+                    !BuildErrorCode.TOOLCHAIN_ENTRY_CONFLICT.getCode().equals(denied.getErrorCode())) throw denied;
             }
         }
         return entries;
