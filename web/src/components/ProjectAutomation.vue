@@ -21,6 +21,7 @@ import {
 import { calendarLabel } from "../utils/workflowCalendar";
 import { readInfoField, writeInfoField } from "../utils/packageInfo";
 import {
+    managedTool,
     automaticPresetLock,
     fixedImage,
     platformForArchitecture,
@@ -28,6 +29,7 @@ import {
 import {
     readTargetProfile,
     type TargetArchitecture,
+    type InventoryProfile,
 } from "../utils/targetProfile";
 import {
     analyzeCandidate,
@@ -112,6 +114,7 @@ const needsConfirmation = computed(
     () =>
         !!expectedRevision.value ||
         !!item.value?.node ||
+        !!managedTool(item.value?.template ?? "") ||
         !!review.value?.issues.length,
 );
 const reason = ref("");
@@ -145,6 +148,31 @@ const start = ref("");
 const dataDirectory = ref("data");
 const architecture = ref(props.architecture);
 const needsArchitecture = ref(false);
+const profiles = ref<InventoryProfile[]>([]);
+const profileKey = ref("");
+const profile = computed(() =>
+    profiles.value.find((p) => keyOf(p) === profileKey.value),
+);
+function keyOf(target: InventoryProfile) {
+    return target.model + "@" + target.firmware;
+}
+function updateProfiles(list: InventoryProfile[]) {
+    profiles.value = list;
+    if (profile.value) return;
+    profileKey.value =
+        !profileKey.value && list.length === 1 ? keyOf(list[0]) : "";
+}
+async function selectProfile(event: Event) {
+    if (busy.value || resolving.value) return;
+    profileKey.value = (event.target as HTMLSelectElement).value;
+    confirmed.value = false;
+    if (releaseMode.value) return;
+    architecture.value = profile.value?.buildArchitecture ?? props.architecture;
+    await analyze();
+}
+const targetMissing = computed(
+    () => !profile.value && (releaseMode.value || profiles.value.length > 0),
+);
 const suggestedInfo = ref("");
 const info = computed(() =>
     item.value?.tools?.length
@@ -246,7 +274,7 @@ async function selectEnvironment(recipe: RecipeCandidate) {
         if (current !== resolutionId) return;
         matchError.value =
             e instanceof Error ? e.message : "未找到符合要求的构建环境。";
-        pinImage();
+        if (!managedTool(recipe.template)) pinImage();
     } finally {
         if (current === resolutionId) resolving.value = false;
     }
@@ -257,6 +285,7 @@ async function changeArchitecture(event: Event) {
     if (
         busy.value ||
         !recipe?.tools?.length ||
+        profile.value ||
         releaseMode.value ||
         localEnvironment.value?.image ||
         target === architecture.value ||
@@ -280,7 +309,13 @@ async function chooseTarget(event: Event) {
     await analyze();
 }
 function acceptFixedTarget() {
-    if (!fixedTargetMismatch.value || busy.value || releaseMode.value) return;
+    if (
+        !fixedTargetMismatch.value ||
+        busy.value ||
+        releaseMode.value ||
+        profile.value
+    )
+        return;
     architecture.value = "x86_64";
     confirmed.value = false;
 }
@@ -328,6 +363,9 @@ async function load(quick = false) {
     busy.value = true;
     blocked.value = false;
     expectedRevision.value = undefined;
+    profiles.value = [];
+    profileKey.value = "";
+    architecture.value = props.architecture;
     commit.value = "";
     releaseMode.value = false;
     spks.value = [];
@@ -383,6 +421,11 @@ async function load(quick = false) {
             );
         if (spks.value.length && !candidate.ref)
             throw new Error("无法获取 Release 标签。");
+        if (spks.value.length) {
+            const target = await readTargetProfile();
+            if (!target) throw new Error("无法读取群晖校验目标。");
+            updateProfiles(target.profiles ?? []);
+        }
         commit.value = candidate.commitSha;
         version.value = candidate.ref ?? "";
         releaseMode.value = spks.value.length > 0;
@@ -426,10 +469,37 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
             readTargetProfile(),
         ]);
         if (!policy || !target) throw new Error("未取得目标 DSM 或平台设置。");
+        const previousTarget = profileKey.value;
+        updateProfiles(target.profiles ?? []);
+        if (previousTarget && !profile.value) {
+            architecture.value = "auto";
+            throw new Error(
+                "已选机型或 DSM 版本发生变化，请核对清单并重新选择校验目标。",
+            );
+        }
+        if (targetMissing.value) return;
+        if (profile.value) {
+            const family = profile.value.buildArchitecture;
+            if (!family)
+                throw new Error(
+                    "该芯片暂不支持自动选择编译环境，请使用流水线编排。",
+                );
+            if (
+                architecture.value !== "auto" &&
+                architecture.value !== family
+            ) {
+                profileKey.value = "";
+                throw new Error(
+                    "所选构建架构与同步机型不一致，请重新选择校验目标。",
+                );
+            }
+            architecture.value = family;
+        }
         if (architecture.value === "auto") {
             if (
-                target.architecture !== "x86_64" &&
-                target.architecture !== "armv8"
+                target.profiles?.length === 0 ||
+                (target.architecture !== "x86_64" &&
+                    target.architecture !== "armv8")
             ) {
                 needsArchitecture.value = true;
                 return;
@@ -563,7 +633,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
                       version.value.match(/[0-9]+(?:[._-][0-9]+)+$/)?.[0] ||
                       ""
                 : "1.0-1",
-            target.firmware,
+            profile.value?.firmware ?? target.firmware,
             recipe.port ?? "",
             !!recipe.compose,
         );
@@ -632,6 +702,16 @@ function draft(name: string, override?: string): PipelineDraft {
         (automatic && !automatic.lock?.startsWith(platform + ";"))
     )
         throw new Error("当前构建环境与套件架构不一致，请重新匹配。");
+    if (
+        managedTool(selected.template) &&
+        (!matched.value?.environment ||
+            matched.value.environment.name !== name ||
+            localEnvironment.value ||
+            !matched.value.lock ||
+            !selected.command.trim() ||
+            !selected.artifactPath.trim())
+    )
+        throw new Error("请匹配登记的工具预设，核对构建命令与输出目录。");
     const main: PipelineStage = {
         stepKey: "app",
         name: "构建应用",
@@ -709,6 +789,7 @@ async function initialize(release?: ReleaseSetup) {
         resolving.value ||
         blocked.value ||
         !commit.value ||
+        targetMissing.value ||
         releaseMode.value !== !!release
     )
         return;
@@ -723,6 +804,13 @@ async function initialize(release?: ReleaseSetup) {
     error.value = "";
     try {
         const base = {
+            target: profile.value
+                ? {
+                      model: profile.value.model,
+                      arch: profile.value.arch,
+                      firmware: profile.value.firmware,
+                  }
+                : undefined,
             commitSha: commit.value,
             startNow: true,
             expectedRevision: expectedRevision.value,
@@ -776,6 +864,35 @@ onMounted(() => load(props.quick));
                     }}），启用自动发布，并将首次运行立即加入队列。
                 </p>
                 <p v-else>{{ schedule }}检查上游，发现新版本时运行流水线。</p>
+                <label v-if="profiles.length">
+                    校验目标
+                    <select
+                        :value="profileKey"
+                        :disabled="busy || resolving"
+                        @change="selectProfile"
+                    >
+                        <option value="" disabled>
+                            选择已同步的机型和 DSM 版本
+                        </option>
+                        <option
+                            v-for="p in profiles"
+                            :key="keyOf(p)"
+                            :value="keyOf(p)"
+                        >
+                            {{ p.model }} · {{ p.arch }} · DSM {{ p.firmware }}
+                        </option>
+                    </select>
+                    <small v-if="!profile"
+                        >请明确选择目标，平台不会自动使用第一台设备。</small
+                    >
+                    <small v-else
+                        >流水线保存当前机型、芯片和 DSM
+                        版本。实机验收需在编排中另行配置。</small
+                    >
+                </label>
+                <p v-else-if="!busy">
+                    没有已同步的有效机型。请先在群晖服务器同步清单，或在流水线编排中手动指定目标。源码构建也可选择通用架构校验。
+                </p>
                 <button
                     v-if="canSwitchSource"
                     type="button"
@@ -799,10 +916,11 @@ onMounted(() => load(props.quick));
             </template>
             <ReleaseSpkSetup
                 v-if="releaseMode"
+                :key="profileKey"
                 :assets="spks"
                 :tag="version"
                 :saved-pattern="project.releaseAssetSuffix"
-                :busy="busy"
+                :busy="busy || targetMissing"
                 @enable="initialize"
             />
             <form
@@ -907,11 +1025,12 @@ onMounted(() => load(props.quick));
                         >
                             <p>
                                 此配方固定使用 x86_64，无法按所选 armv8
-                                构建。请更换配方或确认使用 x86_64。
+                                构建。请更换配方或选择兼容的目标。
                             </p>
                             <button
                                 type="button"
                                 class="secondary"
+                                v-if="!profile"
                                 @click="acceptFixedTarget"
                             >
                                 改用 x86_64
@@ -931,7 +1050,9 @@ onMounted(() => load(props.quick));
                             <label
                                 >目标架构
                                 <select
-                                    :disabled="!!localEnvironment?.image"
+                                    :disabled="
+                                        !!localEnvironment?.image || !!profile
+                                    "
                                     @change="changeArchitecture"
                                 >
                                     <option
@@ -1174,6 +1295,24 @@ onMounted(() => load(props.quick));
                         <p>
                             首次运行立即入队。流水线依次执行构建、组包、自动验收、自动审批和发布。发布保护仍生效。
                         </p>
+                        <template v-if="managedTool(item.template)">
+                            <p>
+                                扩展工具只探测版本。请根据上游构建说明核对命令、离线依赖和产物路径。
+                            </p>
+                            <label
+                                >构建命令<textarea
+                                    required
+                                    v-model="item.command"
+                                    @input="confirmed = false"
+                                ></textarea>
+                            </label>
+                            <label
+                                >构建产物路径<input
+                                    required
+                                    v-model.trim="item.artifactPath"
+                                    @input="confirmed = false"
+                            /></label>
+                        </template>
                         <label v-if="needsConfirmation">
                             <input
                                 v-model="confirmed"
@@ -1198,9 +1337,13 @@ onMounted(() => load(props.quick));
                             type="submit"
                             :disabled="
                                 !preset ||
+                                targetMissing ||
                                 resolving ||
                                 fixedTargetMismatch ||
                                 (needsConfirmation && !confirmed) ||
+                                (!!managedTool(item.template) &&
+                                    (!matched?.environment ||
+                                        !!localEnvironment)) ||
                                 (!!localEnvironment &&
                                     !fixedImage.test(localEnvironment.image))
                             "

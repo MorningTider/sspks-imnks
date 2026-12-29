@@ -48,6 +48,15 @@ public interface BuildExecutor {
             return false;
         }
 
+        /**
+         * 提供本地授权摘要，旧 Worker 留空。
+         *
+         * @return 依赖源目录摘要
+         */
+        public default String dependencySourcesSha256() {
+            return null;
+        }
+
         /** Worker 是否支持执行独立脚本。 */
         public default boolean scriptTasks() {
             return false;

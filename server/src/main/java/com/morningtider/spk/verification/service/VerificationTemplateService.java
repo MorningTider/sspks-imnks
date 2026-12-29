@@ -26,6 +26,14 @@ public interface VerificationTemplateService {
     VerificationTemplateDto read(String id, long revision);
 
     /**
+     * 按指定顺序组合已审批的独立模块，不保存草稿。
+     *
+     * @param sources 已审批模块的固定版本
+     * @return 组合策略和来源
+     */
+    JsonNode compose(List<Reference> sources);
+
+    /**
      * 校验并追加待审批版本。
      *
      * @param id 编辑时指定模板，创建时留空

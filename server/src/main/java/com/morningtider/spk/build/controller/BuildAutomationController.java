@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.artifact.vo.PublicationTargetVo;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.vo.BuildAutomationRequest;
@@ -51,7 +52,8 @@ public class BuildAutomationController {
             request.nextRevision(),
             request.publishFirmware(),
             request.buildFirstCandidate(),
-            request.keepLatestQueued());
+            request.keepLatestQueued(),
+            PublicationTargetVo.toDto(request.publishTarget()));
         return ResultUtils.success(toVo(automation.save(project,
                     input,
                     request.redistributionConfirmed())));
@@ -64,6 +66,7 @@ public class BuildAutomationController {
             dto.nextRevision(),
             dto.publishFirmware(),
             dto.buildFirstCandidate(),
-            dto.keepLatestQueued());
+            dto.keepLatestQueued(),
+            PublicationTargetVo.from(dto.publishTarget()));
     }
 }

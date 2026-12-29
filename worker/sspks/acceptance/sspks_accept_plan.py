@@ -17,9 +17,9 @@ IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 PATH = re.compile(r"[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*")
 VARIABLE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
 SENSITIVE = re.compile(r"pass(word|wd)?|api[-_]?key|secret|credential|token|authorization|cookie", re.I)
-POLICY_KEYS = {"mode", "ai", "required", "requireBaseline", "port", "healthPath", "dataPaths", "sqlitePaths",
+POLICY_KEYS = {"modules", "mode", "ai", "required", "requireBaseline", "port", "healthPath", "dataPaths", "sqlitePaths",
                "startupSeconds", "retries", "services", "entrypoint", "checks"}
-CHECK_KEYS = {"id", "phase", "method", "path", "status", "body", "capture", "expect", "headers"}
+CHECK_KEYS = {"media", "id", "phase", "method", "path", "status", "body", "capture", "expect", "headers"}
 BLOCK_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "upgrade", "expect",
                  "trailer", "te", "cookie", "forwarded", "x-real-ip"}
 LIMIT = 65536
@@ -89,6 +89,16 @@ def validate(policy):
     """Reject unknown controls, raw credentials, arbitrary commands and non-local origins."""
     require(isinstance(policy, dict) and not policy.keys() - POLICY_KEYS and len(encoded(policy)) <= LIMIT)
     require(policy.get("mode", "AUTO") in ("AUTO", "REQUIRED"), "mode")
+    if "modules" in policy:
+        modules = policy["modules"]
+        require(isinstance(modules, list) and 0 < len(modules) <= 16, "modules")
+        identifiers = set()
+        for ref in modules:
+            require(isinstance(ref, dict) and set(ref) == {"id", "revision"}
+                    and isinstance(ref["id"], str) and re.fullmatch("[A-Za-z0-9_-]{1,64}", ref["id"])
+                    and ref["id"] not in identifiers and type(ref["revision"]) is int
+                    and 0 < ref["revision"] < (1 << 63), "modules")
+            identifiers.add(ref["id"])
     for name in ("ai", "requireBaseline"):
         require(type(policy.get(name, False)) is bool, name)
     for name, low, high in (("port", 1, 65535), ("startupSeconds", 5, 120), ("retries", 0, 2)):
@@ -127,6 +137,9 @@ def validate(policy):
         local_path(step.get("path"))
         status = step.get("status", 200)
         require(type(status) is int and 200 <= status <= 599, "status")
+        if "media" in step:
+            require(step["media"] in ("png", "jpeg", "mp4", "wav") and 200 <= status < 300
+                    and not step.get("expect") and not step.get("capture"), "media")
         for key in ("expect", "capture", "headers"):
             require(isinstance(step.get(key, {}), dict) and len(step.get(key, {})) <= 20, key)
         for header, value in step.get("headers", {}).items():

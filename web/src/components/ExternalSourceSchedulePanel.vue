@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PublicationDevicePicker from "./PublicationDevicePicker.vue";
+import type { PublicationTarget } from "../api/deviceAcceptance";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { onMounted, ref } from "vue";
 import {
@@ -113,7 +115,12 @@ const rulePackage = ref("");
 const ruleArch = ref("");
 const ruleToken = ref(false);
 const ruleAutoPublish = ref(false);
-const ruleFirmware = ref("");
+const ruleTarget = ref<PublicationTarget | null>(null);
+
+function selectRuleTarget(target: PublicationTarget | null) {
+    ruleTarget.value = target;
+    ruleConsent.value = false;
+}
 const ruleConsent = ref(false);
 const ruleMessage = ref("");
 const ruleError = ref("");
@@ -130,22 +137,22 @@ async function loadRules() {
 }
 
 async function saveDraftRule() {
-    if (!ruleConsent.value || busy.value) return;
+    const target = ruleAutoPublish.value ? ruleTarget.value : null;
+    if (!ruleConsent.value || busy.value || (ruleAutoPublish.value && !target))
+        return;
     await changeDraftRules(async (id) => {
         await saveExternalDraftRule(id, {
             packageId: rulePackage.value,
-            arch: ruleArch.value,
+            arch: target?.architecture ?? ruleArch.value,
             useDownloadToken: ruleToken.value,
-            publishFirmware:
-                ruleAutoPublish.value && ruleArch.value === "geminilake"
-                    ? ruleFirmware.value
-                    : null,
+            publishFirmware: target?.firmware ?? null,
+            publishTarget: target,
         });
         rulePackage.value = "";
         ruleArch.value = "";
         ruleToken.value = false;
         ruleAutoPublish.value = false;
-        ruleFirmware.value = "";
+        ruleTarget.value = null;
         ruleConsent.value = false;
         ruleMessage.value = "下载待审规则已保存。";
     });
@@ -185,7 +192,7 @@ async function selectSource(source: ExternalSourceConfiguration) {
     ruleArch.value = "";
     ruleToken.value = false;
     ruleAutoPublish.value = false;
-    ruleFirmware.value = "";
+    ruleTarget.value = null;
     ruleConsent.value = false;
     ruleMessage.value = "";
     ruleError.value = "";
@@ -350,13 +357,13 @@ onMounted(() => load(1));
                         :disabled="busy"
                     />
                 </label>
-                <label class="catalog-picker"
+                <label v-if="!ruleAutoPublish" class="catalog-picker"
                     >矩阵目标架构
                     <input
                         v-model.trim="ruleArch"
                         required
-                        maxlength="32"
-                        placeholder="geminilake"
+                        maxlength="40"
+                        placeholder="填写目标矩阵中的架构"
                         :disabled="busy"
                     />
                 </label>
@@ -381,24 +388,25 @@ onMounted(() => load(1));
                     <input
                         v-model="ruleAutoPublish"
                         type="checkbox"
-                        :disabled="busy || ruleArch !== 'geminilake'"
-                    />
-                    DS920+ 验证通过后自动发布
-                </label>
-                <label
-                    v-if="ruleAutoPublish && ruleArch === 'geminilake'"
-                    class="catalog-picker"
-                >
-                    必须通过验证的 DSM 构建号
-                    <input
-                        v-model.trim="ruleFirmware"
-                        required
-                        placeholder="7.4-90080"
-                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
                         :disabled="busy"
+                        @change="selectRuleTarget(null)"
                     />
+                    通过指定设备实机验证后自动发布
                 </label>
-                <button type="submit" :disabled="busy || !ruleConsent">
+                <PublicationDevicePicker
+                    v-if="ruleAutoPublish"
+                    :key="selectedConfiguration"
+                    :source-id="selectedConfiguration"
+                    :model-value="ruleTarget"
+                    :disabled="busy"
+                    @update:model-value="selectRuleTarget"
+                />
+                <button
+                    type="submit"
+                    :disabled="
+                        busy || !ruleConsent || (ruleAutoPublish && !ruleTarget)
+                    "
+                >
                     保存同步规则
                 </button>
             </form>
@@ -418,6 +426,14 @@ onMounted(() => load(1));
                                 : "源地址已变更，请重新确认"
                         }}
                         <template v-if="rule.active && rule.publishFirmware">
+                            ·
+                            {{
+                                rule.publishTarget
+                                    ? rule.publishTarget.model +
+                                      " · " +
+                                      rule.publishTarget.deviceId
+                                    : "旧版未绑定规则"
+                            }}
                             · DSM {{ rule.publishFirmware }} 验证通过后自动发布
                         </template>
                     </span>

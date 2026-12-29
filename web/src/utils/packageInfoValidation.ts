@@ -174,7 +174,7 @@ export function checkPackageInfo(
         );
     }
 
-    // Ds920Compatibility 只比较主版本、次版本和构建号。
+    // DsmCompatibility 只比较主版本、次版本和构建号。
     const min = dsmVersion.exec(value("os_min_ver"))?.slice(1);
     const maximum = value("os_max_ver").trim();
     const max = dsmVersion.exec(maximum)?.slice(1);

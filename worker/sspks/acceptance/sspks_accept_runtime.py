@@ -111,6 +111,19 @@ def local_url(path):
     return path
 
 
+def media_matches(kind, raw):
+    """Check binary headers in the bounded response. No external codec or file access."""
+    if kind == "png":
+        return len(raw) >= 33 and raw.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+    if kind == "jpeg":
+        return len(raw) >= 10 and raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9")
+    if kind == "mp4":
+        return len(raw) >= 16 and raw[4:8] == b"ftyp" and 16 <= int.from_bytes(raw[:4], "big") <= len(raw)
+    if kind == "wav":
+        return len(raw) >= 44 and raw.startswith(b"RIFF") and raw[8:12] == b"WAVE"
+    return False
+
+
 class Client:
     """One loopback origin. Ignore proxies and redirects. Never emit application responses."""
 
@@ -167,6 +180,8 @@ class Client:
             sent = (path, json.dumps(headers), (body or b"").decode())
             require(all(values["sample"] not in unquote(part).lower() for part in sent))
         raw = self.request(method, path, headers, body, status, anonymous=bool(sample))
+        if "media" in step:
+            require(media_matches(step["media"], raw))
         if not step.get("capture") and not step.get("expect"):
             return
         data = json.loads(raw)

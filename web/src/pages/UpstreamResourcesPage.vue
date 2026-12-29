@@ -236,7 +236,11 @@ function openProjectSection(section: string, projectId: string) {
                 </label>
                 <small v-if="gitProjectsError">{{ gitProjectsError }}</small>
                 <label>
-                    GitHub 仓库
+                    {{
+                        type === "SOURCE_ARCHIVE"
+                            ? "GitHub 仓库"
+                            : "支持 Release 的 HTTPS Git 仓库"
+                    }}
                     <input
                         v-model.trim="location.repository"
                         type="url"

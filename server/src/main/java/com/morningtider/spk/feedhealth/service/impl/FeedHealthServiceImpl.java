@@ -110,7 +110,8 @@ public class FeedHealthServiceImpl implements FeedHealthService {
             row.setSourceId(feed.id());
             row.setFeedRevision(feed.revision());
             row.setRevision(feed.revision());
-            row.setModel(DsmTarget.DEFAULT.unique());
+            String model = sources.model(feed.id());
+            row.setModel(model == null ? DsmTarget.DEFAULT.unique() : model);
         }
         if (!feed.revision().equals(row.getFeedRevision())) throw new FeedHealthException(FeedHealthErrorCode.CHANGED);
         return row;

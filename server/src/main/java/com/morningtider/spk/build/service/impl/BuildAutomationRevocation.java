@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.service.impl;
 
+import com.morningtider.spk.artifact.component.PublicationTargets;
 import com.morningtider.spk.build.mapper.BuildAutomationMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import jakarta.annotation.Resource;
@@ -16,6 +17,9 @@ public class BuildAutomationRevocation {
     private BuildAutomationMapper automation;
 
     @Resource
+    private PublicationTargets targets;
+
+    @Resource
     private PlatformEventService events;
 
     /**
@@ -26,6 +30,7 @@ public class BuildAutomationRevocation {
     @Transactional
     public void pause(String project) {
         boolean enabled = automation.pauseProject(project) > 0;
+        targets.saveBuild(project, null);
         revokeTasks(project);
         if (enabled) {
             events.record("UPSTREAM", project, "AUTO_BUILD_PAUSED", null);

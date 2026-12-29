@@ -40,6 +40,9 @@ public enum VerificationErrorCode implements ServiceCode {
     TEMPLATE_OVERRIDE("0220012",
         HttpStatus.BAD_REQUEST,
         "引用模板时请保留必检项、依赖服务、接口步骤和升级要求。需要另行配置时请解除模板引用。"),
+    MODULE_CONFLICT("0220013",
+        HttpStatus.BAD_REQUEST,
+        "验收模块冲突，请核对版本、同名检查、服务版本、入口和端口。组合模板不能再次作为模块。"),
     BUSY("0220006",
         HttpStatus.CONFLICT,
         "已有验收任务正在执行，请稍后查看报告。");

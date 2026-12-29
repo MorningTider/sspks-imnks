@@ -28,6 +28,10 @@ import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.device.service.DeviceSupplyService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.io.ByteArrayOutputStream;
@@ -116,6 +120,49 @@ class DeviceSupplyTest {
 
     @Resource
     private PlatformSettingsService settings;
+
+    @Resource
+    private UpstreamProjectService projects;
+
+    @Resource
+    private UpstreamWorkflowService workflows;
+
+    @Test
+    void onlyNewWorkflowDefaultsFollowTheUniqueLiveDeviceProfile() throws Exception {
+        String project = projects
+            .save(null,
+                json.readValue("""
+                    {"name":"Fixture","repository":"https://github.com/example/device-profile","source":"RELEASE","releaseAssetSuffix":"arm64.spk"}
+                    """,
+                    UpstreamProjectDto.class))
+            .id();
+        DeviceDo arm = records.selectById(device("arm", ARM, "7.2-64570"));
+        assertNull(workflows.configuration(project).steps().get(1).targetArchitecture());
+        long now = System.currentTimeMillis();
+        arm.setLastAttemptAt(now);
+        arm.setLastSyncAt(now);
+        records.updateById(arm);
+        UpstreamWorkflowDto draft = workflows.configuration(project);
+        UpstreamWorkflowDto.Step verification = draft.steps().get(1);
+        assertEquals("rtd1296", verification.targetArchitecture());
+        assertEquals("7.2-64570", verification.value());
+        assertEquals(ARM, verification.settings().checks().targetModel());
+
+        DeviceDo x86 = records.selectById(device("x86", X86, "7.4-90080"));
+        x86.setLastAttemptAt(now);
+        x86.setLastSyncAt(now);
+        records.updateById(x86);
+        assertNull(workflows.configuration(project).steps().get(1).targetArchitecture());
+        workflows.save(project, draft, "admin");
+        arm.setEnabled(false);
+        records.updateById(arm);
+        UpstreamWorkflowDto.Step saved = workflows
+            .configuration(project)
+            .steps()
+            .get(1);
+        assertEquals(ARM, saved.settings().checks().targetModel());
+        assertEquals("7.2-64570", saved.value());
+    }
 
     @Test
     void comparesPublishedVariantsAndGlobalRollbackAcrossMachines() throws Exception {
@@ -276,6 +323,7 @@ class DeviceSupplyTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.profiles[0].model").value(ARM))
             .andExpect(jsonPath("$.data.profiles[0].arch").value("rtd1296"))
+            .andExpect(jsonPath("$.data.profiles[0].buildArchitecture").value("armv8"))
             .andExpect(jsonPath("$.data.profiles[0].firmware").value("7.2-64570"));
         mvc.perform(get("/api/health"))
             .andExpect(status().isOk())

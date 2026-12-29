@@ -670,3 +670,9 @@ test("受信绑定按来源和协议筛选，刷新失败时清除旧结果，�
     assert.equal(state.matches.value.length, 0);
     assert.deepEqual(calls, Array(3).fill([endpoint, "GET", undefined]));
 });
+
+test("组合验收的模块版本和媒体断言在编辑后保留", () => {
+    const content={modules:[{id:"process",revision:1},{id:"database",revision:3}],checks:[{id:"cover",phase:"VERIFY",path:"/cover",media:"png"}]};
+    assert.deepEqual(parsePolicy(JSON.stringify(content)),content);
+    assert.throws(()=>parsePolicy(JSON.stringify({...content,modules:[{id:"test",revision:-1}]})));
+});

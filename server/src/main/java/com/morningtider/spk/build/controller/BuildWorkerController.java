@@ -25,6 +25,7 @@ import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.platform.dto.RuntimePolicy;
+import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
@@ -55,6 +56,9 @@ public class BuildWorkerController {
 
     @Resource
     private UpgradeDeclarations bindingCatalog;
+
+    @Resource
+    private DependencySourcesService dependencySources;
 
     @Resource
     private PlatformSettingsService policies;
@@ -194,6 +198,7 @@ public class BuildWorkerController {
      * @param managedAcceptance 是否按租约读取验收参数
      * @param acceptanceExtensionsSha256 原始业务规则摘要
      * @param acceptanceContractsSha256 原始升级契约摘要
+     * @param dependencySourcesSha256 Worker 受信依赖源目录摘要
      * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
      */
@@ -213,6 +218,7 @@ public class BuildWorkerController {
         @RequestParam(defaultValue = "false") boolean managedAcceptance,
         @RequestParam(required = false) String acceptanceExtensionsSha256,
         @RequestParam(required = false) String acceptanceContractsSha256,
+        @RequestParam(required = false) String dependencySourcesSha256,
         @RequestParam(defaultValue = "0") int executionVersion,
         @RequestParam(defaultValue = "0") int buildLimit,
         @RequestParam(defaultValue = "0") int builderLimit,
@@ -270,11 +276,16 @@ public class BuildWorkerController {
             scriptFileTransfers,
             scriptValueTransfers,
             principal.getName(),
-            capacity.targetPlatform());
+            capacity.targetPlatform(),
+            dependencySourcesSha256);
         environmentMonitor.observe(principal.getName(),
             pipelineSchemaVersion,
             capacity,
-            claim == null ? "等待匹配任务" : "已领取",
+            claim != null
+                ? "已领取"
+                : dependencySources.compatible(dependencySourcesSha256)
+                  ? "等待匹配任务"
+                  : "自动下载依赖需同步平台与 Worker 的依赖源目录并复核策略",
             claim == null ? null : claim.task().id());
         return ResultUtils.success(claim == null
                 ? null
@@ -298,7 +309,8 @@ public class BuildWorkerController {
                       claim.gitFetchSettings(),
                       claim.resourceFetchSettings(),
                       claim.executionBudget(),
-                      claim.managedAcceptance()));
+                      claim.managedAcceptance(),
+                      claim.dependencySources()));
     }
 
     /**

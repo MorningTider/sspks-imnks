@@ -30,7 +30,7 @@ public class UpstreamVersionController {
      * @param fallbackBranch 顺序回退最后尝试的分支
      * @param credentialId 源码拉取凭证
      * @param githubCredentialId GitHub API 凭证，留空继承平台设置
-     * @param includePrereleases 是否包含 GitHub 预发布
+     * @param includePrereleases 是否包含原生发行协议标记的预发布
      * @param releaseTagPrefix 可选的 Release Tag 前缀
      * @param releaseAssetSuffix 可选的 SPK 文件名后缀
      * @return 上游版本候选

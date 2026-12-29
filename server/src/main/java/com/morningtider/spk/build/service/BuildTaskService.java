@@ -189,6 +189,38 @@ public interface BuildTaskService {
         String targetPlatform);
 
     /**
+     * 领取时核对 Worker 的依赖源目录，旧版仅能领取不需新策略的任务。
+     *
+     * @param platformPipeline 执行平台流水线
+     * @param spkVersionOverride 覆盖套件版本
+     * @param pipelineSchemaVersion 流水线版本
+     * @param upgradeHooks 支持升级钩子
+     * @param httpsGit 支持 HTTPS Git
+     * @param heartbeat 支持心跳
+     * @param composePipeline 支持组合流水线
+     * @param scriptTasks 支持脚本
+     * @param scriptFiles 支持脚本文件
+     * @param scriptValues 支持结构化脚本值
+     * @param worker Worker 账号
+     * @param targetPlatform 目标架构
+     * @param dependencySourcesSha256 Worker 部署授权摘要，可空
+     * @return 本次租约或空
+     */
+    BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFiles,
+        boolean scriptValues,
+        String worker,
+        String targetPlatform,
+        String dependencySourcesSha256);
+
+    /**
      * 为支持心跳且仍有效的租约续期。
      *
      * @param id 任务标识

@@ -156,13 +156,23 @@
           <if test="!httpsGit">
               AND t.https_git_required = 0
           </if>
-        ORDER BY t.queued_at, t.id
     </sql>
     <select id="selectClaimable" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
-        <include refid="claimable"/> LIMIT 1
+        <include refid="claimable"/> ORDER BY t.queued_at, t.id LIMIT 1
     </select>
     <select id="selectCandidates" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
-        <include refid="claimable"/> LIMIT #{limit} OFFSET #{offset}
+        <include refid="claimable"/>
+        <if test="!acceptsSources">
+            <!-- 非自动构建、纯打包和固定预设均无需依赖源协议。 -->
+            AND NOT EXISTS (
+                SELECT 1 FROM spk_build_stage_toolchains tc
+                WHERE r.schema_version = 17 AND tc.revision_id = r.id
+                    AND tc.template NOT GLOB 'preset:*'
+                    AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives a
+                                    WHERE a.task_id = t.id AND a.input_name = '@application-input')
+            )
+        </if>
+        ORDER BY t.queued_at, t.id LIMIT #{limit} OFFSET #{offset}
     </select>
     <select id="script" resultType="com.morningtider.spk.build.dto.BuildScriptDto">
         SELECT image, work_directory, command FROM spk_build_scripts WHERE task_id=#{id}

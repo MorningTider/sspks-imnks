@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.component.PublicationTargets;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import com.morningtider.spk.artifact.component.UpgradeDeclarations;
 import com.morningtider.spk.artifact.controller.SpkArtifactPublicController;
@@ -22,6 +23,7 @@ import com.morningtider.spk.auth.service.DatabaseAdminDetailsService;
 import com.morningtider.spk.auth.service.impl.AccountAuditServiceImpl;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.common.component.FileDownloadResponse;
+import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.platform.component.DeploymentOperations;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
@@ -316,6 +318,7 @@ public final class OfflineMvcDrill {
         DsmRepositoryServiceImpl.class,
         SpkArtifactPublicController.class,
         PackageStoreImpl.class,
+        PublicationTargets.class,
         SpkUpgradeRelease.class,
         UpgradeDeclarations.class,
         SpkArtifactDoServiceImpl.class,
@@ -392,6 +395,11 @@ public final class OfflineMvcDrill {
         @Bean
         DsmAcceptanceSourceService acceptance() {
             return blocked(DsmAcceptanceSourceService.class);
+        }
+
+        @Bean
+        DeviceService deviceService() {
+            return blocked(DeviceService.class);
         }
 
         private static <T> T blocked(Class<T> type) {

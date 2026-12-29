@@ -1,6 +1,6 @@
 package com.morningtider.spk.build.service.impl;
 
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.SpkDependency;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.build.dto.BuildPackageIconDto;
@@ -15,8 +15,10 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildScriptSyntaxService;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.build.toolchain.LanguageRules;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
-import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.build.toolchain.ToolchainDefinitions;
+import com.morningtider.spk.platform.dto.AutomationSettings.Environment;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.entity.UpstreamProjectDo;
@@ -79,6 +81,9 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
 
     @Resource
     private PlatformSettingsService policyService;
+
+    @Resource
+    private LanguageRules languageRules;
 
     @Value("${platform.publisher-name}")
     private String publisherName;
@@ -145,15 +150,28 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
                     step.autoToolchain() != null &&
                     !ToolchainCatalog.usesClientTools(step) &&
                     !ToolchainCatalog.usesPreset(step));
-        if (stages.stream().anyMatch(ToolchainCatalog::usesPreset)) {
-            if (packageStep == null || clientTools || buildkit) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
-            AutomationSettings policy = policyService.automation();
+        boolean hasPresets = stages
+            .stream()
+            .anyMatch(ToolchainCatalog::usesPreset);
+        if (hasPresets && (packageStep == null || clientTools || buildkit)) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
+        if (hasPresets || publicTools) {
+            Map<String, LanguageRules.Rule> preferences =
+                languageRules.current();
+            List<Environment> environments = hasPresets
+                ? policyService.automation().environments()
+                : List.of();
             for (BuildPipelineStageDto step : stages) {
-                if (ToolchainCatalog.usesPreset(step) &&
-                    !ToolchainCatalog.presetExists(step, policy.environments())) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
+                if (step.autoToolchain() != null &&
+                    !ToolchainCatalog.usesClientTools(step)) {
+                    LanguageRules.requirePin(step, preferences, environments);
+                }
             }
         }
-        if (publicTools) {
+        boolean managedTools = stages
+            .stream()
+            .anyMatch(step ->
+                ToolchainDefinitions.managed(ToolchainCatalog.sourceTemplate(step)));
+        if (publicTools || managedTools) {
             if (packageStep == null || buildkit || clientTools) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_INVALID);
             schemaVersion = BuildPipelineDto.AUTOMATIC_TOOLS;
         } else if (clientTools) {
@@ -633,7 +651,7 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         Map<String, String> info = BuildPackageInfo.inspect(packageInfo);
         if (info.getOrDefault("description", "").isBlank() ||
             info.getOrDefault("maintainer", "").isBlank() ||
-            !Ds920Compatibility.supportedMinimum(info.getOrDefault("os_min_ver", ""))) {
+            !DsmCompatibility.supportedMinimum(info.getOrDefault("os_min_ver", ""))) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_INFO_REQUIRED);
         }
         BuildPackageInfo.requireConfiguredTarget(info);

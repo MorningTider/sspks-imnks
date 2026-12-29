@@ -1,12 +1,17 @@
 package com.morningtider.spk.verification.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.verification.dto.VerificationTemplateDto.Reference;
 import com.morningtider.spk.verification.service.VerificationTemplateService;
 import com.morningtider.spk.verification.vo.VerificationRequest.TemplateDraft;
+import com.morningtider.spk.verification.vo.VerificationRequest.TemplateReference;
 import com.morningtider.spk.verification.vo.VerificationVo.Template;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.security.Principal;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -48,6 +53,21 @@ public class VerificationTemplateController {
     public Result<Template> read(@PathVariable String id,
         @PathVariable long revision) {
         return ResultUtils.success(Template.from(templates.read(id, revision)));
+    }
+
+    /**
+     * 只接收精确版本，服务端核对每项审批并合并检查。
+     *
+     * @param sources 按执行顺序选择的模块
+     * @return 需要重新审批的组合草稿
+     */
+    @PostMapping("/compose")
+    public Result<JsonNode> compose(@RequestBody @Size(min = 1,
+            max = 16) List<@Valid @NotNull TemplateReference> sources) {
+        return ResultUtils.success(templates.compose(sources
+                    .stream()
+                    .map(row -> new Reference(row.id(), row.revision()))
+                    .toList()));
     }
 
     /**

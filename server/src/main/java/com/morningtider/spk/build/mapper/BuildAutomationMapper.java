@@ -76,7 +76,7 @@ public interface BuildAutomationMapper extends BaseMapper<BuildAutomationDo> {
         @Param("pipeline") String pipeline);
 
     /**
-     * 查询自动发布要求的 DS920+ 构建号。
+     * 查询自动发布要求的 DSM 构建号。
      *
      * @param project 项目标识
      * @return 要求验证的版本，未启用时为空

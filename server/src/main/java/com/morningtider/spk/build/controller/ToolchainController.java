@@ -1,15 +1,18 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.service.ProjectEnvironmentService;
+import com.morningtider.spk.build.toolchain.LanguageRules;
 import com.morningtider.spk.build.toolchain.ToolchainCacheSync;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.build.vo.ProjectEnvironmentVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
+import java.security.Principal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -22,6 +25,28 @@ public class ToolchainController {
 
     @Resource
     private ToolchainCatalog catalog;
+
+    @Resource
+    private LanguageRules languages;
+
+    /** 查看内置工具链和当前识别规则。 */
+    @GetMapping("/languages")
+    public Result<LanguageRules.View> languages() {
+        return ResultUtils.success(languages.view());
+    }
+
+    /**
+     * 保存语言识别和环境匹配规则。
+     *
+     * @param change 期望修订与新规则
+     * @param principal 当前管理员
+     * @return 生效策略
+     */
+    @PutMapping("/languages")
+    public Result<LanguageRules.View> saveLanguages(@RequestBody LanguageRules.Change change,
+        Principal principal) {
+        return ResultUtils.success(languages.save(change, principal.getName()));
+    }
 
     @Resource
     private ToolchainCacheSync cache;

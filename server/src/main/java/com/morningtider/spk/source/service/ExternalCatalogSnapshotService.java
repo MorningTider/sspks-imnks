@@ -11,7 +11,7 @@ public interface ExternalCatalogSnapshotService {
         String sourceId,
         List<ExternalCatalogTargetDto> targets);
 
-    String temporary(String owner, String url, String firmware);
+    String temporary(String owner, String url, String firmware, String model);
 
     String upload(String owner, byte[] bytes);
 

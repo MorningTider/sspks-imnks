@@ -62,6 +62,9 @@ public class UpstreamAssetImportServiceImpl
     private GithubAssetDownloader downloader;
 
     @Resource
+    private ForgeAssets forgeAssets;
+
+    @Resource
     private GithubUpstreamVersionService github;
 
     @Resource
@@ -361,7 +364,8 @@ public class UpstreamAssetImportServiceImpl
     @Override
     public void download(UpstreamAssetDto asset, Path target) {
         try {
-            downloader.download(asset, target);
+            if (ForgeAssets.managed(asset)) forgeAssets.download(asset, target);
+            else downloader.download(asset, target);
         } catch (SocketTimeoutException
             | SocketException
             | EOFException exception) {

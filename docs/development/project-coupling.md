@@ -4,7 +4,7 @@
 
 ## 结论
 
-1.5 候选的标准安装不预选套件。平台按仓库证据选择语言和工具链，按项目修订执行构建，按已保存的策略和部署声明执行验收。要支持新项目，先看[自动接入依据与人工复核](onboarding-review.md)和[验收模板](../verification/templates.md)。原有部署保留自己的附加验收条件，详见[迁移步骤与核对方法](../verification/trusted-bindings.md)。
+标准安装不预选套件。平台按仓库证据选择语言和工具链，按项目修订执行构建，按已保存的策略和部署声明执行验收。要支持新项目，先看[自动接入依据与人工复核](onboarding-review.md)和[验收模板](../verification/templates.md)。原有部署保留自己的附加验收条件，详见[迁移步骤与核对方法](../verification/trusted-bindings.md)。
 
 「构建环境 → 工具目录 → 流水线版本锁定记录」从 [BuildPipelineMapper.xml](../../server/src/main/resources/mapper/build/BuildPipelineMapper.xml) 的 recentToolchains 读取最近 50 个已保存的步骤锁。多个项目共用同一个 BuildKit 客户端时会显示相同工具和摘要。要核对某次任务的编译环境，在「项目构建环境」选择任务，分别看源代码声明、步骤锁、执行镜像和基础镜像。基础镜像声明本身无法证明编译器实际版本。
 
@@ -21,13 +21,17 @@
 | postgresql18 | database | 指定运行用户和数据库验证步骤 |
 | bookorbit-native | drizzle-postgres | 指定源码归档、迁移目录、数据库名、升级策略、回执和 postgresql18>=18.6-10020 |
 
+## 新增项目时的可配置项
+
+同一类项目可共享[语言识别与工具规则](automatic-build.md#管理识别规则和新增编译工具)，在环境预设中锁定编译镜像和工具版本。独立验收能力通过[组合多个固定版本](../verification/templates.md#组合多个固定版本)复用。项目脚本、镜像、探测入口、数据库和升级预期应在相应配置中维护。发行包继续提供固定的执行协议、摘要校验和隔离限制。
+
 ## 其他固定约束
 
 | 类别 | 位置和实际影响 |
 | --- | --- |
-| 机型 | [按已同步设备选择机型](../verification/device-targets.md)用于流水线校验、供源预览、回退和第三方目录查询。未指定目标的旧接口、历史证据和已有审批仍保留 DS920+ 与 geminilake 的兼容条件。 |
+| 机型 | [自动接入和发布目标](../platform/device-targets.md)从设备清单读取。另见[按已同步设备选择机型](../verification/device-targets.md)，用于流水线校验、供源预览、回退和第三方目录查询。未指定目标的旧接口、历史证据和已有审批仍保留 DS920+ 与 geminilake 的兼容条件。 |
 | DSM 服务依赖 | [Compose 修订检查](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildPipelineServiceImpl.java)原来按整串文本匹配 ContainerManager。现在按依赖语义检查，允许更高的最低版本，仍要求唯一的同名依赖及最低构建号 1432。 |
-| 来源服务 | [监测清单导入](../../deploy/common/check-release.py)及[监测项目创建](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowDefinitions.java)限制 GitHub 来源。自动依赖按生态核对公共仓库、版本和摘要，例如 Cargo 的 crates.io 索引。不能凭一个新 Git 地址让平台信任任意下载站。 |
+| 来源服务 | [监测清单导入](../../deploy/common/check-release.py)及[监测项目创建](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowDefinitions.java)按[来源协议](../projects/git-forges.md)读取 GitHub、GitLab、Gitee、Forgejo 及通用 Git。非 GitHub 仓库须预先授权，通用 Git 按稳定标签选版，不能获取原生发行附件。自动依赖按生态核对公共仓库、版本和摘要，例如 Cargo 的 crates.io 索引。不能凭一个新 Git 地址让平台信任任意下载站。 |
 | 验收环境 | [业务探测器](../../worker/sspks/acceptance/sspks_app_probe.py)有固定的默认执行镜像摘要。其他架构要在受信配置中指定合适的 runnerImage。它只影响验收。 |
 
 ## 如何复查

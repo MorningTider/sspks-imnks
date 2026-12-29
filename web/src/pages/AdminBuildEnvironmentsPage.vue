@@ -12,13 +12,15 @@ import {
     compactLock,
     lockSource,
     toolchainLabel,
-    toolsByTemplate,
+    templateTools,
 } from "../utils/toolVersions";
 
 import { requestErrorCode } from "../api/request";
 import ProjectEnvironmentPanel from "../components/ProjectEnvironmentPanel.vue";
 import AutomationSettingsPanel from "../components/AutomationSettingsPanel.vue";
 import BuildImagesPanel from "../components/BuildImagesPanel.vue";
+import DependencySourcesPanel from "../components/DependencySourcesPanel.vue";
+import LanguageRulesPanel from "../components/LanguageRulesPanel.vue";
 import BuildDependencyArchivesPanel from "../components/BuildDependencyArchivesPanel.vue";
 import AdminStoragePage from "./AdminStoragePage.vue";
 
@@ -42,6 +44,8 @@ const panels = [
     { id: "projects", label: "项目构建环境" },
     { id: "presets", label: "环境预设" },
     { id: "images", label: "镜像缓存" },
+    { id: "languageRules", label: "语言与工具规则" },
+    { id: "dependencySources", label: "依赖源" },
     { id: "dependencies", label: "依赖归档" },
     { id: "storage", label: "资源与存储" },
     { id: "catalogPolicy", label: "目录与上传设置" },
@@ -68,7 +72,7 @@ const loading = ref(false);
 const matching = ref(false);
 const cacheNote = ref("");
 const result = ref<ToolchainResolution>();
-const tools = computed(() => toolsByTemplate[template.value] ?? []);
+const tools = computed(() => templateTools(template.value));
 const locks = computed(() => {
     const keyword = text.value.trim().toLowerCase();
     return (overview.value?.locks ?? []).filter((entry) =>
@@ -202,6 +206,13 @@ onMounted(load);
             @saved="load"
         />
         <BuildImagesPanel v-else-if="activePanel === 'images'" />
+        <DependencySourcesPanel
+            v-else-if="activePanel === 'dependencySources'"
+        />
+        <LanguageRulesPanel
+            v-else-if="activePanel === 'languageRules'"
+            @saved="load"
+        />
         <BuildDependencyArchivesPanel
             v-else-if="activePanel === 'dependencies'"
         />
@@ -239,7 +250,7 @@ onMounted(load);
                                 :key="item"
                                 :value="item"
                             >
-                                {{ item
+                                {{ toolchainLabel(item)
                                 }}{{
                                     overview.automaticTemplates.includes(item)
                                         ? ""

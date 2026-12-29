@@ -97,6 +97,68 @@ const tagFilter = ref("");
 const branchFilter = ref("main");
 const checkMinute = ref(0);
 
+const forgePath = "/api/admin/upstream/forges";
+const forgeLabels = {
+    GITHUB: "GitHub",
+    GITLAB: "GitLab",
+    GITEE: "Gitee",
+    FORGEJO: "Forgejo",
+    GIT: "通用 Git",
+} as const;
+type Protocol = keyof typeof forgeLabels;
+type Forge = { origin: string; provider: Protocol; revision: number };
+const forges = ref<Forge[]>([]);
+const draftProviders = ref<Record<string, Protocol>>({});
+const forgeBusy = ref(false);
+const forgeNotice = ref("");
+
+async function loadForges() {
+    forgeBusy.value = true;
+    forgeNotice.value = "";
+    try {
+        forges.value = (await request<Forge[]>(forgePath)) ?? [];
+        draftProviders.value = Object.fromEntries(
+            forges.value.map((item) => [item.origin, item.provider]),
+        );
+    } catch (e) {
+        forgeNotice.value = e instanceof Error ? e.message : "读取来源协议失败";
+    } finally {
+        forgeBusy.value = false;
+    }
+}
+
+async function saveForge(item: Forge) {
+    const provider = draftProviders.value[item.origin];
+    if (forgeBusy.value || !provider || provider === item.provider) return;
+    forgeBusy.value = true;
+    forgeNotice.value = "";
+    try {
+        const saved = await request<Forge>(forgePath, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...item, provider }),
+        });
+        if (!saved) throw new Error("未能保存来源协议");
+        forges.value = forges.value.map((current) =>
+            current.origin === saved.origin ? saved : current,
+        );
+        if (saved.origin === repositoryOrigin.value) candidate.value = null;
+        forgeNotice.value =
+            "已保存 " + saved.origin + " 的协议。请重新检测已有项目。";
+    } catch (e) {
+        forgeNotice.value = e instanceof Error ? e.message : "保存来源协议失败";
+    } finally {
+        forgeBusy.value = false;
+    }
+}
+
+function protocolOf(origin: string) {
+    return (
+        forges.value.find((item) => item.origin === origin)?.provider ??
+        (origin === "https://github.com" ? "GITHUB" : undefined)
+    );
+}
+
 function repositoryUrl(url: string) {
     return url
         .trim()
@@ -137,23 +199,35 @@ async function connectRepository() {
     quickBusy.value = true;
     projectNotice.value = "";
     try {
-        const repo = repositoryUrl(quickUrl.value);
+        const identity = repositoryUrl(quickUrl.value);
+        const repo = identity.startsWith("https://github.com/")
+            ? identity
+            : quickUrl.value.trim().replace(/\/+$/, "");
         const mode = quickMode.value;
         const architecture =
             mode === "release" ? "auto" : quickArchitecture.value;
         const match =
-            /^https:\/\/github\.com\/([a-zA-Z0-9_-]+)\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
-                repo,
+            /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?\/(?:[a-zA-Z0-9_.-]+\/)*([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
+                identity,
             );
         if (!match)
-            throw new Error("请输入完整的 GitHub 公开仓库 HTTPS 地址。");
+            throw new Error(
+                "请填写公开 Git 仓库的 HTTPS 地址，包括组织和仓库名。",
+            );
+        const origin = new URL(repo).origin;
+        const generic = protocolOf(origin) === "GIT";
+        if (mode === "release" && generic)
+            throw new Error(
+                "通用 Git 只提供标签和分支。如站点支持发行 API，请先选择对应的来源协议。",
+            );
         const path = "/api/admin/upstream/projects";
         const saved = await request<Project[]>(path);
         if (!saved) throw new Error("读取已保存的项目失败。");
-        const existing = saved.filter(
-            (p) =>
-                repositoryUrl(p.repository).toLowerCase() ===
-                repo.toLowerCase(),
+        const existing = saved.filter((p) =>
+            origin === "https://github.com"
+                ? repositoryUrl(p.repository).toLowerCase() ===
+                  repo.toLowerCase()
+                : repositoryUrl(p.repository) === identity,
         );
         if (existing.length > 1)
             throw new Error(
@@ -169,7 +243,11 @@ async function connectRepository() {
         )
             throw new Error("请填写 0 到 59 之间的检查分钟数。");
         let source: string =
-            mode === "source" ? sourceTrigger.value : "RELEASE";
+            mode === "source"
+                ? sourceTrigger.value
+                : generic
+                  ? "LATEST_TAG"
+                  : "RELEASE";
         const prefix = mode === "auto" ? "" : tagFilter.value.trim();
         let refName =
             source === "BRANCH"
@@ -194,11 +272,22 @@ async function connectRepository() {
             );
         }
         const first = await probe(source);
+        if (source === "RELEASE" && first?.source === "TAG") {
+            if (mode === "release")
+                throw new Error(
+                    "该来源只提供 Git 标签，无法获取 Release 成品。",
+                );
+            source = "LATEST_TAG";
+            refName = prefix;
+        }
         if (!first?.commitSha) {
             if (mode !== "auto")
                 throw new Error("未发现符合条件的版本，请核对仓库和版本来源。");
+            const tag =
+                source === "LATEST_TAG" || first?.source === "TAG"
+                    ? first
+                    : await probe("LATEST_TAG");
             source = "LATEST_TAG";
-            const tag = await probe("LATEST_TAG");
             if (!tag?.commitSha) {
                 const branch = await probe("FALLBACK", "main");
                 const latest = branch?.commitSha
@@ -424,10 +513,12 @@ const useGitHubRelease = computed(
             repository.value.trim().startsWith("https://github.com/")),
 );
 
-watch(useGitHubRelease, (supported) => {
-    if (!supported && source.value !== "BRANCH" && source.value !== "TAG") {
-        source.value = "BRANCH";
-    }
+const nativeRelease = computed(() => {
+    const protocol = protocolOf(repositoryOrigin.value);
+    return (
+        useGitHubRelease.value ||
+        (!credentialId.value && !!protocol && protocol !== "GIT")
+    );
 });
 const fallbackBranch = ref("");
 const deploymentPolicy = ref("NATIVE_PREFERRED");
@@ -502,8 +593,8 @@ async function uploadIcon(event: Event) {
 }
 const supportsReleaseOptions = computed(
     () =>
-        repository.value.trim().startsWith("https://github.com/") &&
-        !credentialId.value &&
+        !!repositoryOrigin.value &&
+        nativeRelease.value &&
         (source.value === "RELEASE" || source.value === "FALLBACK"),
 );
 const candidate = ref<Candidate | null>(null);
@@ -916,6 +1007,7 @@ function openProjectSection(
     emit("openProjectSection", section, projectId);
 }
 
+onMounted(loadForges);
 onMounted(loadProjects);
 onMounted(loadCredentials);
 </script>
@@ -933,6 +1025,67 @@ onMounted(loadCredentials);
                 手动新建
             </button>
         </div>
+        <details class="git-help forge-settings">
+            <summary>来源协议与附件能力</summary>
+            <p>
+                只列出部署授权的 HTTPS 来源。修改协议会影响该站点的所有公开
+                Release 检测，已有项目需重新检测。GitHub 使用独立
+                API，其他公开站点使用 Git 网络出口。
+            </p>
+            <p>
+                通用 Git 和绑定 HTTPS Git
+                凭据的仓库按稳定标签选版，不查询附件。公开发行附件须与仓库同源，需提供
+                SHA-256 或同名 .sha256 文件，才可导入。
+            </p>
+            <div v-for="item in forges" :key="item.origin" class="git-fields">
+                <label
+                    >{{ item.origin }}
+                    <select
+                        v-model="draftProviders[item.origin]"
+                        :disabled="forgeBusy || item.provider === 'GITHUB'"
+                    >
+                        <option
+                            v-if="item.provider === 'GITHUB'"
+                            value="GITHUB"
+                        >
+                            GitHub
+                        </option>
+                        <template v-else>
+                            <option value="GIT">通用 Git</option>
+                            <option value="GITLAB">GitLab</option>
+                            <option value="GITEE">Gitee</option>
+                            <option value="FORGEJO">Forgejo</option>
+                        </template>
+                    </select>
+                </label>
+                <span>{{
+                    item.provider === "GIT"
+                        ? "分支、标签"
+                        : "分支、标签、Release、附件"
+                }}</span>
+                <button
+                    v-if="item.provider !== 'GITHUB'"
+                    type="button"
+                    class="secondary"
+                    :disabled="
+                        forgeBusy ||
+                        draftProviders[item.origin] === item.provider
+                    "
+                    @click="saveForge(item)"
+                >
+                    保存协议
+                </button>
+            </div>
+            <button
+                type="button"
+                class="secondary"
+                :disabled="forgeBusy"
+                @click="loadForges"
+            >
+                刷新来源
+            </button>
+            <p role="status" v-if="forgeNotice">{{ forgeNotice }}</p>
+        </details>
         <form
             class="git-fields"
             :data-mode="quickMode"
@@ -947,7 +1100,7 @@ onMounted(loadCredentials);
                 </select>
             </label>
             <label class="list-keyword"
-                >GitHub 仓库
+                >HTTPS Git 仓库
                 <input
                     type="url"
                     v-model.trim="quickUrl"
@@ -1015,8 +1168,7 @@ onMounted(loadCredentials);
         </form>
         <div class="git-help">
             <p v-if="quickMode === 'source'">
-                从 GitHub 源码构建
-                SPK。下一步可核对构建环境、启动方式和调度时间。
+                从 Git 源码构建 SPK。下一步可核对构建环境、启动方式和调度时间。
             </p>
             <p v-else-if="quickMode === 'release'">
                 使用上游发布的 SPK。下一步核对附件、架构、套件 ID 和再分发权限。
@@ -1292,9 +1444,13 @@ onMounted(loadCredentials);
                     版本预览和流水线通过平台查询 GitHub。API 令牌不会传给 Git
                     或构建脚本。
                 </small>
-                <small v-else-if="credentialId || !useGitHubRelease">
-                    私仓请选择与仓库主机及端口匹配的 HTTPS 凭证，并指定分支或
-                    Tag。
+                <small v-else-if="nativeRelease">
+                    {{ forgeLabels[protocolOf(repositoryOrigin) ?? "GIT"] }}
+                    公开发行版通过同源 API 查询，只能导入有可核验摘要的附件。
+                </small>
+                <small v-else>
+                    通用 Git 或私有仓库支持指定分支、Tag 和自动发现最高稳定
+                    Tag。Release 按最高稳定 Tag 处理，不提供发行附件。
                 </small>
                 <small v-if="invalidCredential" role="status"
                     >请选择启用且与仓库来源匹配的凭证。</small
@@ -1306,16 +1462,22 @@ onMounted(loadCredentials);
             <label>
                 版本来源
                 <select v-model="source">
-                    <option v-if="useGitHubRelease" value="RELEASE">
-                        正式 Release
+                    <option value="RELEASE">
+                        {{
+                            nativeRelease
+                                ? "正式 Release"
+                                : "发行版（最高稳定 Tag）"
+                        }}
                     </option>
                     <option value="TAG">指定 Tag</option>
-                    <option v-if="useGitHubRelease" value="LATEST_TAG">
-                        自动发现最高稳定 Tag
-                    </option>
+                    <option value="LATEST_TAG">自动发现最高稳定 Tag</option>
                     <option value="BRANCH">指定分支</option>
-                    <option v-if="useGitHubRelease" value="FALLBACK">
-                        Release → Tag → 分支
+                    <option value="FALLBACK">
+                        {{
+                            nativeRelease
+                                ? "Release → Tag → 分支"
+                                : "最高稳定 Tag → 指定 Tag → 分支"
+                        }}
                     </option>
                 </select>
             </label>
@@ -1724,6 +1886,14 @@ onMounted(loadCredentials);
     color: #526a75;
     font-size: 14px;
     line-height: 1.65;
+}
+.forge-settings {
+    margin: 0 0 16px;
+}
+.forge-settings .git-fields {
+    margin: 12px 0;
+    align-items: center;
+    overflow-wrap: anywhere;
 }
 .git-help p {
     margin: 4px 0;

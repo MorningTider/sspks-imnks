@@ -38,6 +38,20 @@ if [[ -n ${SPK_TOOLCHAIN_LOCK:-} && -f /sspks-manager.tgz ]]; then
 fi
 
 probe() {
+    if [[ -n ${SPK_MANAGED_PROBE:-} ]]; then
+        [[ "$1" =~ ^[a-z][a-z0-9_-]{0,24}$ ]] || exit 2
+        # Resolve an actual executable from the approved container, never a shell builtin or repository path.
+        local binary
+        binary=$(type -P "$1") || exit 2
+        [[ "$binary" == /* && "$binary" != /source/* ]] || exit 2
+        case "$SPK_MANAGED_PROBE" in
+            long) "$binary" --version ;;
+            short) "$binary" -version ;;
+            version) "$binary" version ;;
+            *) exit 2 ;;
+        esac
+        return
+    fi
     case "$1" in
         node|npm|pnpm|yarn|cargo|git|bash|docker) "$1" --version ;;
         buildx) docker buildx version ;;
@@ -62,9 +76,9 @@ for pair in "${tools[@]:1}"; do
         echo "Missing or unusable locked tool: $name $expected. ${result:0:250}" >&2
         exit 2
     fi
-    if [[ "$name" == gradle ]]; then result=$(grep '^Gradle ' <<< "$result"); fi
-    if [[ "$name" == composer ]]; then result=$(grep '^Composer version ' <<< "$result"); fi
-    if [[ "$name" == maven ]]; then result=$(grep 'Apache Maven ' <<< "$result" | sed -E 's/\x1B\[[0-9;]*m//g'); fi
+    if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == gradle ]]; then result=$(grep '^Gradle ' <<< "$result"); fi
+    if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == composer ]]; then result=$(grep '^Composer version ' <<< "$result"); fi
+    if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == maven ]]; then result=$(grep 'Apache Maven ' <<< "$result" | sed -E 's/\x1B\[[0-9;]*m//g'); fi
     if [[ ! "$result" =~ ([0-9]+(\.[0-9]+)+) ]]; then
         echo "Could not verify version of $name." >&2
         exit 2
@@ -77,6 +91,7 @@ for pair in "${tools[@]:1}"; do
     fi
     echo "Verified $name $actual"
 done
+unset SPK_MANAGED_PROBE
 
 # Use the locked SDK's own package reader for signed NuGet content. Run before
 # loading project files, in a separate directory inside the offline container.

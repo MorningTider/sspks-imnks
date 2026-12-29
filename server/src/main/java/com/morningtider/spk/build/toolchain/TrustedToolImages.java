@@ -42,17 +42,6 @@ public class TrustedToolImages {
     private static final Pattern RELEASE = Pattern.compile("([0-9]{1,8}[.][0-9]{1,8}(?:[.][0-9]{1,8})?)(?:-((?:slim-)?(?:bookworm|trixie|bullseye)(?:-slim)?|slim|noble|jammy))?");
     private static final Pattern JAVA = Pattern.compile("([0-9]{1,8}[.][0-9]{1,8}[.][0-9]{1,8})-(?:eclipse-temurin-|jdk)([0-9]{1,3})(?:-(?:noble|jammy|bookworm|trixie))?");
     private static final Pattern PREFIX = Pattern.compile("^(?:[=v]+)?([0-9]{1,8}(?:[.][0-9]{1,8}){0,3})(?:[.][xX*])?$");
-    private static final Map<String, String> REPOSITORIES = Map.ofEntries(Map.entry("npm", "node"),
-        Map.entry("pnpm", "node"),
-        Map.entry("yarn", "node"),
-        Map.entry("python", "python"),
-        Map.entry("pip", "python"),
-        Map.entry("go", "golang"),
-        Map.entry("maven", "maven"),
-        Map.entry("gradle", "gradle"),
-        Map.entry("cargo", "rust"),
-        Map.entry("composer", "php"),
-        Map.entry("cmake", "gcc"));
 
     record Access(String origin, String route, Proxy proxy, long revision) {
         Access(String origin, String route, Proxy proxy) {
@@ -77,17 +66,15 @@ public class TrustedToolImages {
     record Candidate(String image, String tag, Map<String, String> versions) {}
 
     static String tool(String template) {
-        return switch (template) {
-            case "go" -> "go";
-            case "cargo" -> "rust";
-            default -> REPOSITORIES.getOrDefault(template, template);
-        };
+        ToolchainDefinitions.Definition row = ToolchainDefinitions.find(template);
+        return row == null ? template : row.primary();
     }
 
     static String repository(String template) {
-        if ("dotnet".equals(template)) return "mcr.microsoft.com/dotnet/sdk";
-        String repo = REPOSITORIES.get(template);
-        return repo == null ? null : "docker.io/library/" + repo;
+        ToolchainDefinitions.Definition row = ToolchainDefinitions.BUILTINS.get(template);
+        if (row == null) return null;
+        String repo = row.repository();
+        return repo.contains("/") ? repo : "docker.io/library/" + repo;
     }
 
     static String registry(String template) {
@@ -113,8 +100,10 @@ public class TrustedToolImages {
         String platform,
         List<ToolRequirement> rules) {
         if ("dotnet".equals(template)) return dotnet(platform, rules);
-        String repo = REPOSITORIES.get(template);
-        if (repo == null) return List.of();
+        ToolchainDefinitions.Definition entry =
+            ToolchainDefinitions.BUILTINS.get(template);
+        if (entry == null) return List.of();
+        String repo = entry.repository();
         String primary = tool(template);
         if (mirrors != null && !"hub.docker.com".equals(currentOrigin())) {
             return mirrors.resolve(lookup.get().access(),

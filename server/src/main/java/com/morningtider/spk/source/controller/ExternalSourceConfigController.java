@@ -1,5 +1,6 @@
 package com.morningtider.spk.source.controller;
 
+import com.morningtider.spk.artifact.vo.PublicationTargetVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
@@ -260,7 +261,8 @@ public class ExternalSourceConfigController {
             request.useDownloadToken(),
             null,
             true,
-            request.publishFirmware());
+            request.publishFirmware(),
+            PublicationTargetVo.toDto(request.publishTarget()));
         return ResultUtils.success(toDraftRule(drafts.save(id, draft, request.redistributionConfirmed())));
     }
 
@@ -285,7 +287,8 @@ public class ExternalSourceConfigController {
             rule.useDownloadToken(),
             rule.lastVersion(),
             rule.active(),
-            rule.publishFirmware());
+            rule.publishFirmware(),
+            PublicationTargetVo.from(rule.publishTarget()));
     }
 
     private ExternalSourceSyncVo toSyncVo(ExternalSourceSyncDto dto) {
@@ -321,7 +324,8 @@ public class ExternalSourceConfigController {
         ExternalSourceConfigDto draft = new ExternalSourceConfigDto(id,
             request.getName(),
             request.getUrl(),
-            request.getFirmware());
+            request.getFirmware(),
+            request.getModel());
         return ResultUtils.success(toVo(configs.save(id, draft, request.getToken())));
     }
 
@@ -329,6 +333,7 @@ public class ExternalSourceConfigController {
         return new ExternalSourceConfigVo(dto.id(),
             dto.name(),
             dto.url(),
-            dto.firmware());
+            dto.firmware(),
+            dto.model());
     }
 }

@@ -17,6 +17,9 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
+import com.morningtider.spk.build.toolchain.LanguageRules;
+import com.morningtider.spk.build.toolchain.LanguageRules.Change;
+import com.morningtider.spk.build.toolchain.LanguageRules.Rule;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
@@ -99,6 +102,90 @@ class AutomaticToolchainFlowTest {
 
     @Resource
     private PlatformSettingsService settings;
+
+    @Resource
+    private LanguageRules languages;
+
+    @Test
+    void managedRuleBindsOneEnvironmentAndShipsOnlyAnApprovedProbe() {
+        Environment env = new Environment("compiler",
+            "shell",
+            "sha256:" + "7".repeat(64),
+            null,
+            320,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Map.of("crystal", "1.7.3"),
+            "linux/amd64");
+        presets(env);
+        String name = "custom:crystal:long";
+        Rule rule = new Rule(name,
+            true,
+            List.of(List.of("shard.yml")),
+            ">=1 <2",
+            "compiler");
+        Change change = new Change(0, List.of(rule));
+        assertEquals(1, languages.save(change, "operator").revision());
+        assertThrows(BuildException.class, () ->
+            languages.save(change, "stale"));
+        Resolution result = tools.resolve(new ToolchainCatalog.Query(name, "linux/amd64", List.of()));
+        assertEquals(env.image(), result.image());
+        assertEquals("linux/amd64;crystal=1.7.3", result.lock());
+        assertThrows(BuildException.class, () ->
+            tools.resolve(new ToolchainCatalog.Query(name, "linux/arm64", List.of())));
+        assertThrows(BuildException.class, () ->
+            tools.resolve(new ToolchainCatalog.Query(name,
+                    "linux/amd64",
+                    List.of(new ToolRequirement("crystal", "2.x", "project")))));
+        BuildPipelineDto base = save("preset:" + name,
+            result.lock(),
+            env.image(),
+            "shell");
+        assertEquals(BuildPipelineDto.AUTOMATIC_TOOLS, base.schemaVersion());
+        db.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,pipeline_revision_id)
+            VALUES('managed','p','https://github.com/team/repo','BRANCH','main',?,?,'QUEUED',CURRENT_TIMESTAMP,?)
+            """,
+            COMMIT,
+            env.image(),
+            base.id());
+        languages.save(new Change(1, List.of()), "operator");
+        BuildPipelineStageDto dispatched = mapper
+            .findTaskStages("managed")
+            .getFirst();
+        assertEquals("preset:" + name, dispatched.autoToolchain());
+        assertEquals(result.lock(), dispatched.toolchainLock());
+        assertThrows(BuildException.class, () ->
+            tools.resolve(new ToolchainCatalog.Query(name, "linux/amd64", List.of())));
+        assertThrows(BuildException.class, () ->
+            save("preset:" + name, result.lock(), env.image(), "shell"));
+    }
+
+    @Test
+    void rulesConstrainBuiltinsAndRejectCommandOrPathInjection() {
+        presets(go("first", "1", "1.22.0", "linux/amd64", null),
+            go("second", "2", "1.23.2", "linux/amd64", null));
+        Rule rule = new Rule("go", true, List.of(), "1.23.x", "second");
+        languages.save(new Change(0, List.of(rule)), "operator");
+        assertEquals("linux/amd64;go=1.23.2",
+            tools
+                .resolve(new ToolchainCatalog.Query("go", "linux/amd64", List.of()))
+                .lock());
+        for (Rule invalid : List.of(new Rule("go", true, List.of(List.of("../bad")), "*", "first"),
+            new Rule("custom:sh:eval",
+                true,
+                List.of(List.of("sample")),
+                "*",
+                "second"),
+            new Rule("go", true, List.of(), ">=2", "second"))) {
+            assertThrows(BuildException.class, () ->
+                languages.save(new Change(1, List.of(invalid)), "operator"));
+        }
+        assertEquals(1, languages.view().revision());
+    }
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {

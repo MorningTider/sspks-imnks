@@ -144,7 +144,8 @@ public class LocalBuildScheduler {
                 session.scriptFileTransfers(),
                 session.scriptValueTransfers(),
                 WorkerLease.LOCAL_ACCOUNT,
-                session.capacity().targetPlatform());
+                session.capacity().targetPlatform(),
+                session.dependencySourcesSha256());
             monitor.observe("local",
                 schema,
                 session.capacity(),

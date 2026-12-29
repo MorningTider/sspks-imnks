@@ -1,7 +1,7 @@
 package com.morningtider.spk.upstream.dto;
 
 /**
- * GitHub 正式发行版提供的成品附件。
+ * 上游正式发行版提供的成品附件。
  */
 public record UpstreamAssetDto(String name,
     long size,

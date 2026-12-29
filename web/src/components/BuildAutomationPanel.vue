@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PublicationDevicePicker from "./PublicationDevicePicker.vue";
+import type { PublicationTarget } from "../api/deviceAcceptance";
 import { onMounted, ref } from "vue";
 import { listPipelines, type PipelineRevision } from "../api/buildTasks";
 import {
@@ -14,7 +16,24 @@ const emit = defineEmits<{
 }>();
 const revisions = ref<PipelineRevision[]>([]);
 const mode = ref<"DISCOVER" | "DRAFT" | "PUBLISH">("DISCOVER");
-const publishFirmware = ref("");
+const publishTarget = ref<PublicationTarget | null>(null);
+const legacyFirmware = ref("");
+const useLegacy = ref(false);
+
+function selectTarget(target: PublicationTarget | null) {
+    publishTarget.value = target;
+    redistributionConfirmed.value = false;
+}
+
+function restoreTarget(
+    settings: NonNullable<Awaited<ReturnType<typeof readBuildAutomation>>>,
+) {
+    publishTarget.value = settings.publishTarget ?? null;
+    legacyFirmware.value = settings.publishTarget
+        ? ""
+        : (settings.publishFirmware ?? "");
+    useLegacy.value = !!legacyFirmware.value;
+}
 const redistributionConfirmed = ref(false);
 const pipeline = ref("");
 const versionBase = ref("");
@@ -45,7 +64,7 @@ onMounted(async () => {
                     ? "PUBLISH"
                     : "DRAFT"
                 : "DISCOVER";
-            publishFirmware.value = settings.publishFirmware ?? "";
+            restoreTarget(settings);
             pipeline.value = settings.pipelineRevisionId ?? "";
             versionBase.value = settings.versionBase ?? "";
             nextRevision.value = settings.nextRevision;
@@ -65,6 +84,9 @@ async function save() {
     if (
         busy.value ||
         !loaded.value ||
+        (mode.value === "PUBLISH" &&
+            (!redistributionConfirmed.value ||
+                (!useLegacy.value && !publishTarget.value))) ||
         (mode.value !== "DISCOVER" && nextRevision.value === "")
     )
         return;
@@ -74,8 +96,16 @@ async function save() {
     try {
         const saved = await saveBuildAutomation(props.projectId, {
             enabled: mode.value !== "DISCOVER",
+            publishTarget:
+                mode.value === "PUBLISH" && !useLegacy.value
+                    ? publishTarget.value
+                    : null,
             publishFirmware:
-                mode.value === "PUBLISH" ? publishFirmware.value : null,
+                mode.value !== "PUBLISH"
+                    ? null
+                    : useLegacy.value
+                      ? legacyFirmware.value
+                      : (publishTarget.value?.firmware ?? null),
             redistributionConfirmed:
                 mode.value === "PUBLISH" && redistributionConfirmed.value,
             pipelineRevisionId: pipeline.value || null,
@@ -85,6 +115,7 @@ async function save() {
             keepLatestQueued: keepLatestQueued.value,
         });
         if (saved) {
+            restoreTarget(saved);
             nextRevision.value = saved.nextRevision;
             redistributionConfirmed.value = false;
             notice.value = "构建策略已保存。";
@@ -109,7 +140,7 @@ async function save() {
                 <select v-model="mode" :disabled="busy || !loaded">
                     <option value="DISCOVER">仅记录事件</option>
                     <option value="DRAFT">构建并保存为待审草稿</option>
-                    <option value="PUBLISH">通过 DS920+ 实机验证后发布</option>
+                    <option value="PUBLISH">通过指定设备实机验证后发布</option>
                 </select>
             </label>
             <template v-if="mode !== 'DISCOVER'">
@@ -167,19 +198,24 @@ async function save() {
             </template>
             <template v-if="mode === 'PUBLISH'">
                 <p>
-                    自动发布要求同一次构建通过已配置的项目测试和 SPK
-                    静态校验，并且该安装包在指定 DSM 构建号的最新实机验证通过。
+                    同一次构建须通过项目测试和 SPK
+                    静态校验。发布前复核所选设备最近五分钟的清单、套件运行版本和最新实机验收结果。
                 </p>
-                <label>
-                    必须通过验证的 DSM 构建号
+                <label v-if="legacyFirmware">
                     <input
-                        v-model.trim="publishFirmware"
-                        placeholder="7.4-90080"
-                        required
-                        pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                        type="checkbox"
+                        v-model="useLegacy"
                         :disabled="busy"
+                        @change="redistributionConfirmed = false"
                     />
+                    沿用原来的未绑定验收规则（DSM {{ legacyFirmware }}）
                 </label>
+                <PublicationDevicePicker
+                    v-if="!useLegacy"
+                    :model-value="publishTarget"
+                    :disabled="busy"
+                    @update:model-value="selectTarget"
+                />
                 <label class="redistribution-confirmation">
                     <input
                         v-model="redistributionConfirmed"
@@ -190,7 +226,15 @@ async function save() {
                     我确认拥有该项目构建产物的再分发权限
                 </label>
             </template>
-            <button type="submit" class="secondary" :disabled="busy || !loaded">
+            <button
+                type="submit"
+                class="secondary"
+                :disabled="
+                    busy ||
+                    !loaded ||
+                    (mode === 'PUBLISH' && !useLegacy && !publishTarget)
+                "
+            >
                 保存处理策略
             </button>
         </form>

@@ -56,6 +56,9 @@ class WorkflowResources {
     private UpstreamVersionService versions;
 
     @Resource
+    private ForgeReleases forges;
+
+    @Resource
     private BuildDependencyArchiveService dependencyArchives;
 
     @Resource
@@ -281,6 +284,11 @@ class WorkflowResources {
     private UpstreamCandidateDto releaseByTag(UpstreamProjectDto project,
         String repository,
         String tag) {
+        if (!repository.startsWith("https://github.com/")) {
+            if (repository.equals(project.repository()) &&
+                project.credentialId() != null) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+            return forges.byTag(repository, tag);
+        }
         if (project.githubCredentialId() != null &&
             repository.equals(project.repository())) {
             return versions.releaseByTag(repository,

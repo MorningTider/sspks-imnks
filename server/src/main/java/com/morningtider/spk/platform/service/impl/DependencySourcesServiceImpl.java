@@ -1,0 +1,225 @@
+package com.morningtider.spk.platform.service.impl;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
+import com.morningtider.spk.platform.dto.DependencySources;
+import com.morningtider.spk.platform.dto.DependencySources.Ecosystem;
+import com.morningtider.spk.platform.dto.DependencySources.Group;
+import com.morningtider.spk.platform.dto.DependencySources.Repository;
+import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.entity.DependencySourcesDo;
+import com.morningtider.spk.platform.exception.ResourceFetchErrorCode;
+import com.morningtider.spk.platform.exception.ResourceFetchException;
+import com.morningtider.spk.platform.mapper.DependencySourcesMapper;
+import com.morningtider.spk.platform.service.DependencySourcesService;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.Resource;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 对平台与 Worker 共用的部署目录进行授权校验，禁止从流水线指定外部地址。
+ */
+@Service
+public class DependencySourcesServiceImpl implements DependencySourcesService {
+
+    private record Catalog(List<Ecosystem> ecosystems,
+        List<Repository> repositories) {}
+
+    private static final Pattern BASE = Pattern.compile("https://[a-z0-9.-]{1,253}(?::[1-9][0-9]{0,4})?(?:/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)*");
+    private static final ObjectMapper JSON = JsonMapper.builder()
+        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+        .build();
+
+    @Resource
+    private DependencySourcesMapper storage;
+
+    @Resource
+    private DeploymentProxies approved;
+
+    @Value("${SPK_DEPENDENCY_REPOSITORIES:}")
+    private String additions;
+
+    private final Map<String, Ecosystem> ecosystems = new HashMap<>();
+    private final Map<String, Repository> repositories = new HashMap<>();
+    private Catalog catalog;
+    private String digest;
+
+    @PostConstruct
+    void initialize() {
+        try {
+            byte[] data = new ClassPathResource("dependency-sources.json").getContentAsByteArray();
+            byte[] extra = additions.strip().getBytes(StandardCharsets.UTF_8);
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            sha.update(data);
+            sha.update((byte) 0);
+            digest = HexFormat.of().formatHex(sha.digest(extra));
+            Catalog defaults = JSON.readValue(data, Catalog.class);
+            for (Ecosystem item : defaults.ecosystems()) {
+                ecosystems.put(item.id(), item);
+            }
+            List<Repository> all = new ArrayList<>(defaults.repositories());
+            if (extra.length > 0) {
+                List<Repository> more = JSON.readValue(extra,
+                    new TypeReference<>() {});
+                if (more == null || more.size() > 128) throw new IllegalArgumentException();
+                all.addAll(more);
+            }
+            for (Repository item : all) {
+                if (item == null ||
+                    item.id() == null ||
+                    !item.id().matches("[a-zA-Z0-9_-]{1,64}") ||
+                    repositories.put(item.id(), item) != null ||
+                    !ecosystems.containsKey(item.ecosystem()) ||
+                    !("DOMESTIC".equals(item.kind()) ||
+                        "PRIVATE".equals(item.kind())) ||
+                    item.credential() == null ||
+                    (item.credential() && !"PRIVATE".equals(item.kind())) ||
+                    item.base() == null ||
+                    item.base().length() > 512 ||
+                    !BASE.matcher(item.base()).matches()) {
+                    throw new IllegalArgumentException();
+                }
+                URI base = URI.create(item.base());
+                if (base.getHost() == null ||
+                    base.getHost().endsWith(".") ||
+                    base.getPort() > 65535) {
+                    throw new IllegalArgumentException();
+                }
+                for (String part : base.getHost().split("\\.")) {
+                    if (part.length() > 63) throw new IllegalArgumentException();
+                }
+            }
+            catalog = new Catalog(defaults.ecosystems(), List.copyOf(all));
+        } catch (IOException
+            | IllegalArgumentException
+            | NoSuchAlgorithmException error) {
+            // 禁止配置值经 JSON 解析错误进入日志。
+            throw new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_CONFIG);
+        }
+    }
+
+    @Override
+    public DependencyDirectoryDto read() {
+        DependencySourcesDo row = storage.current();
+        List<Group> groups = parse(row);
+        return new DependencyDirectoryDto(row.revision(),
+            digest,
+            groups,
+            catalog.ecosystems(),
+            catalog.repositories(),
+            approved.names().stream().sorted().toList(),
+            !groups.isEmpty() && !digest.equals(row.catalog()));
+    }
+
+    @Override
+    @Transactional
+    public DependencyDirectoryDto save(DependencySources policy, String actor) {
+        if (!digest.equals(policy.catalog())) throw stale();
+        validate(policy.groups());
+        try {
+            if (storage.save(policy.revision(),
+                    digest,
+                    JSON.writeValueAsString(policy.groups()),
+                    actor,
+                    System.currentTimeMillis()) != 1) throw stale();
+            return read();
+        } catch (IOException error) {
+            throw new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_CONFIG);
+        }
+    }
+
+    @Override
+    public DependencySources snapshot() {
+        DependencySourcesDo row = storage.current();
+        List<Group> groups = parse(row);
+        if (groups.isEmpty()) return null;
+        if (!digest.equals(row.catalog())) throw stale();
+        validate(groups);
+        return new DependencySources(row.revision(), digest, groups);
+    }
+
+    @Override
+    public boolean compatible(String fingerprint) {
+        DependencySourcesDo row = storage.current();
+        return ("[]".equals(row.groupsJson()) ||
+            (digest.equals(fingerprint) && digest.equals(row.catalog())));
+    }
+
+    private List<Group> parse(DependencySourcesDo row) {
+        try {
+            return JSON.readValue(row.groupsJson(), new TypeReference<>() {});
+        } catch (IOException error) {
+            throw new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_CONFIG);
+        }
+    }
+
+    private void validate(List<Group> groups) {
+        if (groups == null || groups.size() > ecosystems.size()) throw invalid();
+        Map<String, Set<String>> hosts = new HashMap<>();
+        for (Group group : groups) {
+            if (group == null ||
+                !ecosystems.containsKey(group.ecosystem()) ||
+                hosts.containsKey(group.ecosystem()) ||
+                group.routes() == null ||
+                group.routes().isEmpty() ||
+                group.routes().size() > 8) throw invalid();
+            Set<String> targets = new HashSet<>();
+            hosts.put(group.ecosystem(), targets);
+            Set<Route> unique = new HashSet<>();
+            for (Route route : group.routes()) {
+                if (route == null ||
+                    !unique.add(route) ||
+                    route.proxy() == null ||
+                    !("@direct".equals(route.proxy()) ||
+                        "@inherit".equals(route.proxy()) ||
+                        approved.names().contains(route.proxy()))) throw invalid();
+                if ("@official".equals(route.source())) {
+                    targets.add(ecosystems.get(group.ecosystem()).origin());
+                } else {
+                    Repository repo = repositories.get(route.source());
+                    if (repo == null ||
+                        !group.ecosystem().equals(repo.ecosystem())) throw invalid();
+                    targets.add(URI.create(repo.base()).getHost());
+                }
+            }
+        }
+        // Maven 的独立校验要求主源和校验源的所有备选主机互不重叠。
+        Set<String> primary = hosts.getOrDefault("maven",
+            Set.of(ecosystems.get("maven").origin()));
+        Set<String> secondary = hosts.getOrDefault("maven-check",
+            Set.of(ecosystems.get("maven-check").origin()));
+        if (primary.stream().anyMatch(secondary::contains)) throw invalid();
+    }
+
+    private ResourceFetchException stale() {
+        return new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_STALE);
+    }
+
+    private ResourceFetchException invalid() {
+        return new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_INVALID);
+    }
+}

@@ -46,8 +46,10 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     @Override
     public byte[] fetchSnapshot(String sourceUrl,
         String firmware,
-        String token) {
-        byte[] body = externalCatalogClient.fetch(catalogUri(sourceUrl, firmware),
+        String token,
+        String model) {
+        byte[] body = externalCatalogClient.fetch(catalogUri(sourceUrl,
+                ExternalCatalogTargetDto.configured(model, firmware)),
             token);
         preview(new ByteArrayInputStream(body));
         return body;
@@ -65,8 +67,11 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
     }
 
     @Override
-    public void validateSource(String sourceUrl, String firmware) {
-        externalCatalogClient.validateCatalogUri(catalogUri(sourceUrl, firmware));
+    public void validateSource(String sourceUrl,
+        String firmware,
+        String model) {
+        externalCatalogClient.validateCatalogUri(catalogUri(sourceUrl,
+                ExternalCatalogTargetDto.configured(model, firmware)));
     }
 
     @Override
@@ -153,13 +158,6 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
         String md5,
         Long size,
         String url) {}
-
-    private URI catalogUri(String sourceUrl, String firmware) {
-        return catalogUri(sourceUrl,
-            new ExternalCatalogTargetDto(DsmTarget.DEFAULT.unique(),
-                DsmTarget.DEFAULT.arch(),
-                firmware));
-    }
 
     private URI catalogUri(String sourceUrl, ExternalCatalogTargetDto target) {
         String firmware = target.firmware();

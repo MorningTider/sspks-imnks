@@ -34,7 +34,7 @@ class UpgradeDistributionTest(unittest.TestCase):
         target.mkdir()
         with ZipFile(target / "spk-platform-test.jar", "w") as jar:
             jar.write(ROOT / "deploy/tools/sspks_agent.py", "BOOT-INF/classes/device/sspks_agent.py")
-            for name in ("upgrade-contracts.json", "acceptance-extensions.json", "architectures.json", "baseline.json"):
+            for name in ("upgrade-contracts.json", "acceptance-extensions.json", "architectures.json", "toolchains.json", "dependency-sources.json", "baseline.json"):
                 jar.write(FILES["sspks/config/" + name], "BOOT-INF/classes/" + name)
 
     def stage(self, script, *, stderr=None):

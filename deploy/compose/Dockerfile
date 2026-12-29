@@ -3,6 +3,7 @@ WORKDIR /build
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
+COPY worker/sspks/config/toolchains.json /worker/sspks/config/toolchains.json
 RUN npm run build
 
 FROM maven:3.9-eclipse-temurin-21 AS server

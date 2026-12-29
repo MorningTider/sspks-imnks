@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.springframework.stereotype.Service;
 
 /** 自动构建只选目标架构的明确版本。手动固定镜像只按管理员登记的实际工具清单匹配。 */
@@ -32,18 +33,8 @@ public class ToolchainCatalog {
     // 与 Worker 的 required_tools 一致，只匹配独立命令名，不执行用户脚本。
     private static final Pattern CLIENT_COMMAND = Pattern.compile("(?<![\\p{L}\\p{N}_.-])(git|python3)(?![\\p{L}\\p{N}_.-])");
 
-    private static final Map<String, String> EXECUTORS = Map.ofEntries(Map.entry("npm", "npm"),
-        Map.entry("pnpm", "pnpm"),
-        Map.entry("yarn", "shell"),
-        Map.entry("python", "python"),
-        Map.entry("pip", "shell"),
-        Map.entry("maven", "maven"),
-        Map.entry("gradle", "shell"),
-        Map.entry("go", "shell"),
-        Map.entry("cargo", "shell"),
-        Map.entry("dotnet", "shell"),
-        Map.entry("composer", "shell"),
-        Map.entry("cmake", "shell"));
+    @Resource
+    private LanguageRules languageRules;
 
     @Resource
     private PlatformSettingsService settings;
@@ -124,9 +115,23 @@ public class ToolchainCatalog {
 
     /** 返回模板、实际启用的公共目录及最近五十条锁。 */
     public Overview overview() {
-        List<String> templates = EXECUTORS.keySet().stream().sorted().toList();
+        Map<String, LanguageRules.Rule> configured = configured();
+        List<String> templates = Stream.concat(ToolchainDefinitions.BUILTINS.keySet().stream(),
+            configured.keySet().stream())
+            .distinct()
+            .filter(name ->
+                    !configured.containsKey(name) ||
+                    configured.get(name).enabled())
+            .sorted()
+            .toList();
         List<String> automatic = settings.operations().toolchainPublicEnabled()
-            ? templates.stream().filter(this::registryAllowed).toList()
+            ? templates
+                  .stream()
+                  .filter(name ->
+                          !configured.containsKey(name) ||
+                          configured.get(name).preset().isBlank())
+                  .filter(this::registryAllowed)
+                  .toList()
             : List.of();
         return new Overview(templates,
             automatic
@@ -319,7 +324,10 @@ public class ToolchainCatalog {
             step.dependencyInput() != null ||
             step.dependencyArchiveSha256() != null ||
             step.executor() == null ||
-            !step.executor().equals(EXECUTORS.get(source))) return false;
+            ToolchainDefinitions.find(source) == null ||
+            !step
+                .executor()
+                .equals(ToolchainDefinitions.find(source).executor())) return false;
         if (usesPreset(step)) {
             Map<String, String> pinned = versions(step.toolchainLock());
             return (step.image() != null &&
@@ -408,24 +416,55 @@ public class ToolchainCatalog {
      * @return 已匹配的环境及其核验信息
      */
     public Resolution resolve(Query query, boolean refresh) {
-        List<ToolRequirement> tools = rules(query);
-        Resolution selected = preset(query, tools, false);
+        LanguageRules.Rule preference = preference(query);
+        List<ToolRequirement> tools = constrained(query, preference);
+        Resolution selected = preset(query, tools, false, preference);
         return selected != null ? selected : cached(query, tools, refresh);
+    }
+
+    private Map<String, LanguageRules.Rule> configured() {
+        return languageRules == null ? Map.of() : languageRules.current();
+    }
+
+    private LanguageRules.Rule preference(Query query) {
+        if (query == null || query.template() == null) throw invalid();
+        LanguageRules.Rule preference = configured().get(query.template());
+        if ((preference != null && !preference.enabled()) ||
+            (preference == null &&
+                ToolchainDefinitions.managed(query.template()))) throw invalid();
+        return preference;
+    }
+
+    private List<ToolRequirement> constrained(Query query,
+        LanguageRules.Rule preference) {
+        List<ToolRequirement> all = rules(query);
+        if (preference != null && !"*".equals(preference.constraint())) {
+            all.add(new ToolRequirement(TrustedToolImages.tool(query.template()),
+                    preference.constraint(),
+                    "platform"));
+            if (!ToolVersions.conflicts(all).isEmpty()) throw new BuildException(BuildErrorCode.TOOLCHAIN_CONFLICT);
+        }
+        return all;
     }
 
     private Resolution preset(Query query,
         List<ToolRequirement> tools,
-        boolean automaticOnly) {
+        boolean automaticOnly,
+        LanguageRules.Rule preference) {
+        boolean bound = preference != null && !preference.preset().isBlank();
         List<Environment> available = settings
             .automation()
             .environments()
             .stream()
             .filter(e ->
-                    (!automaticOnly ||
+                    (!bound || preference.preset().equals(e.name())) &&
+                    ((!automaticOnly && !bound) ||
                         e.dependency() == null ||
                         e.dependency().isBlank()) &&
                     query.platform().equals(e.platform()) &&
-                    EXECUTORS.get(query.template()).equals(e.executor()) &&
+                    ToolchainDefinitions.find(query.template())
+                        .executor()
+                        .equals(e.executor()) &&
                     e.tools() != null &&
                     !e.tools().isEmpty() &&
                     tools
@@ -434,6 +473,7 @@ public class ToolchainCatalog {
                             ToolVersions.matches(e.tools().get(r.tool()),
                                 r.constraint())))
             .toList();
+        if (available.isEmpty() && bound) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
         if (available.size() > 1) throw new BuildException(BuildErrorCode.TOOLCHAIN_AMBIGUOUS);
         if (!available.isEmpty()) {
             Environment found = available.getFirst();
@@ -461,7 +501,12 @@ public class ToolchainCatalog {
         Query query = new Query(template,
             platform,
             ToolRequirement.forTemplate(template, requirements));
-        List<ToolRequirement> needed = rules(query);
+        LanguageRules.Rule preference = preference(query);
+        List<ToolRequirement> needed = constrained(query, preference);
+        if (preference != null && !preference.preset().isBlank()) {
+            if (!usesPreset(old)) throw invalid();
+            return preset(query, needed, true, preference);
+        }
         Map<String, String> current = versions(old.toolchainLock());
         if (matches(needed, current)) return new Resolution(template,
             platform,
@@ -473,7 +518,7 @@ public class ToolchainCatalog {
             null);
         if (usesPreset(old)) {
             // 既有本地预设仅可替换为受信的同类预设，不能隐式获得公共下载权限。
-            Resolution selected = preset(query, needed, true);
+            Resolution selected = preset(query, needed, true, preference);
             if (selected == null) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
             return selected;
         }
@@ -483,7 +528,7 @@ public class ToolchainCatalog {
     private static List<ToolRequirement> rules(Query query) {
         if (query == null ||
             query.template() == null ||
-            !EXECUTORS.containsKey(query.template()) ||
+            ToolchainDefinitions.find(query.template()) == null ||
             query.platform() == null ||
             !query.platform().matches("linux/(amd64|arm64)") ||
             query.tools() == null ||
@@ -504,7 +549,8 @@ public class ToolchainCatalog {
             ? "cmake"
             : TrustedToolImages.tool(query.template());
         if (result.stream().noneMatch(r -> primary.equals(r.tool()))) result.add(new ToolRequirement(primary, "*", "template"));
-        if (Set.of("maven", "gradle").contains(primary) &&
+        if (!ToolchainDefinitions.managed(query.template()) &&
+            Set.of("maven", "gradle").contains(primary) &&
             result.stream().noneMatch(r -> "jdk".equals(r.tool()))) result.add(new ToolRequirement("jdk", "*", "template"));
         if (Set.of("pnpm", "yarn", "composer", "cargo").contains(query.template()) &&
             result.stream().noneMatch(r -> query.template().equals(r.tool()))) result.add(new ToolRequirement(query.template(), "*", "template"));

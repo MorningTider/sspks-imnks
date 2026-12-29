@@ -135,6 +135,9 @@ prepare_step_inputs() {
                               --mount "type=bind,src=$script_dir/sspks/build/sspks_tools.sh,dst=/sspks-tools.sh,readonly")
             if [[ ${SPK_WORKER_SCRIPT_TOOLS:-} == 1 ]]; then
                 template_options+=(--env SPK_SCRIPT_TOOLS=1)
+                if [[ -n ${SPK_WORKER_PROBE:-} ]]; then
+                    template_options+=(--env "SPK_MANAGED_PROBE=$SPK_WORKER_PROBE")
+                fi
             fi
             if [[ -n ${SPK_WORKER_MANAGER:-} ]]; then
                 manager=$(resolve_worker_path "$SPK_WORKER_MANAGER")

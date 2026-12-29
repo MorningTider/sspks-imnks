@@ -18,7 +18,11 @@ import {
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
 import InventoryTargetPicker from "./InventoryTargetPicker.vue";
-import { useTargetProfile } from "../utils/targetProfile";
+import {
+    useTargetProfile,
+    type InventoryProfile,
+} from "../utils/targetProfile";
+import { modelArchitecture } from "../utils/dsmTarget";
 import ExternalFeedPanel from "./ExternalFeedPanel.vue";
 import ExternalHealthPanel from "./ExternalHealthPanel.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -41,6 +45,16 @@ const editorTitle = computed(
 const editingId = ref("");
 const editingUrl = ref("");
 const editingFirmware = ref("");
+const editingModel = ref("");
+const originalModel = ref("");
+const currentModel = ref("");
+const legacySource = computed(
+    () => editorMode.value === "edit" && !originalModel.value,
+);
+function fillSourceTarget(profile: InventoryProfile) {
+    editingModel.value = profile.model;
+    editingFirmware.value = profile.firmware;
+}
 const saving = ref(false);
 const editorError = ref("");
 const view = ref<"sources" | "saved" | "temporary" | "upload">("sources");
@@ -79,11 +93,8 @@ function configureFeed(source: ExternalSourceConfiguration) {
     feedPanel.value?.configure(source);
 }
 function showFeeds() {
-    feedPanel.value?.showPreview(
-        sourcePage.value?.items[0]?.firmware ??
-            defaultTarget.value?.firmware ??
-            "",
-    );
+    const source = sourcePage.value?.items[0];
+    feedPanel.value?.showPreview(source?.firmware ?? "", source?.model ?? "");
 }
 async function feedSaved(message: string) {
     configurationNotice.value = message;
@@ -316,6 +327,10 @@ function fillEditor(
     sourceName.value = source?.name ?? "";
     editingUrl.value = source?.url ?? "";
     editingFirmware.value = source?.firmware ?? "";
+    originalModel.value = source?.model ?? "";
+    editingModel.value = originalModel.value;
+    const profiles = defaultTarget.value?.profiles;
+    if (!source && profiles?.length === 1) fillSourceTarget(profiles[0]);
     sourceToken.value = "";
     clearToken.value = false;
     editorError.value = "";
@@ -351,16 +366,25 @@ async function openSourceCatalog(source: ExternalSourceConfiguration) {
     activeSource.value = source;
     sourceUrl.value = source.url;
     firmware.value = source.firmware;
+    currentModel.value = source.model ?? "";
     await Promise.all([fetchCatalog(), restoreMatrix()]);
 }
 
 async function saveConfiguration() {
     if (saving.value) return;
+    if (
+        (!legacySource.value || editingModel.value) &&
+        !modelArchitecture(editingModel.value)
+    ) {
+        editorError.value = "请选择已同步设备或填写完整的群晖机型标识。";
+        return;
+    }
     if (editorMode.value === "temporary") {
         view.value = "temporary";
         activeSource.value = undefined;
         sourceUrl.value = editingUrl.value;
         firmware.value = editingFirmware.value;
+        currentModel.value = editingModel.value;
         resetMatrix();
         editorOpen.value = false;
         await fetchCatalog();
@@ -373,6 +397,7 @@ async function saveConfiguration() {
             name: sourceName.value,
             url: editingUrl.value,
             firmware: editingFirmware.value,
+            model: editingModel.value || null,
             token: clearToken.value ? "" : sourceToken.value || undefined,
         });
         if (saved) {
@@ -421,7 +446,11 @@ async function fetchCatalog() {
         const saved = activeSource.value;
         const id = saved
             ? await createSavedCatalogPage(saved.id)
-            : await createTemporaryCatalogPage(sourceUrl.value, firmware.value);
+            : await createTemporaryCatalogPage(
+                  sourceUrl.value,
+                  firmware.value,
+                  currentModel.value,
+              );
         if (!id) throw new Error("远程套件目录为空。");
         previewConfiguration.value = saved?.id ?? "";
         defaultCatalog.value = id;
@@ -575,7 +604,10 @@ async function importPackage(remote: boolean) {
                             </button>
                         </th>
                         <td>{{ source.url }}</td>
-                        <td>{{ source.firmware }}</td>
+                        <td>
+                            {{ source.model || "旧版目标" }} ·
+                            {{ source.firmware }}
+                        </td>
                         <td>
                             {{
                                 source.feedPriority == null
@@ -648,8 +680,12 @@ async function importPackage(remote: boolean) {
                     {{ sourceUrl }} ·
                     <template v-if="matrixActive">按目标矩阵查询</template>
                     <template v-else
-                        >{{ defaultTarget?.legacyModel ?? "旧版目标" }} · DSM
-                        {{ firmware }}</template
+                        >{{
+                            currentModel ||
+                            defaultTarget?.legacyModel ||
+                            "旧版目标"
+                        }}
+                        · DSM {{ firmware }}</template
                     >
                 </p>
             </div>
@@ -689,7 +725,8 @@ async function importPackage(remote: boolean) {
     <AdminFormDialog v-model="editorOpen" :title="editorTitle" :busy="saving">
         <form class="source-editor" @submit.prevent="saveConfiguration">
             <p v-if="editorMode === 'edit'">
-                修改地址、DSM 版本或令牌后，需重新启用实时聚合。
+                修改地址、机型、DSM
+                版本或令牌后，需重新启用实时聚合。已保存的多机型矩阵保持不变。
             </p>
             <p v-if="editorError" class="error" role="alert">
                 {{ editorError }}
@@ -714,8 +751,37 @@ async function importPackage(remote: boolean) {
                     :disabled="saving"
                 />
             </label>
+            <InventoryTargetPicker
+                v-if="!saving"
+                :profiles="defaultTarget?.profiles"
+                @select="fillSourceTarget"
+            />
             <label>
-                {{ defaultTarget?.legacyModel ?? "旧版目标" }} 的 DSM 版本
+                默认查询机型
+                <input
+                    v-model.trim="editingModel"
+                    :required="!legacySource"
+                    :disabled="saving"
+                    maxlength="114"
+                    :placeholder="
+                        legacySource
+                            ? '留空沿用旧版目标'
+                            : '群晖清单中的完整机型标识'
+                    "
+                />
+            </label>
+            <p v-if="modelArchitecture(editingModel)">
+                目标架构 {{ modelArchitecture(editingModel) }}
+            </p>
+            <p v-else-if="legacySource && !editingModel">
+                沿用历史目标 {{ defaultTarget?.legacyModel }}。
+            </p>
+            <p>
+                查询会将机型、架构和 DSM
+                版本发送给此套件源。填写设备清单只会复制这三项。
+            </p>
+            <label>
+                DSM 版本
                 <input
                     v-model.trim="editingFirmware"
                     pattern="7[.][0-9]{1,3}-[0-9]{1,10}"

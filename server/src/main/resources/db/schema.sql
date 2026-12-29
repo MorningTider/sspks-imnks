@@ -3054,3 +3054,89 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_trusted_binding_claims','task_id','任务编号'),
  ('spk_trusted_binding_claims','package_id','绑定的套件标识'),
  ('spk_trusted_binding_claims','revision','本次租约使用的已审批修订号');
+
+-- 删除 NAS 要保留绑定，避免自动发布静默切换为旧版未绑定规则。
+CREATE TABLE IF NOT EXISTS spk_build_publication_targets (
+    project_id TEXT PRIMARY KEY REFERENCES spk_build_automation(project_id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    firmware TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spk_external_publication_targets (
+    rule_id TEXT PRIMARY KEY REFERENCES spk_external_source_release_rules(rule_id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    architecture TEXT NOT NULL,
+    firmware TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_build_publication_targets','','构建自动发布的设备条件'),
+ ('spk_build_publication_targets','project_id','项目自动化配置标识'),
+ ('spk_build_publication_targets','device_id','验收设备标识，删除设备后保留'),
+ ('spk_build_publication_targets','model','管理员确认的完整机型'),
+ ('spk_build_publication_targets','architecture','管理员确认的设备架构'),
+ ('spk_build_publication_targets','firmware','管理员确认的 DSM 版本与构建号'),
+ ('spk_external_publication_targets','','第三方套件源自动发布的设备条件'),
+ ('spk_external_publication_targets','rule_id','第三方套件源自动发布规则标识'),
+ ('spk_external_publication_targets','device_id','验收设备标识，删除设备后保留'),
+ ('spk_external_publication_targets','model','管理员确认的完整机型'),
+ ('spk_external_publication_targets','architecture','管理员确认的设备架构'),
+ ('spk_external_publication_targets','firmware','管理员确认的 DSM 版本与构建号');
+
+CREATE TABLE IF NOT EXISTS upstream_forge_origins (
+    origin TEXT PRIMARY KEY,
+    provider TEXT NOT NULL CHECK(provider IN ('GIT','GITLAB','GITEE','FORGEJO')),
+    revision INTEGER NOT NULL CHECK(revision > 0)
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('upstream_forge_origins','','已授权 HTTPS Git 来源的发行协议'),
+ ('upstream_forge_origins','origin','部署授权的 HTTPS 来源，含非默认端口'),
+ ('upstream_forge_origins','provider','发行版查询协议，GIT 仅使用稳定标签'),
+ ('upstream_forge_origins','revision','协议变更修订号，防止并发覆盖');
+
+-- 语言规则按修订整体替换，历史构建继续使用已审批的步骤和版本锁。
+CREATE TABLE IF NOT EXISTS spk_language_rules (
+    revision INTEGER PRIMARY KEY,
+    rules_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_language_rules','','平台构建语言识别和选型策略'),
+ ('spk_language_rules','revision','递增修订号'),
+ ('spk_language_rules','rules_json','声明式标记文件、版本约束和预设选择'),
+ ('spk_language_rules','actor','修改管理员'),
+ ('spk_language_rules','created_at','保存时间戳');
+
+-- 自动构建采用的部署授权与分生态源顺序。凭据仅由 Worker 本地读取。
+CREATE TABLE IF NOT EXISTS spk_dependency_sources (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL,
+    catalog TEXT NOT NULL,
+    groups_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_dependency_sources(id,revision,catalog,groups_json,actor,updated_at)
+VALUES(1,0,'','[]','',0);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_dependency_sources','','自动构建分生态依赖源策略'),
+ ('spk_dependency_sources','id','全局设置固定为 1'),
+ ('spk_dependency_sources','revision','递增修订号'),
+ ('spk_dependency_sources','catalog','已核对的部署授权摘要'),
+ ('spk_dependency_sources','groups_json','按生态保存的来源与代理标识及其顺序'),
+ ('spk_dependency_sources','actor','修改管理员'),
+ ('spk_dependency_sources','updated_at','保存时间戳');
+
+-- 主查询目标和独立编辑的多机型矩阵互不覆盖。
+CREATE TABLE IF NOT EXISTS spk_external_source_targets (
+    source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,
+    model TEXT NOT NULL
+);
+
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_external_source_targets','','第三方套件源的默认查询目标'),
+ ('spk_external_source_targets','source_id','第三方套件源标识，其固件取自同一源配置'),
+ ('spk_external_source_targets','model','默认查询的完整机型标识，决定查询时的 CPU 架构');

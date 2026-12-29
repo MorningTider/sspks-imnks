@@ -1,0 +1,21 @@
+{
+  "ecosystems": [
+    {"id":"npm","label":"Node.js · npm / pnpm / Yarn","origin":"registry.npmjs.org","prefix":""},
+    {"id":"python","label":"Python · wheel 文件","origin":"files.pythonhosted.org","prefix":""},
+    {"id":"pypi","label":"Python · PyPI 元数据","origin":"pypi.org","prefix":""},
+    {"id":"maven","label":"Java · Maven / Gradle","origin":"repo.maven.apache.org","prefix":"/maven2"},
+    {"id":"maven-check","label":"Java · 独立校验源","origin":"maven-central.storage-download.googleapis.com","prefix":"/maven2"},
+    {"id":"go","label":"Go · 模块代理","origin":"proxy.golang.org","prefix":""},
+    {"id":"cargo","label":"Rust · Cargo","origin":"static.crates.io","prefix":""},
+    {"id":"nuget","label":".NET · NuGet V3","origin":"api.nuget.org","prefix":""},
+    {"id":"composer","label":"PHP · Composer","origin":"getcomposer.org","prefix":""},
+    {"id":"github-tree","label":"Composer · GitHub 树清单","origin":"api.github.com","prefix":""},
+    {"id":"github-zip","label":"CMake / Composer · GitHub 归档","origin":"codeload.github.com","prefix":""}
+  ],
+  "repositories": [
+    {"id":"npm-cn","ecosystem":"npm","kind":"DOMESTIC","base":"https://registry.npmmirror.com","credential":false},
+    {"id":"pypi-files-cn","ecosystem":"python","kind":"DOMESTIC","base":"https://pypi.tuna.tsinghua.edu.cn","credential":false},
+    {"id":"maven-cn","ecosystem":"maven","kind":"DOMESTIC","base":"https://maven.aliyun.com/repository/central","credential":false},
+    {"id":"go-cn","ecosystem":"go","kind":"DOMESTIC","base":"https://goproxy.cn","credential":false}
+  ]
+}

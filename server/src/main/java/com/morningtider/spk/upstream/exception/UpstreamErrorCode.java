@@ -13,7 +13,7 @@ import org.springframework.http.HttpStatus;
 public enum UpstreamErrorCode implements ServiceCode {
     UPSTREAM_INPUT("0030001",
         HttpStatus.BAD_REQUEST,
-        "请检查 GitHub 仓库地址及版本来源"),
+        "请检查 Git 仓库地址及版本来源"),
     UPSTREAM_NOT_FOUND("0030002",
         HttpStatus.NOT_FOUND,
         "未找到可访问的上游仓库或引用"),
@@ -22,7 +22,7 @@ public enum UpstreamErrorCode implements ServiceCode {
         "GitHub 请求额度已用尽，请稍后重试"),
     UPSTREAM_UNAVAILABLE("0030004",
         HttpStatus.BAD_GATEWAY,
-        "GitHub 查询失败或未返回有效的提交"),
+        "上游查询失败或未返回有效的提交"),
     UPSTREAM_PROJECT_NAME("0030005",
         HttpStatus.BAD_REQUEST,
         "项目名称不能为空或超过 120 个字符"),

@@ -1,4 +1,5 @@
 import { request } from "./request";
+import type { PublicationTarget } from "./deviceAcceptance";
 
 export interface BuildAutomation {
     enabled: boolean;
@@ -6,6 +7,7 @@ export interface BuildAutomation {
     versionBase: string | null;
     nextRevision: number;
     publishFirmware: string | null;
+    publishTarget: PublicationTarget | null;
     buildFirstCandidate: boolean;
     keepLatestQueued: boolean;
 }

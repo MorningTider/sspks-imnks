@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
@@ -21,7 +20,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.SequenceInputStream;
-import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ProxySelector;
@@ -60,13 +58,6 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
     private static final int TAG_PAGE_LIMIT = 10;
     private static final int MAX_SOURCE_FILE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_SOURCE_TREE_DEPTH = 16;
-    private static final String VERSION_CORE =
-        "v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?";
-    private static final Pattern STABLE_VERSION = Pattern.compile(VERSION_CORE + "(?:-r([0-9]+))?");
-    private static final Pattern RELEASE_VERSION = Pattern.compile(VERSION_CORE +
-            "(?:-r([0-9]+)|-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?" +
-            "(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
-
     private final RestClient client = githubClient(null);
     private final ConcurrentHashMap<Proxy, RestClient> routedClients =
         new ConcurrentHashMap<>();
@@ -463,7 +454,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         String owner,
         String repo,
         String prefix) {
-        VersionTag selected = null;
+        GitVersions.VersionTag selected = null;
         for (int page = 1; page <= TAG_PAGE_LIMIT; page++) {
             JsonNode tags = getPayload(auth,
                 JsonNodeType.ARRAY,
@@ -476,7 +467,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_NOT_FOUND);
             }
             for (JsonNode entry : tags) {
-                VersionTag tag = versionTag(entry.path("name").asText(),
+                GitVersions.VersionTag tag = GitVersions.versionTag(entry.path("name").asText(),
                     prefix);
                 if (tag != null &&
                     (selected == null || tag.compareTo(selected) > 0)) {
@@ -494,47 +485,13 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_TAG_SCAN_LIMIT);
     }
 
-    private static VersionTag versionTag(String name, String prefix) {
-        if (name.length() > 255 || !name.startsWith(prefix)) {
-            return null;
-        }
-        Matcher matcher = STABLE_VERSION.matcher(name.substring(prefix.length()));
-        if (!matcher.matches()) {
-            return null;
-        }
-        return new VersionTag(name, versionNumbers(matcher));
-    }
-
-    // 按生成的 SPK 版本保留数字段顺序。三段标签的 -r 修订号紧跟第三段。
-    private static List<BigInteger> versionNumbers(Matcher match) {
-        List<BigInteger> numbers = new ArrayList<>(5);
-        for (int index = 1; index <= 5; index++) {
-            String part = match.group(index);
-            if (part != null) numbers.add(new BigInteger(part));
-        }
-        return numbers;
-    }
-
-    private record VersionTag(String name,
-        List<BigInteger> version) implements Comparable<VersionTag> {
-        @Override
-        public int compareTo(VersionTag other) {
-            int order = compareNumbers(other);
-            return order == 0 ? name.compareTo(other.name) : order;
-        }
-
-        private int compareNumbers(VersionTag other) {
-            return SpkVersion.compareParts(version, other.version);
-        }
-    }
-
     private JsonNode highestRelease(GitRepositoryAccessDto auth,
         String owner,
         String repo,
         String prefix,
         boolean includePrereleases) {
         JsonNode selected = null;
-        ReleaseVersion best = null;
+        GitVersions.ReleaseVersion best = null;
         for (int page = 1; page <= TAG_PAGE_LIMIT; page++) {
             JsonNode releases = getPayload(auth,
                 JsonNodeType.ARRAY,
@@ -554,7 +511,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                     (prerelease && !includePrereleases)) {
                     continue;
                 }
-                ReleaseVersion version = releaseVersion(tag.substring(prefix.length()),
+                GitVersions.ReleaseVersion version = GitVersions.releaseVersion(tag.substring(prefix.length()),
                     prerelease);
                 if (version == null) {
                     continue;
@@ -571,73 +528,11 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
     }
 
-    private static ReleaseVersion releaseVersion(String tag,
-        boolean prerelease) {
-        if (tag.length() > 255) {
-            return null;
-        }
-        Matcher match = RELEASE_VERSION.matcher(tag);
-        if (!match.matches()) {
-            return null;
-        }
-        String suffix = match.group(6);
-        return new ReleaseVersion(versionNumbers(match),
-            suffix == null ? List.of() : List.of(suffix.split("[.]")),
-            prerelease);
-    }
-
     static boolean isVersionDecrease(String source,
         String prefix,
         String previous,
         String next) {
-        if ("RELEASE".equals(source)) {
-            if (!previous.startsWith(prefix) || !next.startsWith(prefix)) {
-                return false;
-            }
-            ReleaseVersion before = releaseVersion(previous.substring(prefix.length()),
-                false);
-            ReleaseVersion after = releaseVersion(next.substring(prefix.length()),
-                false);
-            return (before != null && after != null && after.compareTo(before) < 0);
-        }
-        if ("TAG".equals(source)) {
-            VersionTag before = versionTag(previous, prefix);
-            VersionTag after = versionTag(next, prefix);
-            return (before != null &&
-                after != null &&
-                after.compareNumbers(before) < 0);
-        }
-        return false;
-    }
-
-    private record ReleaseVersion(List<BigInteger> numbers,
-        List<String> suffix,
-        boolean prerelease) implements Comparable<ReleaseVersion> {
-        @Override
-        public int compareTo(ReleaseVersion other) {
-            int order = SpkVersion.compareParts(numbers, other.numbers);
-            if (order != 0) return order;
-            boolean stable = suffix.isEmpty() && !prerelease;
-            boolean otherStable = other.suffix.isEmpty() && !other.prerelease;
-            if (stable != otherStable) return Boolean.compare(stable,
-                otherStable);
-            for (int index = 0;
-                index < Math.min(suffix.size(), other.suffix.size());
-                index++) {
-                String left = suffix.get(index);
-                String right = other.suffix.get(index);
-                boolean leftNumeric = left.matches("[0-9]+");
-                boolean rightNumeric = right.matches("[0-9]+");
-                int result =
-                    leftNumeric && rightNumeric
-                        ? new BigInteger(left).compareTo(new BigInteger(right))
-                        : leftNumeric != rightNumeric
-                          ? Boolean.compare(rightNumeric, leftNumeric)
-                          : left.compareTo(right);
-                if (result != 0) return result;
-            }
-            return Integer.compare(suffix.size(), other.suffix.size());
-        }
+        return GitVersions.isVersionDecrease(source, prefix, previous, next);
     }
 
     private UpstreamCandidateDto release(GitRepositoryAccessDto auth,

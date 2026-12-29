@@ -20,7 +20,14 @@ public interface ExternalSourceConfigMapper
         String status,
         int intervalMinutes,
         Long nextAt,
-        Integer feedPriority) {}
+        Integer feedPriority,
+        String model) {}
+
+    /** 旧版没有目标记录，保持原有供源与导入语义。 */
+    String model(@Param("id") String id);
+
+    /** 保存单目标查询的机型，不改动管理员独立维护的目标矩阵。 */
+    void saveModel(@Param("id") String id, @Param("model") String model);
 
     /** 联合读取来源和实时聚合规则，修订号随每次保存变化。 */
     record Feed(String id,

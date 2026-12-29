@@ -121,7 +121,8 @@ function changeScenario(
                       [field]:
                           field === "status"
                               ? Number(text(event))
-                              : text(event),
+                              : text(event) ||
+                                (field === "media" ? undefined : ""),
                   }
                 : item,
         ),
@@ -179,6 +180,15 @@ const example = JSON.stringify(
                 高级 JSON
             </button>
         </div>
+        <p v-if="draft?.modules?.length" class="summary">
+            组合来源（固定版本）<span
+                v-for="module in draft.modules"
+                :key="module.id"
+                :title="module.id"
+                >{{ module.id.slice(0, 8) }} · 修订
+                {{ module.revision }}　</span
+            >。保留原检查，其他参数可补充。
+        </p>
         <p class="summary">
             只使用合成测试数据。请勿填写真实账号、口令、密钥或业务数据。
         </p>
@@ -478,6 +488,21 @@ const example = JSON.stringify(
                             :value="item.path"
                             @input="changeScenario(index, 'path', $event)"
                     /></label>
+                    <label class="field"
+                        >响应校验<select
+                            :value="item.media || ''"
+                            @change="changeScenario(index, 'media', $event)"
+                        >
+                            <option value="">状态码或 JSON</option>
+                            <option
+                                v-for="format in ['png', 'jpeg', 'mp4', 'wav']"
+                                :key="format"
+                                :value="format"
+                            >
+                                {{ format.toUpperCase() }} 文件头
+                            </option>
+                        </select></label
+                    >
                     <label class="field"
                         >预期状态码<input
                             type="number"

@@ -1,5 +1,5 @@
 <script setup>
-import { useTargetProfile } from "../utils/targetProfile";
+import { readTargetProfile } from "../utils/targetProfile";
 import SpkOriginHistory from "./SpkOriginHistory.vue";
 import SpkDiffPanel from "./SpkDiffPanel.vue";
 import ArtifactSignaturePanel from "./ArtifactSignaturePanel.vue";
@@ -20,7 +20,9 @@ import DsmCategoryEditor from "./DsmCategoryEditor.vue";
 import CatalogCreditEditor from "./CatalogCreditEditor.vue";
 import RuntimeChecksPanel from "./RuntimeChecksPanel.vue";
 
-const defaultTarget = useTargetProfile();
+const defaultTarget = ref(null);
+const publicationPaused = ref(false);
+const legacyVisible = ref(false);
 const legacyModel = computed(
     () => defaultTarget.value?.legacyModel ?? "旧版目标",
 );
@@ -92,7 +94,7 @@ async function loadHistory(item) {
         compatibility,
         builds,
         versions,
-        source,
+        publication,
     ] = await Promise.all([
         request(
             "/api/admin/packages/" +
@@ -112,11 +114,15 @@ async function loadHistory(item) {
         ).catch(() => null),
         listArtifactBuilds(item.id),
         getAdminPackageVersions(item.package_id),
-        request(acceptanceEndpoint(item.package_id)),
+        request(
+            publicationEndpoint(item.package_id) + "/automatic-publication",
+        ),
     ]);
     packageVersions.value = versions ?? [];
     offeredVersion.value = null;
-    acceptance.value = source;
+    acceptance.value = null;
+    legacyVisible.value = false;
+    publicationPaused.value = !!publication?.automaticPublicationPaused;
     acceptanceAddress.value = "";
     dsmPresentation.value = null;
     dsmPresentationError.value = "";
@@ -136,6 +142,30 @@ async function loadHistory(item) {
         compatibility,
         builds: builds ?? [],
     };
+}
+
+function publicationEndpoint(packageId) {
+    return "/api/admin/repository/packages/" + encodeURIComponent(packageId);
+}
+
+function toggleLegacy() {
+    if (legacyVisible.value) {
+        legacyVisible.value = false;
+        acceptanceAddress.value = "";
+        offeredVersion.value = null;
+        return;
+    }
+    const record = history.value;
+    return run(async () => {
+        const [target, source] = await Promise.all([
+            readTargetProfile(),
+            request(acceptanceEndpoint(record.packageId)),
+        ]);
+        if (record !== history.value) return;
+        defaultTarget.value = target;
+        acceptance.value = source;
+        legacyVisible.value = true;
+    });
 }
 
 function acceptanceEndpoint(packageId) {
@@ -279,6 +309,7 @@ async function rollbackHistory() {
         if (current) record.artifact = current;
         packageVersions.value = versions ?? [];
         offeredVersion.value = result;
+        publicationPaused.value = !!result?.automaticPublicationPaused;
         const events = await request(
             "/api/admin/packages/" +
                 encodeURIComponent(record.id) +
@@ -300,13 +331,12 @@ async function resumeAutomaticPublication() {
     )
         return;
     return run(async () => {
-        const route =
-            "/api/admin/repository/ds920-plus/" +
-            encodeURIComponent(record.packageId);
+        const route = publicationEndpoint(record.packageId);
         const result = await request(route + "/resume-auto-publication", {
             method: "POST",
         });
-        if (history.value === record) offeredVersion.value = result;
+        if (history.value === record)
+            publicationPaused.value = !!result?.automaticPublicationPaused;
     });
 }
 
@@ -410,29 +440,11 @@ function approveHistory() {
                     class="version-publication"
                     aria-labelledby="publication-heading"
                 >
-                    <h3 id="publication-heading">旧版供源入口</h3>
+                    <h3 id="publication-heading">套件发布</h3>
                     <p>
-                        要按已登记 NAS
-                        的机型和固件回退，请在下方「设备验收与供源回退」选择设备。这里沿用旧版目标和平台设置的
-                        DSM 版本。
+                        供源回退会暂停此套件的自动发布。请在「设备验收与供源回退」选择实际设备，核对机型、固件及全局影响。
                     </p>
-                    <button
-                        type="button"
-                        class="secondary"
-                        :disabled="busy"
-                        @click="checkOfferedVersion"
-                    >
-                        查看 {{ legacyModel }} 当前供源版本
-                    </button>
-                    <p v-if="offeredVersion" role="status">
-                        DSM {{ defaultTarget?.firmware ?? "未读取" }} ·
-                        {{
-                            offeredVersion.configured
-                                ? offeredVersion.version || "暂无兼容发布版本"
-                                : "尚未配置公开套件源地址"
-                        }}
-                    </p>
-                    <template v-if="offeredVersion?.automaticPublicationPaused">
+                    <template v-if="publicationPaused">
                         <p>此套件的自动发布已暂停。</p>
                         <button
                             type="button"
@@ -446,21 +458,6 @@ function approveHistory() {
                     <p v-if="history.public_release_blocked">
                         当前部署限制此套件公开发布。
                     </p>
-                    <button
-                        v-if="
-                            offeredVersion?.version &&
-                            offeredVersion.version !== history.version &&
-                            ['APPROVED', 'UNLISTED', 'PUBLISHED'].includes(
-                                history.state,
-                            ) &&
-                            !history.public_release_blocked
-                        "
-                        type="button"
-                        :disabled="busy"
-                        @click="rollbackHistory"
-                    >
-                        回退供源到此版本
-                    </button>
                     <button
                         v-if="
                             history.state === 'APPROVED' ||
@@ -503,6 +500,29 @@ function approveHistory() {
             <p v-if="error" class="error" role="alert">
                 {{ error }}
             </p>
+            <RuntimeChecksPanel
+                :key="history.id"
+                :package-id="history.packageId"
+                :version="history.version"
+                :artifact-id="history.id"
+                :sha256="history.sha256"
+                :state="history.state"
+                @recorded="emit('changed')"
+                @rolled-back="refreshRollback"
+            />
+            <button
+                type="button"
+                class="secondary"
+                :aria-expanded="legacyVisible"
+                :disabled="busy"
+                @click="toggleLegacy"
+            >
+                {{
+                    legacyVisible
+                        ? "收起旧版供源入口"
+                        : "查看旧版未绑定设备的供源与验收"
+                }}
+            </button>
             <ArtifactSignaturePanel
                 v-if="
                     !['ARCHIVED', 'PURGED', 'PURGING', 'DELETING'].includes(
@@ -520,64 +540,103 @@ function approveHistory() {
                 :versions="packageVersions"
             />
             <section
-                v-if="!history.public_release_blocked"
+                v-if="legacyVisible"
                 class="version-publication version-acceptance"
                 aria-labelledby="acceptance-heading"
             >
-                <h3 id="acceptance-heading">{{ legacyModel }} 验收源</h3>
+                <h3 id="acceptance-heading">旧版供源 · {{ legacyModel }}</h3>
                 <p>
-                    将 24
-                    小时内有效的地址加到群晖套件中心。持有地址即可下载当前验收版本。
+                    保留历史未绑定设备的供源与验收设置，使用平台默认 DSM 版本。
                 </p>
-                <p v-if="acceptance" role="status">
-                    当前供源 {{ acceptance.version }} ·
-                    <PlatformDateTime :value="acceptance.expiresAt" /> 到期
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="checkOfferedVersion"
+                >
+                    查看 {{ legacyModel }} 当前供源版本
+                </button>
+                <p v-if="offeredVersion" role="status">
+                    DSM {{ defaultTarget?.firmware ?? "未读取" }} ·
+                    {{
+                        offeredVersion.configured
+                            ? offeredVersion.version || "暂无兼容发布版本"
+                            : "尚未配置公开套件源地址"
+                    }}
                 </p>
-                <label v-if="acceptanceAddress">
-                    验收地址仅在生成时显示，请复制到套件中心。
-                    <input :value="acceptanceAddress" type="url" readonly />
-                </label>
-                <div class="version-acceptance-actions">
-                    <button
-                        v-if="
-                            acceptance &&
-                            acceptance.artifactId !== history.id &&
-                            ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(
-                                history.state,
-                            )
-                        "
-                        type="button"
-                        class="secondary"
-                        :disabled="busy"
-                        @click="selectAcceptance(false)"
-                    >
-                        用原地址供给此版本
-                    </button>
-                    <button
-                        v-if="
-                            ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(
-                                history.state,
-                            )
-                        "
-                        type="button"
-                        class="secondary"
-                        :disabled="busy"
-                        @click="selectAcceptance(true)"
-                    >
-                        {{
-                            acceptance ? "更换地址并供给此版本" : "生成验收地址"
-                        }}
-                    </button>
-                    <button
-                        v-if="acceptance"
-                        type="button"
-                        class="secondary"
-                        :disabled="busy"
-                        @click="revokeAcceptance"
-                    >
-                        撤销验收地址
-                    </button>
-                </div>
+                <button
+                    v-if="
+                        offeredVersion?.version &&
+                        offeredVersion.version !== history.version &&
+                        ['APPROVED', 'UNLISTED', 'PUBLISHED'].includes(
+                            history.state,
+                        ) &&
+                        !history.public_release_blocked
+                    "
+                    type="button"
+                    :disabled="busy"
+                    @click="rollbackHistory"
+                >
+                    回退供源到此版本
+                </button>
+                <template v-if="!history.public_release_blocked">
+                    <h4>{{ legacyModel }} 验收源</h4>
+                    <p>
+                        将 24
+                        小时内有效的地址加到群晖套件中心。持有地址即可下载当前验收版本。
+                    </p>
+                    <p v-if="acceptance" role="status">
+                        当前供源 {{ acceptance.version }} ·
+                        <PlatformDateTime :value="acceptance.expiresAt" /> 到期
+                    </p>
+                    <label v-if="acceptanceAddress">
+                        验收地址仅在生成时显示，请复制到套件中心。
+                        <input :value="acceptanceAddress" type="url" readonly />
+                    </label>
+                    <div class="version-acceptance-actions">
+                        <button
+                            v-if="
+                                acceptance &&
+                                acceptance.artifactId !== history.id &&
+                                ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(
+                                    history.state,
+                                )
+                            "
+                            type="button"
+                            class="secondary"
+                            :disabled="busy"
+                            @click="selectAcceptance(false)"
+                        >
+                            用原地址供给此版本
+                        </button>
+                        <button
+                            v-if="
+                                ['DRAFT', 'APPROVED', 'PUBLISHED'].includes(
+                                    history.state,
+                                )
+                            "
+                            type="button"
+                            class="secondary"
+                            :disabled="busy"
+                            @click="selectAcceptance(true)"
+                        >
+                            {{
+                                acceptance
+                                    ? "更换地址并供给此版本"
+                                    : "生成验收地址"
+                            }}
+                        </button>
+                        <button
+                            v-if="acceptance"
+                            type="button"
+                            class="secondary"
+                            :disabled="busy"
+                            @click="revokeAcceptance"
+                        >
+                            撤销验收地址
+                        </button>
+                    </div>
+                </template>
             </section>
             <form class="version-category" @submit.prevent="saveCategory">
                 <label
@@ -680,16 +739,6 @@ function approveHistory() {
                     <p v-else>依赖文件为空。</p>
                 </details>
             </section>
-            <RuntimeChecksPanel
-                :key="history.id"
-                :package-id="history.packageId"
-                :version="history.version"
-                :artifact-id="history.id"
-                :sha256="history.sha256"
-                :state="history.state"
-                @recorded="emit('changed')"
-                @rolled-back="refreshRollback"
-            />
             <div class="version-activity">
                 <h3>状态变更</h3>
                 <span>下载请求 {{ history.downloadCount }} 次</span>

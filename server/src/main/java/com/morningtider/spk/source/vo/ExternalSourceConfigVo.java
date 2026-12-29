@@ -6,4 +6,5 @@ package com.morningtider.spk.source.vo;
 public record ExternalSourceConfigVo(String id,
     String name,
     String url,
-    String firmware) {}
+    String firmware,
+    String model) {}

@@ -50,15 +50,23 @@
     <delete id="removeFeed">
         DELETE FROM spk_external_feeds WHERE source_id = #{id}
     </delete>
+    <select id="model" resultType="string">
+        SELECT model FROM spk_external_source_targets WHERE source_id = #{id}
+    </select>
+    <insert id="saveModel">
+        INSERT INTO spk_external_source_targets(source_id, model) VALUES (#{id}, #{model})
+        ON CONFLICT(source_id) DO UPDATE SET model = excluded.model
+    </insert>
     <sql id="sourceRows">
         WITH source_rows AS (
             SELECT s.id, s.name, s.url, s.firmware,
                 CASE WHEN coalesce(sync.interval_minutes, 0) &gt; 0 THEN '已启用' ELSE '已停用' END AS status,
                 coalesce(sync.interval_minutes, 0) AS intervalMinutes,
                 CASE WHEN sync.interval_minutes &gt; 0 THEN sync.next_check END AS nextAt,
-                CASE WHEN feed.enabled = 1 THEN feed.priority END AS feedPriority
+                CASE WHEN feed.enabled = 1 THEN feed.priority END AS feedPriority, target.model
             FROM spk_external_sources s LEFT JOIN spk_external_source_sync sync ON sync.source_id = s.id
             LEFT JOIN spk_external_feeds feed ON feed.source_id = s.id
+            LEFT JOIN spk_external_source_targets target ON target.source_id = s.id
         )
     </sql>
     <sql id="sourceFilter">

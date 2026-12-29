@@ -6,7 +6,6 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
-import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -28,6 +27,7 @@ import jakarta.annotation.Resource;
 import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.encrypt.Encryptors;
@@ -95,7 +95,13 @@ public class ExternalSourceConfigServiceImpl
             config.name().chars().anyMatch(Character::isISOControl)) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CONFIG_INVALID);
         }
-        catalogs.validateSource(config.url(), config.firmware());
+        String previousModel = id == null ? null : mapper.model(id);
+        String model =
+            config.model() == null
+                ? previousModel
+                : ExternalCatalogTargetDto.configured(config.model(),
+                      config.firmware()).unique();
+        catalogs.validateSource(config.url(), config.firmware(), model);
         if (token != null &&
             !token.isEmpty() &&
             (token.length() > 4096 || !token.matches("[A-Za-z0-9._~+/-]+=*"))) {
@@ -112,6 +118,7 @@ public class ExternalSourceConfigServiceImpl
         } else if (mapper.updateById(record) == 0) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CONFIG_MISSING);
         }
+        if (model != null) mapper.saveModel(record.getId(), model);
         if (token != null && !token.isEmpty()) {
             mapper.saveToken(record.getId(),
                 record.getUrl(),
@@ -129,6 +136,7 @@ public class ExternalSourceConfigServiceImpl
         if (previous != null &&
             (!previous.getUrl().equals(record.getUrl()) ||
                 !previous.getFirmware().equals(record.getFirmware()) ||
+                !Objects.equals(previousModel, model) ||
                 token != null)) {
             mapper.removeFeed(id);
         }
@@ -140,7 +148,8 @@ public class ExternalSourceConfigServiceImpl
         ExternalSourceConfigDo source = find(id);
         return catalogs.fetchSnapshot(source.getUrl(),
             source.getFirmware(),
-            readToken(source));
+            readToken(source),
+            mapper.model(id));
     }
 
     @Override
@@ -157,7 +166,8 @@ public class ExternalSourceConfigServiceImpl
         }
         byte[] snapshot = catalogs.fetchSnapshot(source.getUrl(),
             source.getFirmware(),
-            token);
+            token,
+            mapper.model(id));
         return imports.importAuthenticated(new ByteArrayInputStream(snapshot),
             selection,
             URI.create(source.getUrl()),
@@ -228,8 +238,7 @@ public class ExternalSourceConfigServiceImpl
         ExternalSourceConfigDo source = find(id);
         String stored = mapper.findMatrix(id);
         if (stored == null) {
-            return List.of(new ExternalCatalogTargetDto(DsmTarget.DEFAULT.unique(),
-                    DsmTarget.DEFAULT.arch(),
+            return List.of(ExternalCatalogTargetDto.configured(mapper.model(id),
                     source.getFirmware()));
         }
         try {
@@ -289,6 +298,7 @@ public class ExternalSourceConfigServiceImpl
         return new ExternalSourceConfigDto(record.getId(),
             record.getName(),
             record.getUrl(),
-            record.getFirmware());
+            record.getFirmware(),
+            mapper.model(record.getId()));
     }
 }

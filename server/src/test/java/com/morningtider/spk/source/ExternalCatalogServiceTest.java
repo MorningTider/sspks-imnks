@@ -47,6 +47,44 @@ class ExternalCatalogServiceTest {
     }
 
     @Test
+    void usesSelectedDeviceForSingleTargetQueriesAndRejectsMalformedIdentifiers() {
+        List<URI> requests = new ArrayList<>();
+        ExternalCatalogClient client = new ExternalCatalogClient() {
+            @Override
+            public byte[] fetch(URI uri, String token) {
+                requests.add(uri);
+                return "{\"packages\":[]}".getBytes(StandardCharsets.UTF_8);
+            }
+        };
+        ExternalCatalogServiceImpl service = new ExternalCatalogServiceImpl();
+        ReflectionTestUtils.setField(service, "externalCatalogClient", client);
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        String source =
+            "https://packages.example/dsm?unique=previous&arch=previous";
+        service.fetchSnapshot(source,
+            "7.3-82410",
+            null,
+            "synology_armv8_sample");
+        service.fetchSnapshot(source,
+            "7.4-90080",
+            null,
+            "synology_x86_64_sample+");
+        assertTrue(requests
+                .getFirst()
+                .getRawQuery()
+                .contains("unique=synology_armv8_sample&arch=armv8&major=7&minor=3&build=82410"));
+        assertTrue(requests
+                .getLast()
+                .getRawQuery()
+                .contains("unique=synology_x86_64_sample%2B&arch=x86_64&major=7&minor=4&build=90080"));
+        assertThrows(ExternalSourceException.class, () ->
+            service.fetchSnapshot(source, "7.4-90080", null, "invalid"));
+        assertEquals(2, requests.size());
+    }
+
+    @Test
     void mergesIdenticalVariantsAndKeepsArchitectureAndContentDifferences() {
         List<URI> queries = new ArrayList<>();
         ExternalCatalogClient client = new ExternalCatalogClient() {

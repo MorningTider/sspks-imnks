@@ -11,5 +11,6 @@ public class ExternalSourceConfigRequest {
     private String name;
     private String url;
     private String firmware;
+    private String model;
     private String token;
 }

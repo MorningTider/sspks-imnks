@@ -1,4 +1,5 @@
 import { request } from "./request";
+import type { PublicationTarget } from "./deviceAcceptance";
 
 export interface ExternalPackage {
     packageId: string;
@@ -69,6 +70,7 @@ export interface ExternalSourceConfiguration {
     name: string;
     url: string;
     firmware: string;
+    model?: string | null;
 }
 
 const configurationsPath = "/api/admin/sources/configurations";
@@ -236,6 +238,7 @@ export interface ExternalDraftRule {
     lastVersion: string | null;
     active: boolean;
     publishFirmware: string | null;
+    publishTarget: PublicationTarget | null;
 }
 
 function draftRulesPath(id: string) {
@@ -250,7 +253,11 @@ export function saveExternalDraftRule(
     id: string,
     rule: Pick<
         ExternalDraftRule,
-        "packageId" | "arch" | "useDownloadToken" | "publishFirmware"
+        | "packageId"
+        | "arch"
+        | "useDownloadToken"
+        | "publishFirmware"
+        | "publishTarget"
     >,
 ) {
     return request<ExternalDraftRule>(draftRulesPath(id), {
@@ -289,10 +296,14 @@ export function createSavedCatalogPage(
     );
 }
 
-export function createTemporaryCatalogPage(url: string, firmware: string) {
+export function createTemporaryCatalogPage(
+    url: string,
+    firmware: string,
+    model: string,
+) {
     return request<string>(catalogPagesPath + "/temporary", {
         method: "POST",
-        body: new URLSearchParams({ url, firmware }),
+        body: new URLSearchParams({ url, firmware, model }),
     });
 }
 

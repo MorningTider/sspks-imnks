@@ -201,3 +201,30 @@ test("应用循环属性后才更新生成方式，保存流水线保留修订�
         changelogMode: "UPSTREAM",
     });
 });
+
+test("新校验节点只预填唯一机型，矩阵循环继续继承当前架构", async () => {
+    const { default: Page } = await vite.ssrLoadModule(
+        "/src/pages/AdminWorkflowPage.vue",
+    );
+    const editor = await setupForm(Page, {});
+    const arm = {
+        model: "synology_rtd1296_220j",
+        arch: "rtd1296",
+        firmware: "7.2-64570",
+    };
+    editor.defaultTarget.value = { profiles: [arm], firmware: "7.4-90080" };
+    const verify = editor.newNode("VERIFY_SPK", []);
+    assert.equal(verify.targetArchitecture, arm.arch);
+    assert.equal(verify.settings.checks.targetModel, arm.model);
+    assert.equal(verify.value, arm.firmware);
+    assert.equal(
+        editor.newNode("VERIFY_SPK", [], true).targetArchitecture,
+        undefined,
+    );
+    editor.defaultTarget.value.profiles.push({ ...arm, firmware: "7.3-86009" });
+    assert.equal(
+        editor.newNode("VERIFY_SPK", []).targetArchitecture,
+        undefined,
+    );
+    assert.equal(verify.value, arm.firmware);
+});

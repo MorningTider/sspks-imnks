@@ -2,7 +2,6 @@ package com.morningtider.spk.platform.service.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
@@ -105,8 +104,8 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
         String configured = automation().runtime().acceptanceFirmware();
         if (configured != null) return configured;
         if (deploymentFirmware.startsWith("7.") &&
-            Ds920Compatibility.supportedMinimum(deploymentFirmware)) return deploymentFirmware;
-        return Ds920Compatibility.ACCEPTANCE_FIRMWARE;
+            DsmCompatibility.supportedMinimum(deploymentFirmware)) return deploymentFirmware;
+        return DsmTarget.LEGACY_FIRMWARE;
     }
 
     @Override

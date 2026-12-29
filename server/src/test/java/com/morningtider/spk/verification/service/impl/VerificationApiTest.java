@@ -366,6 +366,78 @@ class VerificationApiTest {
     }
 
     @Test
+    void approvedModulesComposeInOrderAndCannotBeWeakened() throws Exception {
+        String modules = TEMPLATES + "/compose";
+        String first = createModule("process",
+            "{\"required\":[\"process\"],\"mode\":\"REQUIRED\",\"port\":9012}");
+        String second = createModule("image",
+            "{\"checks\":[{\"id\":\"cover\",\"path\":\"/cover\",\"phase\":\"VERIFY\",\"media\":\"png\"}]}");
+        String refs =
+            "[{\"id\":\"" +
+            first +
+            "\",\"revision\":1},{\"id\":\"" +
+            second +
+            "\",\"revision\":1}]";
+        mvc.perform(post(modules)
+                .with(user("operator").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(refs)).andExpect(status().isConflict());
+        for (String id : List.of(first, second)) {
+            mvc.perform(post(TEMPLATES + "/" + id + "/1/approve")
+                    .with(user("reviewer").roles("ADMIN"))
+                    .with(csrf())).andExpect(status().isOk());
+        }
+        String json = mvc
+            .perform(post(modules)
+                    .with(user("operator").roles("ADMIN"))
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(refs))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.checks[0].media").value("png"))
+            .andExpect(jsonPath("$.data.mode").value("REQUIRED"))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+        ObjectNode content = (ObjectNode) mapper.readTree(json).path("data");
+        createModule("combined", content.toString());
+        content.remove("checks");
+        mvc.perform(post(TEMPLATES)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"modified\",\"revision\":0,\"policy\":" +
+                        content +
+                        "}")).andExpect(status().isBadRequest());
+        mvc.perform(post(modules)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(refs.replace(second, first))).andExpect(status().isBadRequest());
+    }
+
+    private String createModule(String name, String policy) throws Exception {
+        String body =
+            "{\"name\":\"" +
+            name +
+            "\",\"revision\":0,\"policy\":" +
+            policy +
+            "}";
+        String saved = mvc
+            .perform(post(TEMPLATES)
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+        return mapper.readTree(saved).path("data").path("id").asText();
+    }
+
+    @Test
     void reusableTemplateSnapshotsAllowOverridesWithoutChangingRunningProjects() throws Exception {
         db.update("INSERT OR IGNORE INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch) VALUES ('alt','alt','sample/second','BRANCH','main','main')");
         mvc.perform(get(TEMPLATES).with(user("reader").roles("USER"))).andExpect(status().isForbidden());

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.TextNode;
 import com.morningtider.spk.acceptance.service.AcceptanceService;
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.DsmTarget;
@@ -194,11 +196,47 @@ class WorkflowDefinitions {
 
     private List<Step> defaultSteps(UpstreamProjectDto project,
         String pattern) {
+        List<DsmTarget.Profile> profiles = settingsService.targetProfiles();
+        return defaultSteps(project,
+            pattern,
+            profiles.size() == 1 ? profiles.getFirst() : null);
+    }
+
+    private List<Step> defaultSteps(UpstreamProjectDto project,
+        String pattern,
+        DsmTarget.Profile target) {
+        Step verify =
+            target == null
+                ? new Step(Kind.VERIFY_SPK,
+                      settingsService.acceptanceFirmware())
+                : new Step(Kind.VERIFY_SPK,
+                      target.firmware(),
+                      null,
+                      null,
+                      null,
+                      null,
+                      null,
+                      target.arch(),
+                      null,
+                      null,
+                      Map.of(),
+                      null,
+                      null,
+                      null,
+                      null,
+                      null,
+                      null,
+                      new Settings(null,
+                          null,
+                          null,
+                          new Checks(null, null, target.model()),
+                          null,
+                          null,
+                          null));
         boolean releaseAsset = pattern != null;
         List<Step> steps = new ArrayList<>(UpstreamWorkflowGraph.withDependencies(releaseAsset
                     ? List.of(new Step(Kind.RESOURCE, "PROJECT_RELEASE"),
-                          new Step(Kind.VERIFY_SPK,
-                              settingsService.acceptanceFirmware()),
+                          verify,
                           new Step(Kind.APPROVAL, ""),
                           new Step(Kind.PUBLISH, ""))
                     : List.of(new Step(Kind.RESOURCE, "GIT"),
@@ -206,8 +244,7 @@ class WorkflowDefinitions {
                           new Step(Kind.PACKAGE_SPK,
                               "",
                               taggedSource(project.source())),
-                          new Step(Kind.VERIFY_SPK,
-                              settingsService.acceptanceFirmware()),
+                          verify,
                           new Step(Kind.APPROVAL, ""),
                           new Step(Kind.PUBLISH, ""))));
         if (releaseAsset) {
@@ -265,22 +302,22 @@ class WorkflowDefinitions {
     }
 
     UpstreamProjectDto monitor(UpstreamMonitorDto request, String actor) {
-        String repository = request
-            .repository()
-            .strip()
-            .replaceFirst("/$", "")
-            .replaceFirst("[.]git$", "");
-        if (!repository.startsWith("https://github.com/")) {
-            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
-        }
+        String address = request.repository().strip().replaceFirst("/$", "");
+        String identity = address.replaceFirst("[.]git$", "");
+        boolean github = address.startsWith("https://github.com/");
+        String repository = github ? identity : address;
         if (setupProjects
                 .list()
                 .stream()
+                .map(existing ->
+                    existing
+                        .repository()
+                        .replaceFirst("/$", "")
+                        .replaceFirst("[.]git$", ""))
                 .anyMatch(existing ->
-                    repository.equalsIgnoreCase(existing
-                            .repository()
-                            .replaceFirst("/$", "")
-                            .replaceFirst("[.]git$", "")))) {
+                    github
+                        ? identity.equalsIgnoreCase(existing)
+                        : identity.equals(existing))) {
             throw new UpstreamException(UpstreamErrorCode.MONITOR_EXISTS);
         }
         boolean release = "RELEASE".equals(request.source());
@@ -343,7 +380,11 @@ class WorkflowDefinitions {
         String secondary = null;
         String pattern = null;
         String packageId;
-        String verificationArchitecture = null;
+        DsmTarget.Profile target = setup.target();
+        if (target != null && !settingsService.targetProfiles().contains(target)) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_RUNTIME_CHECK_STALE);
+        }
+        String verificationArchitecture = target == null ? null : target.arch();
         if (setup.release() != null) {
             if (setup.recipe() != null || setup.fallback() != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
@@ -374,9 +415,12 @@ class WorkflowDefinitions {
             }
             Map<String, String> info = BuildPackageInfo.inspect(primary.packageInfo());
             packageId = info.get("package");
-            // 新源码配方按确认的单一架构校验。成品和带机型限制的配方沿用原有机型检查。
             String arch = info.get("arch");
-            if (SpkArchitecture.validTarget(arch) &&
+            if (target != null) {
+                BuildPackageInfo.requireAcceptanceTarget(info,
+                    target.firmware(),
+                    DsmTarget.device(target.model(), target.arch()));
+            } else if (SpkArchitecture.validTarget(arch) &&
                 info.getOrDefault("model", "").isBlank() &&
                 info.getOrDefault("exclude_model", "").isBlank()) {
                 verificationArchitecture = arch;
@@ -397,7 +441,7 @@ class WorkflowDefinitions {
             null,
             true);
         List<Step> steps = new ArrayList<>();
-        for (Step step : defaultSteps(project, pattern)) {
+        for (Step step : defaultSteps(project, pattern, target)) {
             Kind kind = step.kind();
             String value =
                 kind == Kind.BUILD_APPLICATION || kind == Kind.PACKAGE_SPK
@@ -408,7 +452,9 @@ class WorkflowDefinitions {
                     null,
                     kind == Kind.APPROVAL ? approval : null,
                     kind == Kind.VERIFY_SPK
-                        ? new Checks(packageId, null, null)
+                        ? new Checks(packageId,
+                              null,
+                              target == null ? null : target.model())
                         : null,
                     null,
                     null,

@@ -1,6 +1,7 @@
 """Validate immutable tool pins and keep client scripts separate from public tool downloads."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -16,20 +17,10 @@ from sspks.build.sspks_script_tools import IMAGE_ID, MODES, PROBES, VERSION, ins
 
 
 # Repository, required tools, optional tools. Never accept a download location from a project.
-CATALOG = {
-    "npm": ("node", {"node"}, {"npm"}),
-    "pnpm": ("node", {"node", "pnpm"}, set()),
-    "yarn": ("node", {"node", "yarn"}, set()),
-    "python": ("python", {"python"}, set()),
-    "pip": ("python", {"python"}, set()),
-    "maven": ("maven", {"maven", "jdk"}, set()),
-    "gradle": ("gradle", {"gradle", "jdk"}, set()),
-    "go": ("golang", {"go"}, set()),
-    "cargo": ("rust", {"cargo", "rust"}, set()),
-    "composer": ("php", {"php", "composer"}, set()),
-    "cmake": ("gcc", {"gcc", "cmake"}, set()),
-    "dotnet": ("mcr.microsoft.com/dotnet/sdk", {"dotnet"}, set()),
-}
+DEFINITIONS = json.loads((Path(__file__).resolve().parents[1] / "config" / "toolchains.json").read_text())
+CATALOG = {key: (row["repository"], set(row["required"]), set(row["optional"]))
+           for key, row in DEFINITIONS.items()}
+MANAGED = re.compile(r"preset:custom:([a-z][a-z0-9_-]{0,24}):(long|short|version)")
 
 
 def parse_lock(step):
@@ -81,11 +72,24 @@ def prepare_script_tools(pipeline, workspace, commit, environment, deadline, log
         raise
 
 
+def managed_probe(step):
+    match = MANAGED.fullmatch(step.get("autoToolchain") or "")
+    if not match:
+        return None
+    tool, action = match.groups()
+    check(tool not in ("sha256", "sha512", "native512") and step.get("executor") == "shell"
+          and not step.get("dependencyInput") and not step.get("dependencyArchiveSha256")
+          and re.fullmatch(r"(?:[a-z0-9][a-z0-9./:_-]{0,240}@)?sha256:[0-9a-f]{64}", step.get("image") or ""),
+          "Managed compiler requires an immutable, independent shell image.")
+    check(set(parse_lock(step)) == {tool}, "Managed tool mismatch.")
+    return action
+
+
 def validate_pin(step):
     template = step.get("autoToolchain")
     check(template in CATALOG, "Unsupported automatic toolchain.")
     tool_image, required, optional = CATALOG[template]
-    executor = template if template in ("npm", "pnpm", "python", "maven") else "shell"
+    executor = DEFINITIONS[template]["executor"]
     check(step.get("executor") == executor and not step.get("dependencyArchiveSha256")
           and not step.get("dependencyInput"), "Automatic tools cannot override an executor or a fixed archive.")
     image = step.get("image") or ""
@@ -126,13 +130,16 @@ def prepare_tools(stages, workspace, log_stage, deadline, *, replay=False):
         log(f"Verified {image} as {outcome['actualImageId']}.")
 
     try:
-        check(not replay, "Replay cannot download automatic tools or project dependencies.")
         allowed = {x.strip() for x in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",") if x.strip()}
-        check(os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() == "true",
-              "Public toolchain discovery is disabled on this Worker.")
         images = {}
         for step in stages:
             if step.get("autoToolchain") or step.get("toolchainLock"):
+                if managed_probe(step):
+                    log("Local compiler " + step["toolchainLock"])
+                    continue
+                check(not replay, "Replay cannot download automatic tools or project dependencies.")
+                check(os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() == "true",
+                      "Public toolchain discovery is disabled on this Worker.")
                 validate_pin(step)
                 check(not allowed or step["image"].split("/")[0] in allowed,
                       "The locked registry is disabled on this Worker.")
@@ -169,6 +176,11 @@ def prepare_inputs(workspace, index, step, commit, environment, deadline, log_pa
             log(f"Verified {filename} SHA-512 ({'cache' if stage.hits else 'registry'}).")
 
     try:
+        if action := managed_probe(step):
+            environment["SPK_WORKER_TOOLCHAIN"] = step["toolchainLock"]
+            environment["SPK_WORKER_SCRIPT_TOOLS"] = "1"
+            environment["SPK_WORKER_PROBE"] = action
+            return
         if step.get("autoToolchain") in MODES.values():
             validate_script_pin(step)
             environment["SPK_WORKER_TOOLCHAIN"] = step["toolchainLock"]

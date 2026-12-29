@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -188,7 +189,9 @@ public class HttpsGitVersionLookup {
             !uri.normalize().equals(uri) ||
             uri.getPort() == 0 ||
             uri.getPort() > 65535 ||
-            !("BRANCH".equals(source) || "TAG".equals(source)) ||
+            !("BRANCH".equals(source) ||
+                "TAG".equals(source) ||
+                "RELEASE".equals(source)) ||
             !ref.matches("[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,254}") ||
             ref.contains("..") ||
             ref.contains("//") ||
@@ -211,6 +214,70 @@ public class HttpsGitVersionLookup {
         }
     }
 
+    /** 在完整且有上限的标签集中选择最高稳定版本，再解引用到提交。 */
+    UpstreamCandidateDto latestTag(String repository,
+        String prefix,
+        GitRepositoryAccessDto access) {
+        validate(repository, "TAG", "version");
+        ProcessBuilder command = new ProcessBuilder(GIT,
+            "-c",
+            "http.followRedirects=false",
+            "ls-remote",
+            "--tags",
+            "--refs",
+            "--",
+            repository);
+        command.directory(new File("/"));
+        command.redirectError(ProcessBuilder.Redirect.DISCARD);
+        configure(command, access);
+        String name;
+        try {
+            Process process = command.start();
+            try {
+                int limit = 2 * 1024 * 1024;
+                FutureTask<byte[]> reader = new FutureTask<>(() ->
+                    process.getInputStream().readNBytes(limit + 1));
+                Thread.startVirtualThread(reader);
+                byte[] bytes = reader.get(15, TimeUnit.SECONDS);
+                if (bytes.length > limit) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_TAG_SCAN_LIMIT);
+                if (!process.waitFor(1, TimeUnit.SECONDS)) throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+                requireSuccess(process.exitValue());
+                name = bestTag(new String(bytes, StandardCharsets.UTF_8),
+                    prefix);
+            } finally {
+                if (process.isAlive()) {
+                    process
+                        .descendants()
+                        .forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
+            }
+        } catch (IOException
+            | ExecutionException
+            | TimeoutException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        }
+        if (name == null) return new UpstreamCandidateDto("TAG", null, null);
+        UpstreamCandidateDto result = lookup(repository, "TAG", name, access);
+        if (result.commitSha() == null) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+        return result;
+    }
+
+    static String bestTag(String rows, String prefix) {
+        return rows
+            .lines()
+            .map(row -> row.split("\trefs/tags/", 2))
+            .filter(pair -> pair.length == 2 && pair[0].matches("[a-f0-9]{40}"))
+            .map(pair -> GitVersions.versionTag(pair[1], prefix))
+            .filter(Objects::nonNull)
+            .max(Comparator.naturalOrder())
+            .map(GitVersions.VersionTag::name)
+            .orElse(null);
+    }
+
     /**
      * 从仓库读取精确引用，注解 Tag 优先使用解引用后的提交。
      *
@@ -226,7 +293,7 @@ public class HttpsGitVersionLookup {
         GitRepositoryAccessDto access) {
         validate(repository, source, ref);
         String fullRef =
-            ("TAG".equals(source) ? "refs/tags/" : "refs/heads/") + ref;
+            ("BRANCH".equals(source) ? "refs/heads/" : "refs/tags/") + ref;
         ProcessBuilder command = new ProcessBuilder(GIT,
             "-c",
             "http.followRedirects=false",

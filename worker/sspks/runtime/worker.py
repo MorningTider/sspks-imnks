@@ -53,6 +53,7 @@ from sspks.runtime.sspks_core import (
     stage_log_report,
 )
 from sspks.config.registry import installed_hashes
+from sspks.build import sspks_dependency_routes as dependency_routes
 from sspks.upgrade.sspks_upgrade_contract import UpgradeError, managed_attempt, prepare_finished_upgrade
 from sspks.acceptance.sspks_accept_discovery import remember
 from sspks.packaging.sspks_package import (
@@ -536,7 +537,7 @@ def run_task(password, workspace, lock_fd, active=None):
         return
     schema = worker_schema_version()
     extensions, contracts = installed_hashes()
-    capabilities = ["httpsGit=true", "heartbeat=true", "managedAcceptance=true",
+    capabilities = [f"dependencySourcesSha256={dependency_routes.catalog_hash()}", "httpsGit=true", "heartbeat=true", "managedAcceptance=true",
                     f"acceptanceExtensionsSha256={extensions}", f"acceptanceContractsSha256={contracts}"]
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
     if schema:
@@ -604,7 +605,7 @@ def finish_cancelled_attempt(password, workspace, task, lease):
 def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon=None,
                     report_phase=None, *, native_package_required=False, script=None,
                     script_files=None, read_script_input=None, script_values=None, source_archive=None,
-                    application_only=False, application_archive=None, managed_acceptance=None):
+                    application_only=False, application_archive=None, managed_acceptance=None, dependency_sources=None):
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
@@ -613,7 +614,8 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                                  report_phase, native_package_required, script, script_files, read_script_input,
-                                 script_values, source_archive, application_only, application_archive, managed_acceptance)
+                                 script_values, source_archive, application_only, application_archive, managed_acceptance,
+                                 dependency_sources)
         except BuildLeaseRevoked:
             record_build_output(b"\n[Build execution stopped after its lease was revoked.]\n")
             raise
@@ -626,7 +628,7 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
 def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                   report_phase, native_package_required, script=None, script_files=None, read_script_input=None,
                   script_values=None, source_archive=None, application_only=False, application_archive=None,
-                  managed_acceptance=None):
+                  managed_acceptance=None, dependency_sources=None):
     started = time.monotonic_ns()
     phases = []
 
@@ -644,7 +646,7 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
 
     log_stage("claimed")
     try:
-        with managed_attempt(managed_acceptance):
+        with dependency_routes.bind(dependency_sources), managed_attempt(managed_acceptance):
             independent = task.get("source") == "WORKSPACE"
             log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
             source_icon = package_icon and not package_icon.startswith(("base64:", "payload:"))
@@ -669,7 +671,7 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
-        verification_rejected = stage == "claimed" and managed_acceptance is not None
+        verification_rejected = stage == "claimed" and (managed_acceptance is not None or dependency_sources is not None)
         if verification_rejected:
             stage = "prepare-workspace"
             log_stage(stage)
@@ -682,7 +684,10 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
                     (workspace / "fetch-source.log").replace(workspace / f"{stage}.log")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
         if verification_rejected:
-            diagnostic += " - 无法核验平台验收参数，请检查 Worker 基线和审批修订。"
+            if dependency_sources is not None and isinstance(error, dependency_routes.DependencyArchiveError):
+                diagnostic += " - 无法核验依赖源，请检查 Worker 授权清单和代理。"
+            else:
+                diagnostic += " - 无法核验平台验收参数，请检查 Worker 基线和审批修订。"
         if stage in ("assemble-spk", "validate-spk") and type(error) is UpgradeError:
             diagnostic += f" - {error}"
         if stage == "validate-spk" and (reason := spk_validation_diagnostic(error)):
@@ -715,6 +720,7 @@ def run_local(exchange, workspace, lock_fd):
 
 
 def exchange_task(exchange, workspace, lock_fd):
+    (exchange / "dependency-sources").write_text(dependency_routes.catalog_hash(), encoding="ascii")
     (exchange / "managed-acceptance").write_text(" ".join(installed_hashes()), encoding="ascii")
     (exchange / "script-tasks").touch()
     (exchange / "script-file-transfers").touch()
@@ -753,6 +759,7 @@ def exchange_task(exchange, workspace, lock_fd):
             application_only=spec.get("applicationOnly", False),
             application_archive=spec.get("applicationArchive"),
             managed_acceptance=spec.get("managedAcceptance"),
+            dependency_sources=spec.get("dependencySources"),
         )
     except BuildLeaseRevoked:
         remove_scoped_containers(workspace.parent.name.removeprefix("sspks-worker-"))
@@ -789,6 +796,7 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         application_only=claim.get("applicationOnly", False),
         application_archive=claim.get("applicationArchive"),
         managed_acceptance=claim.get("managedAcceptance"),
+        dependency_sources=claim.get("dependencySources"),
     )
     phase_trace = result.pop("phaseTrace")
     for phase in phase_trace:

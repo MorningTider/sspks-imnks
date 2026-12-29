@@ -1,10 +1,12 @@
 package com.morningtider.spk.artifact.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.morningtider.spk.artifact.component.PublicationTargets;
 import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
 import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
+import com.morningtider.spk.artifact.dto.PublicationTargetDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
@@ -143,6 +145,9 @@ public class PackageStoreImpl implements PackageStore {
 
     @Resource
     private SpkRuntimeCheckMapper runtimeChecks;
+
+    @Resource
+    private PublicationTargets publicationTargets;
 
     @Resource
     private TransactionTemplate transactionTemplate;
@@ -801,16 +806,25 @@ public class PackageStoreImpl implements PackageStore {
         String firmware,
         String actor,
         BooleanSupplier stillAllowed) {
+        return publishVerified(id, firmware, null, actor, stillAllowed);
+    }
+
+    @Override
+    public boolean publishVerified(String id,
+        String firmware,
+        PublicationTargetDto target,
+        String actor,
+        BooleanSupplier stillAllowed) {
         SpkArtifactDto artifact = find(id, false);
-        if (!canPublishAutomatically(artifact, firmware)) {
+        if (!canPublishAutomatically(artifact, firmware, target)) {
             return false;
         }
-        if (releaseDependencies.prepare(artifact, null) != null) return false;
+        if (releaseDependencies.prepare(artifact, null, target) != null) return false;
         SpkFileVerification verification = forRelease(artifact, null);
         return Boolean.TRUE.equals(transactionTemplate.execute(transaction -> {
                 SpkArtifactDto current = find(id, false);
                 if (!stillAllowed.getAsBoolean() ||
-                    !canPublishAutomatically(current, firmware)) {
+                    !canPublishAutomatically(current, firmware, target)) {
                     return false;
                 }
                 requireVerification(current, verification);
@@ -818,7 +832,10 @@ public class PackageStoreImpl implements PackageStore {
                     transition(current, "APPROVED", actor, null, verification);
                     current.setState("APPROVED");
                 }
-                releaseDependencies.require(current, verification, null);
+                releaseDependencies.require(current,
+                    verification,
+                    null,
+                    target);
                 transition(current, "PUBLISHED", actor, null, verification);
                 return true;
             }));
@@ -841,7 +858,8 @@ public class PackageStoreImpl implements PackageStore {
     }
 
     private boolean canPublishAutomatically(SpkArtifactDto artifact,
-        String firmware) {
+        String firmware,
+        PublicationTargetDto target) {
         if (artifact.isPublicReleaseBlocked() ||
             !List.of("DRAFT", "APPROVED").contains(artifact.getState()) ||
             automaticPublicationPaused(artifact.getPackageId()) ||
@@ -849,6 +867,10 @@ public class PackageStoreImpl implements PackageStore {
                 artifact.getVersion(),
                 artifact.getId())) {
             return false;
+        }
+        if (target != null) {
+            return (target.firmware().equals(firmware) &&
+                publicationTargets.passed(artifact, target));
         }
         return runtimeChecks
             .latestResults(List.of(artifact.getId()), firmware)

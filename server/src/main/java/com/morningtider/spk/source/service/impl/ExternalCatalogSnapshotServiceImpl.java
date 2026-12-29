@@ -67,8 +67,11 @@ public class ExternalCatalogSnapshotServiceImpl
     }
 
     @Override
-    public String temporary(String owner, String url, String firmware) {
-        return upload(owner, catalog.fetchSnapshot(url, firmware));
+    public String temporary(String owner,
+        String url,
+        String firmware,
+        String model) {
+        return upload(owner, catalog.fetchSnapshot(url, firmware, null, model));
     }
 
     @Override

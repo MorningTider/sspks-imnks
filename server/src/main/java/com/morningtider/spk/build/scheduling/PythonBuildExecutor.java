@@ -23,6 +23,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.support.BuildUpgradeEnvironment;
 import com.morningtider.spk.build.support.LocalBuildFile;
+import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
@@ -69,6 +70,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         "SPK_TOOLCHAIN_PUBLIC_ENABLED",
         "SPK_TOOLCHAIN_HTTPS_PROXY",
         "SPK_APPROVED_PROXIES",
+        "SPK_DEPENDENCY_REPOSITORIES",
+        "SPK_DEPENDENCY_AUTH_DIRECTORY",
         "SPK_TOOLCHAIN_MIRRORS",
         "SPK_BUILD_IMAGE_REGISTRIES",
         "SPK_WORKER_DEPENDENCY_ROOT",
@@ -168,6 +171,12 @@ public class PythonBuildExecutor implements BuildExecutor {
                 recordEnvironment(exchange, State.BUILD_TOOLS_UNAVAILABLE);
                 return null;
             }
+            Path sourceMarker = exchange.resolve("dependency-sources");
+            String sourceCatalog =
+                Files.isRegularFile(sourceMarker, LinkOption.NOFOLLOW_LINKS) &&
+                Files.size(sourceMarker) == 64
+                    ? Files.readString(sourceMarker)
+                    : null;
             Path limits = exchange.resolve("capacity.json");
             BuildCapacity capacity = Files.isRegularFile(limits,
                 LinkOption.NOFOLLOW_LINKS)
@@ -180,7 +189,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 capacity,
                 objectMapper,
                 scriptFiles,
-                workerRoutes);
+                workerRoutes,
+                sourceCatalog);
         } finally {
             if (!ready) {
                 try {
@@ -314,7 +324,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         BuildCapacity capacity,
         ObjectMapper objectMapper,
         BuildScriptFileService scriptFiles,
-        WorkerRoutePolicy workerRoutes) implements Session {
+        WorkerRoutePolicy workerRoutes,
+        String dependencySourcesSha256) implements Session {
         private ResourceFetchSettings checked(ResourceFetchSettings fetch) {
             return fetch == null || fetch.network() == null
                 ? fetch
@@ -325,6 +336,13 @@ public class PythonBuildExecutor implements BuildExecutor {
         public Result execute(BuildClaimDto claim,
             GitRepositoryAccessDto access) throws InterruptedException {
             try {
+                if (claim.dependencySources() != null &&
+                    !claim
+                        .dependencySources()
+                        .catalog()
+                        .equals(dependencySourcesSha256)) {
+                    throw new IOException("请同步平台与 Worker 依赖源目录");
+                }
                 if (claim.scriptFiles() != null &&
                     !claim.scriptFiles().inputs().isEmpty()) {
                     Path directory = Files.createDirectory(exchange.resolve("script-inputs"));
@@ -353,7 +371,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                             claim.gitFetchSettings(),
                             checked(claim.resourceFetchSettings()),
                             claim.executionBudget(),
-                            claim.managedAcceptance()));
+                            claim.managedAcceptance(),
+                            claim.dependencySources()));
                 }
                 if (!helper.waitFor(claim.executionBudget().buildSeconds() + 300L,
                         TimeUnit.SECONDS)) {
@@ -541,7 +560,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         GitFetchSettings gitFetchSettings,
         ResourceFetchSettings resourceFetchSettings,
         ExecutionBudget executionBudget,
-        ManagedAcceptance managedAcceptance) {}
+        ManagedAcceptance managedAcceptance,
+        DependencySources dependencySources) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

@@ -5,6 +5,7 @@ export type TargetArchitecture = "x86_64" | "armv8";
 export interface InventoryProfile {
     model: string;
     arch: string;
+    buildArchitecture?: TargetArchitecture | null;
     firmware: string;
 }
 export interface TargetProfile {

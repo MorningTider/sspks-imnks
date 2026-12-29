@@ -3,18 +3,51 @@ package com.morningtider.spk.upstream.service.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.toolchain.LanguageRules;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.Container;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /** 只暴露固定输入中的路径与依赖名，不执行清单命令。 */
 class BuildLocationTest {
+
+    @Test
+    void matchesOnlyCompleteManagedMarkerSetsInsideOneDirectory() {
+        LanguageRules rules = mock(LanguageRules.class);
+        String template = "custom:crystal:long";
+        when(rules.current()).thenReturn(Map.of(template,
+                new LanguageRules.Rule(template,
+                    true,
+                    List.of(List.of("shard.yml", "shard.lock")),
+                    "1.x",
+                    "compiler"),
+                "go",
+                new LanguageRules.Rule("go", false, List.of(), "*", "")));
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(service, "languageRules", rules);
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        List<BuildLocation> found = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("go.mod"),
+                Map.of(".tool-versions", "crystal 1.7.3"),
+                List.of(),
+                false,
+                Set.of("one/shard.yml", "two/shard.yml", "two/shard.lock")));
+        assertEquals(1, found.size());
+        assertEquals("two", found.getFirst().workDirectory());
+        assertEquals(List.of(template), found.getFirst().templates());
+        assertEquals("crystal", found.getFirst().tools().getFirst().tool());
+        assertEquals("1.7.3", found.getFirst().tools().getFirst().constraint());
+    }
 
     @Test
     void describesFinalStageAndIndependentComposeServicesWithoutValues() {

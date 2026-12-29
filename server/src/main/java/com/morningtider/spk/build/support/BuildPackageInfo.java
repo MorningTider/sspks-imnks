@@ -1,7 +1,7 @@
 package com.morningtider.spk.build.support;
 
-import com.morningtider.spk.artifact.support.Ds920Compatibility;
 import com.morningtider.spk.artifact.support.DsmCompatibility;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.InvalidSpkException;
 import com.morningtider.spk.artifact.support.SpkDependency;
 import com.morningtider.spk.artifact.support.SpkInspector;
@@ -181,13 +181,20 @@ public final class BuildPackageInfo {
     }
 
     /**
-     * 校验套件声明可用于平台的 DS920+ 验收目标。
+     * 校验仅提供固件的旧版目标。
      *
      * @param info 经解析的套件元数据
      */
     public static void requireAcceptanceTarget(Map<String, String> info,
         String firmware) {
-        if (!Ds920Compatibility.matches(info, firmware)) {
+        requireAcceptanceTarget(info, firmware, DsmTarget.DEFAULT);
+    }
+
+    /** 校验套件对指定设备、架构及固件的支持。 */
+    public static void requireAcceptanceTarget(Map<String, String> info,
+        String firmware,
+        DsmTarget target) {
+        if (!DsmCompatibility.matches(info, firmware, target)) {
             throw new BuildException(BuildErrorCode.BUILD_DSM_TARGET_INCOMPATIBLE);
         }
     }

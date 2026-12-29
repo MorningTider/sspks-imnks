@@ -26,7 +26,7 @@
  <resource>
  <directory>${project.basedir}/../worker/sspks/config</directory>
  <filtering>false</filtering>
- <includes><include>baseline.json</include><include>architectures.json</include><include>upgrade-contracts.json</include><include>acceptance-extensions.json</include></includes>
+ <includes><include>baseline.json</include><include>architectures.json</include><include>toolchains.json</include><include>dependency-sources.json</include><include>upgrade-contracts.json</include><include>acceptance-extensions.json</include></includes>
  </resource>
  <resource><directory>src/main/resources</directory><filtering>false</filtering></resource>
  <resource>

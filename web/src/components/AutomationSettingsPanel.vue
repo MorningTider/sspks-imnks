@@ -496,15 +496,15 @@ onMounted(load);
                     <summary>静态校验与供源预览</summary>
                     <div class="fields">
                         <label
-                            >DS920+ 目标 DSM 版本<input
+                            >未指定设备时的默认 DSM 版本<input
                                 v-model.trim="policy.runtime.acceptanceFirmware"
                                 placeholder="留空继承部署目标"
                                 maxlength="18"
                         /></label>
                     </div>
                     <p>
-                        适用于新建校验节点、配方检查、供源预览和回退。保留已保存节点的版本。不会要求实机验收，也不会更改实际
-                        DSM 查询传入的固件。
+                        用于没有设备目标的校验和旧版供源入口。已登记设备按其清单中的机型、架构和
+                        DSM 版本校验。保存后会保留已有节点和自动发布规则的版本。
                     </p>
                 </details>
                 <details

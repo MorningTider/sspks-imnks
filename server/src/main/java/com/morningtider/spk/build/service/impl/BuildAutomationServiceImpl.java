@@ -1,5 +1,7 @@
 package com.morningtider.spk.build.service.impl;
 
+import com.morningtider.spk.artifact.component.PublicationTargets;
+import com.morningtider.spk.artifact.dto.PublicationTargetDto;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
@@ -49,6 +51,9 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
 
     @Resource
     private PackageStore packages;
+
+    @Resource
+    private PublicationTargets targets;
 
     @Resource
     private BuildTaskMapper taskRecords;
@@ -110,7 +115,14 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         }
         Map<String, String> info = BuildPackageInfo.inspect(pipeline.packageInfo());
         BuildPackageInfo.requireConfiguredTarget(info);
-        if (input.publishFirmware() != null) {
+        targets.requireSelection(input.publishTarget(),
+            input.publishFirmware(),
+            current.publishTarget());
+        if (input.publishTarget() != null) {
+            BuildPackageInfo.requireAcceptanceTarget(info,
+                input.publishFirmware(),
+                input.publishTarget().machine());
+        } else if (input.publishFirmware() != null) {
             BuildPackageInfo.requireAcceptanceTarget(info,
                 input.publishFirmware());
         }
@@ -120,7 +132,10 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         }
         if (input.publishFirmware() != null &&
             (!redistributionConfirmed ||
-                !input.publishFirmware().matches("7[.][0-9]{1,3}-[0-9]{1,10}"))) {
+                (input.publishTarget() == null &&
+                    !input
+                        .publishFirmware()
+                        .matches("7[.][0-9]{1,3}-[0-9]{1,10}")))) {
             throw new BuildException(BuildErrorCode.BUILD_AUTOMATION_PUBLISH_INVALID);
         }
         if (input.publishFirmware() != null &&
@@ -164,6 +179,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
         } else {
             automation.enablePublish(project, input.publishFirmware());
         }
+        targets.saveBuild(project, input.publishTarget());
         if (input.keepLatestQueued() != null) {
             automation.saveQueuePolicy(project, input.keepLatestQueued());
         }
@@ -260,10 +276,13 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
             !taskRecords.passedReleaseChecks(taskId, artifactId)) {
             return;
         }
+        PublicationTargetDto target = targets.build(project);
         if (packages.publishVerified(artifactId,
                 firmware,
+                target,
                 "upstream-build-sync",
                 () ->
+                    Objects.equals(target, targets.build(project)) &&
                     publicationStillAllowed(project,
                         checked,
                         taskId,
@@ -335,6 +354,7 @@ public class BuildAutomationServiceImpl implements BuildAutomationService {
                 ? automation.publishFirmware(row.getProjectId())
                 : null,
             automation.baseline(row.getProjectId()) == null,
-            Boolean.TRUE.equals(automation.keepLatestQueued(row.getProjectId())));
+            Boolean.TRUE.equals(automation.keepLatestQueued(row.getProjectId())),
+            row.isEnabled() ? targets.build(row.getProjectId()) : null);
     }
 }

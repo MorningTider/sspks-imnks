@@ -19,7 +19,7 @@ public interface ExternalCatalogService {
     List<ExternalPackageDto> preview(InputStream input);
 
     /**
-     * 请求指定 DSM 版本和 DS920+ 机型的远程目录。
+     * 请求历史默认目标的远程目录。
      *
      * @param sourceUrl 套件源 HTTPS 地址
      * @param firmware DSM 版本及构建号
@@ -37,7 +37,17 @@ public interface ExternalCatalogService {
      * @param token 目录令牌，可为空
      * @return 已校验的目录快照
      */
-    byte[] fetchSnapshot(String sourceUrl, String firmware, String token);
+    default byte[] fetchSnapshot(String sourceUrl,
+        String firmware,
+        String token) {
+        return fetchSnapshot(sourceUrl, firmware, token, null);
+    }
+
+    /** 根据完整机型标识和实际 DSM 版本读取经校验的目录。 */
+    byte[] fetchSnapshot(String sourceUrl,
+        String firmware,
+        String token,
+        String model);
 
     /** 按请求设备读取公开目录，单条异常由实时适配器隔离。 */
     byte[] fetchPublicDirectory(String sourceUrl,
@@ -84,5 +94,10 @@ public interface ExternalCatalogService {
      * @param sourceUrl 套件源 HTTPS 地址
      * @param firmware DSM 版本及构建号
      */
-    void validateSource(String sourceUrl, String firmware);
+    default void validateSource(String sourceUrl, String firmware) {
+        validateSource(sourceUrl, firmware, null);
+    }
+
+    /** 校验保存或更新时的默认查询目标与地址。 */
+    void validateSource(String sourceUrl, String firmware, String model);
 }

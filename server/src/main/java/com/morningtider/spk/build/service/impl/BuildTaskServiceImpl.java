@@ -54,6 +54,7 @@ import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
+import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.ResourceFetchService;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
@@ -126,6 +127,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private TrustedBindingService trustedBindings;
+
+    @Resource
+    private DependencySourcesService dependencySources;
 
     @Resource
     private PlatformSettingsService platformSettings;
@@ -736,7 +740,38 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean scriptValueTransfers,
         String worker,
         String targetPlatform) {
+        return claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            scriptTasks,
+            scriptFileTransfers,
+            scriptValueTransfers,
+            worker,
+            targetPlatform,
+            null);
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFileTransfers,
+        boolean scriptValueTransfers,
+        String worker,
+        String targetPlatform,
+        String dependencySourcesSha256) {
         admission.lockQueue();
+        boolean acceptsSources = dependencySources.compatible(dependencySourcesSha256);
         long now = Instant.now().toEpochMilli();
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
@@ -754,6 +789,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     scriptFileTransfers,
                     scriptValueTransfers,
                     targetPlatform,
+                    acceptsSources,
                     settings.resourceScheduling()
                         ? BuildAdmission.PAGE_SIZE
                         : 1,
@@ -832,7 +868,19 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             fetch.workerGit(),
             fetch,
             budget,
-            trustedBindings.claim(task.getId()));
+            trustedBindings.claim(task.getId()),
+            applicationArchive == null &&
+                revision != null &&
+                Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion()) &&
+                revision
+                    .stages()
+                    .stream()
+                    .anyMatch(stage ->
+                            stage.autoToolchain() != null &&
+                            !stage.autoToolchain().isBlank() &&
+                            !stage.autoToolchain().startsWith("preset:"))
+                ? dependencySources.snapshot()
+                : null);
     }
 
     @Override

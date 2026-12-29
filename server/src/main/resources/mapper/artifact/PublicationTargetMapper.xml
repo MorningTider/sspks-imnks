@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.PublicationTargetMapper">
+    <select id="build" resultType="com.morningtider.spk.artifact.entity.PublicationTargetDo">
+        SELECT device_id AS deviceId, model, architecture, firmware
+        FROM spk_build_publication_targets WHERE project_id = #{project}
+    </select>
+    <select id="external" resultType="com.morningtider.spk.artifact.entity.PublicationTargetDo">
+        SELECT device_id AS deviceId, model, architecture, firmware
+        FROM spk_external_publication_targets WHERE rule_id = #{rule}
+    </select>
+    <insert id="saveBuild">
+        INSERT INTO spk_build_publication_targets(project_id, device_id, model, architecture, firmware)
+        VALUES (#{project}, #{target.deviceId}, #{target.model}, #{target.architecture}, #{target.firmware})
+        ON CONFLICT(project_id) DO UPDATE SET device_id = excluded.device_id, model = excluded.model,
+            architecture = excluded.architecture, firmware = excluded.firmware
+    </insert>
+    <delete id="clearBuild">
+        DELETE FROM spk_build_publication_targets WHERE project_id = #{project}
+    </delete>
+    <insert id="saveExternal">
+        INSERT INTO spk_external_publication_targets(rule_id, device_id, model, architecture, firmware)
+        VALUES (#{rule}, #{target.deviceId}, #{target.model}, #{target.architecture}, #{target.firmware})
+        ON CONFLICT(rule_id) DO UPDATE SET device_id = excluded.device_id, model = excluded.model,
+            architecture = excluded.architecture, firmware = excluded.firmware
+    </insert>
+    <select id="latestResult" resultType="string">
+        SELECT c.result
+        FROM spk_runtime_checks AS c
+        JOIN spk_runtime_check_targets AS t ON t.check_id = c.id
+        JOIN spk_artifacts AS a ON a.id = c.artifact_id AND a.sha256 = c.sha256
+        WHERE c.artifact_id = #{artifact} AND c.firmware = #{target.firmware}
+          AND t.device_id = #{target.deviceId} AND t.model = #{target.model}
+          AND t.architecture = #{target.architecture}
+        ORDER BY c.rowid DESC LIMIT 1
+    </select>
+</mapper>

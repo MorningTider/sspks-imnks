@@ -11,6 +11,15 @@ import org.springframework.http.HttpStatus;
 @Getter
 @AllArgsConstructor
 public enum ResourceFetchErrorCode implements ServiceCode {
+    DEPENDENCY_SOURCE_INVALID("0090191",
+        HttpStatus.BAD_REQUEST,
+        "请核对依赖源、代理授权与顺序，每组最多 8 个不同出口，Maven 主源和独立校验源须使用不同主机"),
+    DEPENDENCY_SOURCE_STALE("0090192",
+        HttpStatus.CONFLICT,
+        "依赖源授权目录或策略已更新，请刷新页面后重新核对并保存"),
+    DEPENDENCY_SOURCE_CONFIG("0090193",
+        HttpStatus.INTERNAL_SERVER_ERROR,
+        "请核对部署的依赖源目录和策略"),
     SCOPE_INVALID("0090006",
         HttpStatus.BAD_REQUEST,
         "请指定有效的项目，节点必须属于项目"),

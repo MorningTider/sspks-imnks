@@ -5,6 +5,7 @@ import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
+import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
@@ -31,4 +32,5 @@ public record BuildClaimVo(BuildTaskVo task,
     GitFetchSettings gitFetchSettings,
     ResourceFetchSettings resourceFetchSettings,
     ExecutionBudget executionBudget,
-    ManagedAcceptance managedAcceptance) {}
+    ManagedAcceptance managedAcceptance,
+    DependencySources dependencySources) {}

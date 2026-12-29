@@ -37,6 +37,9 @@ public class UpstreamResourceServiceImpl implements UpstreamResourceService {
     private UpstreamResourceMapper resources;
 
     @Resource
+    private ForgeReleases forges;
+
+    @Resource
     private ObjectMapper json;
 
     @Resource
@@ -171,7 +174,7 @@ public class UpstreamResourceServiceImpl implements UpstreamResourceService {
                 null,
                 null,
                 null);
-            case RELEASE -> new Location(repository(location.repository()),
+            case RELEASE -> new Location(releaseRepository(location),
                 null,
                 text(location.tag(), 255),
                 text(location.suffix(), 128),
@@ -229,6 +232,13 @@ public class UpstreamResourceServiceImpl implements UpstreamResourceService {
                 error);
         }
         throw invalid();
+    }
+
+    private String releaseRepository(Location location) {
+        String address = https(location.repository());
+        if (address.startsWith("https://github.com/")) return repository(address);
+        forges.requireNative(address, text(location.tag(), 255));
+        return address;
     }
 
     private String repository(String value) {

@@ -41,8 +41,9 @@ public class ExternalCatalogSnapshotController {
     @PostMapping("/temporary")
     public Result<String> temporary(Principal principal,
         @RequestParam String url,
-        @RequestParam String firmware) {
-        return ResultUtils.success(snapshots.temporary(principal.getName(), url, firmware));
+        @RequestParam String firmware,
+        @RequestParam(required = false) String model) {
+        return ResultUtils.success(snapshots.temporary(principal.getName(), url, firmware, model));
     }
 
     /** 从上传的 DSM 目录建立可查询快照。 */

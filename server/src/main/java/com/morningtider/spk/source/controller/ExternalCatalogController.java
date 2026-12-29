@@ -51,7 +51,7 @@ public class ExternalCatalogController {
     }
 
     /**
-     * 获取指定 DSM 版本的远程 DS920+ 目录快照。
+     * 获取指定机型和 DSM 版本的远程目录快照。
      *
      * @param url 已配置允许访问的 HTTPS 套件源地址
      * @param firmware DSM 版本和构建号
@@ -59,8 +59,9 @@ public class ExternalCatalogController {
      */
     @PostMapping("/fetch")
     public Result<byte[]> fetch(@RequestParam String url,
-        @RequestParam String firmware) {
-        return ResultUtils.success(externalCatalogService.fetchSnapshot(url, firmware));
+        @RequestParam String firmware,
+        @RequestParam(required = false) String model) {
+        return ResultUtils.success(externalCatalogService.fetchSnapshot(url, firmware, null, model));
     }
 
     /**

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.GitForgeMapper">
+    <select id="read" resultType="com.morningtider.spk.upstream.dto.ForgeOriginDto">
+        SELECT origin, provider, revision FROM upstream_forge_origins WHERE origin=#{origin}
+    </select>
+    <insert id="save">
+        INSERT INTO upstream_forge_origins(origin,provider,revision)
+        SELECT #{input.origin},#{input.provider},1 WHERE #{input.revision}=0 OR
+            EXISTS(SELECT 1 FROM upstream_forge_origins WHERE origin=#{input.origin})
+        ON CONFLICT(origin) DO UPDATE SET provider=excluded.provider,revision=revision+1
+        WHERE revision=#{input.revision}
+    </insert>
+</mapper>

@@ -1332,7 +1332,16 @@ async function deleteFinishedRun(run: WorkflowRunSummary) {
     });
 }
 
-function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
+function newNode(
+    kind: WorkflowKind,
+    after: WorkflowStep[],
+    matrix = false,
+): WorkflowStep {
+    const profiles = defaultTarget.value?.profiles;
+    const profile =
+        kind === "VERIFY_SPK" && !matrix && profiles?.length === 1
+            ? profiles[0]
+            : undefined;
     const defaults: Record<string, string> =
         kind === "PREPARE_UV"
             ? {
@@ -1349,7 +1358,8 @@ function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
         kind,
         name: null,
         after: after.map((step) => step.id),
-        value: defaultValue(kind),
+        value: profile?.firmware ?? defaultValue(kind),
+        targetArchitecture: profile?.arch,
         values: sourceFileKinds.has(kind)
             ? {
                   inputs: Object.entries(defaults).map(([name, literal]) => ({
@@ -1363,10 +1373,11 @@ function newNode(kind: WorkflowKind, after: WorkflowStep[]): WorkflowStep {
         versionFromTag: ["BUILD_SPK", "PACKAGE_SPK"].includes(kind)
             ? taggedSource.value
             : null,
-        settings:
-            kind === "PACKAGE_SPK"
-                ? { changelogMode: defaultChangelogMode }
-                : undefined,
+        settings: profile
+            ? { checks: { targetModel: profile.model } }
+            : kind === "PACKAGE_SPK"
+              ? { changelogMode: defaultChangelogMode }
+              : undefined,
         script:
             kind === "SCRIPT"
                 ? { image: "", workDirectory: ".", command: "" }
@@ -2264,7 +2275,11 @@ function applyTemplate() {
     const build = newNode("BUILD_APPLICATION", []);
     const pack = newNode("PACKAGE_SPK", [build]);
     bindApplicationArchive(build, pack);
-    const verify = newNode("VERIFY_SPK", [pack]);
+    const verify = newNode(
+        "VERIFY_SPK",
+        [pack],
+        templateKind.value === "matrix",
+    );
     const steps =
         templateKind.value === "matrix"
             ? (() => {
@@ -3609,7 +3624,10 @@ usePolling(
                         >
                         <details v-if="!independent && !configuration.revision">
                             <summary>旧版自动构建策略</summary>
-                            <BuildAutomationPanel :project-id="projectId" />
+                            <BuildAutomationPanel
+                                :key="projectId"
+                                :project-id="projectId"
+                            />
                         </details>
                     </template>
                     <label
@@ -4527,6 +4545,20 @@ usePolling(
                                         的完整机型标识（unique），同时检查机型限制和架构。选取已同步机型会填入当前清单值，保存后不会随心跳变动。
                                     </template>
                                     <template v-else-if="!verificationTarget">
+                                        <span
+                                            v-if="
+                                                !defaultTarget?.profiles?.length
+                                            "
+                                            >暂无已同步的有效机型，请指定机型或架构。</span
+                                        >
+                                        <span
+                                            v-else-if="
+                                                defaultTarget.profiles.length >
+                                                1
+                                            "
+                                            >有多个机型或 DSM
+                                            版本，请选择目标。</span
+                                        >
                                         多架构循环中沿用本轮架构，独立运行时按
                                         {{ legacyModel }} 校验。
                                     </template>

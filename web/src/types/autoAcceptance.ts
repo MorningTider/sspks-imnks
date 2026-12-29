@@ -20,6 +20,7 @@ export interface AcceptanceScenario {
     phase: AcceptancePhase;
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     path: string;
+    media?: "png" | "jpeg" | "mp4" | "wav";
     body?: unknown;
     status?: number;
     expect?: Record<string, unknown>;
@@ -28,6 +29,7 @@ export interface AcceptanceScenario {
 }
 
 export interface AcceptancePolicy {
+    modules?: TemplateReference[];
     mode?: "AUTO" | "REQUIRED";
     ai?: boolean;
     aiProvider?: string;

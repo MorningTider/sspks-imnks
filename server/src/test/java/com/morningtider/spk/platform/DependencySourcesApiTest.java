@@ -1,0 +1,170 @@
+package com.morningtider.spk.platform;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.entity.BuildTaskDo;
+import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.platform.dto.DependencySources;
+import com.morningtider.spk.platform.dto.DependencySources.Group;
+import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.service.DependencySourcesService;
+import jakarta.annotation.Resource;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 核对依赖源选择、策略修订、旧 Worker 及独立校验限制。 */
+@SpringBootTest(properties = {
+        "platform.admin-password=dependency-routes-test",
+        "spring.datasource.url=jdbc:sqlite::memory:",
+        "spring.datasource.hikari.maximum-pool-size=1",
+        "platform.repository-base-url=https://repo.example/",
+        "platform.upstream.workflow-runner.enabled=false",
+        "SPK_APPROVED_PROXIES=relay=http://proxy.example:8080",
+        "SPK_DEPENDENCY_REPOSITORIES=[{\"id\":\"private\",\"ecosystem\":\"npm\",\"kind\":\"PRIVATE\",\"base\":\"https://private.example/team\",\"credential\":true},{\"id\":\"conflict\",\"ecosystem\":\"maven-check\",\"kind\":\"PRIVATE\",\"base\":\"https://repo.maven.apache.org/central\",\"credential\":false}]",
+    })
+@AutoConfigureMockMvc
+@WithMockUser(roles = "ADMIN")
+@Transactional
+class DependencySourcesApiTest {
+
+    private static final String API =
+        "/api/admin/platform/settings/dependency-sources";
+
+    @Resource
+    private JdbcTemplate jdbc;
+
+    @Resource
+    private BuildTaskMapper tasks;
+
+    @Resource
+    private MockMvc mvc;
+
+    @Resource
+    private ObjectMapper mapper;
+
+    @Resource
+    private DependencySourcesService policies;
+
+    private ResultActions save(DependencySources input) throws Exception {
+        return mvc.perform(put(API)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsBytes(input)));
+    }
+
+    @Test
+    void explicitRoutesFrozenForLeaseAndResetToInherited() throws Exception {
+        byte[] response = mvc
+            .perform(get(API))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        String catalog = mapper
+            .readTree(response)
+            .path("data")
+            .path("catalog")
+            .asText();
+        assertTrue(catalog.matches("[a-f0-9]{64}"));
+        assertTrue(policies.compatible(null));
+        assertNull(policies.snapshot());
+        List<Group> groups = List.of(new Group("npm",
+                List.of(new Route("private", "relay"),
+                    new Route("npm-cn", "@direct"),
+                    new Route("@official", "@inherit"))));
+        DependencySources policy = new DependencySources(0, catalog, groups);
+        save(policy).andExpect(status().isOk());
+        assertFalse(policies.compatible(null));
+        assertTrue(policies.compatible(catalog));
+        DependencySources lease = policies.snapshot();
+        assertEquals(groups, lease.groups());
+        assertEquals(1, lease.revision());
+        assertFalse(mapper.writeValueAsString(lease).contains(".example"));
+        save(policy).andExpect(status().isConflict());
+        save(new DependencySources(1, "changed", List.of())).andExpect(status().isConflict());
+        save(new DependencySources(1, catalog, List.of())).andExpect(status().isOk());
+        assertNull(policies.snapshot());
+        assertEquals(groups, lease.groups());
+    }
+
+    @Test
+    void unauthorizedRoutesAndSharedMavenCheckHostRejected() throws Exception {
+        String catalog = policies.read().catalog();
+        Route official = new Route("@official", "@inherit");
+        for (Group group : List.of(new Group("npm",
+                List.of(new Route("https://free.example", "@direct"))),
+            new Group("npm", List.of(new Route("go-cn", "relay"))),
+            new Group("pypi", List.of(new Route("@official", "unapproved"))),
+            new Group("npm", List.of(official, official)),
+            new Group("maven-check", List.of(new Route("conflict", "@inherit"))))) {
+            save(new DependencySources(0, catalog, List.of(group))).andExpect(status().isBadRequest());
+        }
+        assertNull(policies.snapshot());
+    }
+
+    @Test
+    void unrelatedPresetsRemainClaimableWithOldWorker() {
+        for (String id : List.of("auto", "preset")) {
+            jdbc.update("""
+                INSERT INTO spk_build_pipeline_revisions
+                  (id, project_id, template, image, work_directory, artifact_path, package_info, service_script, schema_version)
+                VALUES (?, 'fixture', 'shell', 'image', '.', 'output', '', '', 17)
+                """,
+                id);
+            jdbc.update("""
+                INSERT INTO spk_build_pipeline_stages
+                  (revision_id, position, name, image, work_directory, command, artifact_path)
+                VALUES (?, 0, 'compile', 'image', '.', 'build', 'out')
+                """,
+                id);
+            jdbc.update("INSERT INTO spk_build_stage_toolchains (revision_id, position, template, toolchain_lock) VALUES (?,0,?,'{}')",
+                id,
+                "auto".equals(id) ? "npm" : "preset:custom:builder");
+            jdbc.update("""
+                INSERT INTO spk_build_tasks
+                  (id, project_id, repository, source, ref_name, commit_sha, image, state, queued_at, pipeline_revision_id)
+                VALUES (?, 'fixture', 'repo', 'GIT', 'main', 'commit', 'image', 'QUEUED', '2026-01-01T00:00:00Z', ?)
+                """,
+                id,
+                id);
+        }
+        assertEquals(List.of("preset"), candidates(false));
+        assertEquals(List.of("auto", "preset"), candidates(true));
+    }
+
+    private List<String> candidates(boolean enabled) {
+        return tasks
+            .selectCandidates(true,
+                true,
+                17,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                "linux/amd64",
+                enabled,
+                5,
+                0)
+            .stream()
+            .map(BuildTaskDo::getId)
+            .toList();
+    }
+}

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.LanguageRuleMapper">
+    <select id="current" resultType="com.morningtider.spk.build.mapper.LanguageRuleMapper$Row">
+        SELECT revision, rules_json, actor, created_at FROM spk_language_rules ORDER BY revision DESC LIMIT 1
+    </select>
+    <insert id="append">
+        INSERT INTO spk_language_rules (revision,rules_json,actor,created_at)
+        SELECT #{revision},#{rulesJson},#{actor},#{createdAt}
+        WHERE #{revision}=1+COALESCE((SELECT MAX(revision) FROM spk_language_rules),0)
+    </insert>
+</mapper>

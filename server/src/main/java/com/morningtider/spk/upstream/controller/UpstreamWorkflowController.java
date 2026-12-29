@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.controller;
 
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
@@ -107,7 +108,8 @@ public class UpstreamWorkflowController {
         Boolean startNow,
         String expectedRevision,
         UpstreamWorkflowSetupDto.Release release,
-        Integer minute) {}
+        Integer minute,
+        DsmTarget.Profile target) {}
 
     /**
      * 根据已确认的源码配方或发行附件启用定时发布流程。
@@ -129,7 +131,8 @@ public class UpstreamWorkflowController {
             Boolean.TRUE.equals(setup.startNow()),
             setup.expectedRevision(),
             setup.release(),
-            setup.minute());
+            setup.minute(),
+            setup.target());
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.initialize(projectId, draft, principal.getName())));
     }
 

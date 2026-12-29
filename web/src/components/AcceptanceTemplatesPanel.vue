@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
 import {
+    composeAcceptanceModules,
     approveAcceptanceTemplate,
     previewAutoAcceptance,
     listAcceptanceTemplates,
@@ -162,6 +163,32 @@ function choose(event: Event) {
     });
 }
 
+const picked = ref<TemplateSummary[]>([]);
+const choices = computed(() =>
+    entries.value.filter(
+        (item) =>
+            item.approvedBy &&
+            !picked.value.some((other) => other.id === item.id),
+    ),
+);
+function addModule(event: Event) {
+    const input = event.target as HTMLSelectElement;
+    const entry = choices.value.find((row) => versionKey(row) === input.value);
+    input.value = "";
+    if (entry && picked.value.length < 16) picked.value.push(entry);
+}
+function compose() {
+    return request(async () => {
+        if (!picked.value.length || !(await discard())) return;
+        const resolved = await composeAcceptanceModules(
+            picked.value.map(({ id, revision }) => ({ id, revision })),
+        );
+        if (!resolved) throw new Error("未取得模块内容。");
+        show(undefined, { name: "", policy: resolved });
+        notice.value =
+            "已合并所选版本。请核对检查顺序并填写模板名称，保存并审批后才能引用。";
+    });
+}
 function create() {
     return request(async () => {
         if (await discard()) show();
@@ -276,6 +303,59 @@ onMounted(reload);
 <template>
     <fieldset class="library" :disabled="disabled || busy" :aria-busy="busy">
         <h2>通用验收模板</h2>
+        <details>
+            <summary>组合验收模块</summary>
+            <p>
+                将
+                HTTP、数据库、文件、媒体、进程或升级检查分别保存为模板并审批。按顺序添加独立模板的指定修订，每个阶段依次执行。媒体检查核对不超过
+                1 MiB 的响应文件头。
+            </p>
+            <div class="line">
+                <label
+                    >已审批模块<select
+                        :disabled="!choices.length || picked.length >= 16"
+                        @change="addModule"
+                    >
+                        <option value="">请选择独立模板</option>
+                        <option
+                            v-for="row in choices"
+                            :key="versionKey(row)"
+                            :value="versionKey(row)"
+                        >
+                            {{ row.name }} · 修订 {{ row.revision }}
+                        </option>
+                    </select></label
+                >
+                <button
+                    class="secondary"
+                    type="button"
+                    :disabled="!picked.length"
+                    @click="compose"
+                >
+                    组合为新草稿
+                </button>
+            </div>
+            <ol>
+                <li v-for="(row, i) in picked" :key="versionKey(row)">
+                    {{ row.name }} · 修订 {{ row.revision }}
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="!i"
+                        @click="picked.splice(i - 1, 0, ...picked.splice(i, 1))"
+                    >
+                        上移
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="picked.splice(i, 1)"
+                    >
+                        移除
+                    </button>
+                </li>
+            </ol>
+        </details>
         <p>
             复用进程、HTTP、TCP、文件、数据库、升级与恢复检查。项目固定引用已审批的模板版本，可调整端口和路径。模板更新不会改动项目。
         </p>

@@ -83,6 +83,7 @@ public class WorkerRoutePolicy {
                     directive(stage.command(), "https") ||
                     (schema == BuildPipelineDto.AUTOMATIC_TOOLS &&
                         stage.autoToolchain() != null &&
+                        !stage.autoToolchain().startsWith("preset:") &&
                         !stage.autoToolchain().isBlank());
             }
             if (script != null) {

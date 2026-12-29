@@ -2,7 +2,6 @@ package com.morningtider.spk.build.toolchain;
 
 import java.io.Serializable;
 import java.util.List;
-import java.util.Set;
 
 /**
  * 固定提交的单个构建工具要求。证据仅含文件位置和字段名，不包含脚本或环境变量。
@@ -23,17 +22,9 @@ public record ToolRequirement(String tool,
      */
     public static List<ToolRequirement> forTemplate(String template,
         List<ToolRequirement> requirements) {
-        Set<String> tools = switch (template) {
-            case "npm", "pnpm", "yarn" -> Set.of("node", template);
-            case "python", "pip" -> Set.of("python", "pip", "uv", "poetry");
-            case "maven", "gradle" -> Set.of("jdk", template);
-            case "go" -> Set.of("go");
-            case "cargo" -> Set.of("rust", "cargo");
-            case "cmake" -> Set.of("gcc", "clang", "cmake");
-            case "dotnet" -> Set.of("dotnet");
-            case "composer" -> Set.of("php", "composer");
-            default -> Set.of();
-        };
+        ToolchainDefinitions.Definition definition = ToolchainDefinitions.find(template);
+        if (definition == null) return List.of();
+        List<String> tools = definition.tools();
         return requirements
             .stream()
             .filter(item -> tools.contains(item.tool()))

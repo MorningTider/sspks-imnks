@@ -239,6 +239,7 @@ public class WorkerPoolDemand {
             pipeline,
             pipeline,
             platform,
+            true,
             BuildAdmission.PAGE_SIZE,
             offset);
     }

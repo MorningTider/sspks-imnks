@@ -297,3 +297,25 @@ esac
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ComposedMediaTest(unittest.TestCase):
+    def test_bounded_media_assertion_and_version_references(self):
+        from sspks.acceptance.sspks_accept_plan import validate
+        refs = [{"id": "media-a", "revision": 1}, {"id": "process-b", "revision": 3}]
+        client = runtime.Client(9090)
+        for kind, body in (("png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"+bytes(17)),
+                           ("jpeg", b"\xff\xd8\xff"+bytes(10)+b"\xff\xd9"),
+                           ("wav", b"RIFF"+bytes(4)+b"WAVE"+bytes(32)),
+                           ("mp4", b"\0\0\0\x10ftyp"+bytes(8))):
+            step = dict(id="art", phase="VERIFY", media=kind, path="/asset")
+            validate({"modules": refs, "checks": [step]})
+            with patch.object(client, "request", return_value=body):
+                client.check(step)
+            with patch.object(client, "request", return_value=b"<html>login</html>"):
+                with self.assertRaises(ValueError):
+                    client.check(step)
+        for policy in ({"modules": refs*2}, {"modules": [{"id":"x","revision":0}]},
+                       {"checks":[dict(step,media="raw")]},{"checks":[dict(step,expect={"ok":True})]}):
+            with self.assertRaises(ValueError):
+                validate(policy)

@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.dto;
 
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 
 /**
@@ -11,7 +12,8 @@ public record UpstreamWorkflowSetupDto(String commitSha,
     boolean startNow,
     String expectedRevision,
     Release release,
-    Integer minute) {
+    Integer minute,
+    DsmTarget.Profile target) {
     /** 当前选中的发行附件及后续版本使用的文件名规则。 */
     public record Release(String packageId,
         String ref,

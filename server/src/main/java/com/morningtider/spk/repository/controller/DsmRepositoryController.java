@@ -293,6 +293,22 @@ public class DsmRepositoryController {
         return offeredVersion(packageId);
     }
 
+    /** 读取套件级自动发布状态，可用于任意设备的供源回退。 */
+    @GetMapping("/api/admin/repository/packages/{packageId}/automatic-publication")
+    public Result<PublicationState> automaticPublication(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
+        return ResultUtils.success(new PublicationState(packages.automaticPublicationPaused(packageId)));
+    }
+
+    /** 恢复套件的自动发布，保留原有机器和审批条件。 */
+    @PostMapping("/api/admin/repository/packages/{packageId}/resume-auto-publication")
+    public Result<PublicationState> resumePublication(@PathVariable @Pattern(regexp = "[A-Za-z0-9_.-]{1,128}") String packageId) {
+        packages.resumeAutomaticPublication(packageId);
+        return automaticPublication(packageId);
+    }
+
+    /** 套件级回退暂停标记。 */
+    public record PublicationState(boolean automaticPublicationPaused) {}
+
     public record OfferedVersion(boolean configured,
         String version,
         boolean automaticPublicationPaused) {}

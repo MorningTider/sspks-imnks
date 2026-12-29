@@ -3,6 +3,7 @@ package com.morningtider.spk.artifact.component;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.dto.PublicationTargetDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
@@ -47,8 +48,15 @@ public class SpkReleaseDependencies {
      * @return 阻断原因，无阻断时为空
      */
     public String prepare(SpkArtifactDto item, String runId) {
+        return prepare(item, runId, null);
+    }
+
+    /** 自动发布预检使用规则绑定的完整机型和固件。 */
+    public String prepare(SpkArtifactDto item,
+        String runId,
+        PublicationTargetDto target) {
         if ("PUBLISHED".equals(item.getState())) return null;
-        for (Profile profile : profiles(item, runId)) {
+        for (Profile profile : profiles(item, runId, target)) {
             DependencyAvailabilityDto result = availability.evaluate(item.getId(),
                 profile.firmware(),
                 profile.target());
@@ -67,9 +75,17 @@ public class SpkReleaseDependencies {
     public void require(SpkArtifactDto item,
         SpkFileVerification file,
         String runId) {
+        require(item, file, runId, null);
+    }
+
+    /** 自动发布在事务中按预检时的同一目标复核依赖。 */
+    public void require(SpkArtifactDto item,
+        SpkFileVerification file,
+        String runId,
+        PublicationTargetDto target) {
         if (!item.getId().equals(file.id()) ||
             !item.getSha256().equals(file.sha256())) throw blocked();
-        for (Profile profile : profiles(item, runId)) {
+        for (Profile profile : profiles(item, runId, target)) {
             DependencyAvailabilityDto result = availability.evaluateVerified(file,
                 profile.firmware(),
                 profile.target());
@@ -94,7 +110,13 @@ public class SpkReleaseDependencies {
             .orElse("必需依赖未满足，请查看依赖分析");
     }
 
-    private Set<Profile> profiles(SpkArtifactDto item, String runId) {
+    private Set<Profile> profiles(SpkArtifactDto item,
+        String runId,
+        PublicationTargetDto device) {
+        if (device != null) {
+            if (device.machine() == null || runId != null) throw blocked();
+            return Set.of(new Profile(device.firmware(), device.machine()));
+        }
         Set<Profile> profiles = new LinkedHashSet<>();
         if (runId != null) {
             UpstreamWorkflowRunDo run = runs.selectById(runId);

@@ -130,6 +130,7 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("scriptFileTransfers") boolean scriptFileTransfers,
         @Param("scriptValueTransfers") boolean scriptValueTransfers,
         @Param("platform") String platform,
+        @Param("acceptsSources") boolean acceptsSources,
         @Param("limit") int limit,
         @Param("offset") int offset);
 

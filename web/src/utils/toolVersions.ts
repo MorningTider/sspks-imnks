@@ -1,17 +1,22 @@
-export const toolsByTemplate: Record<string, string[]> = {
-    npm: ["node", "npm"],
-    pnpm: ["node", "pnpm"],
-    yarn: ["node", "yarn"],
-    maven: ["jdk", "maven"],
-    gradle: ["jdk", "gradle"],
-    go: ["go"],
-    python: ["python", "pip", "uv", "poetry"],
-    pip: ["python", "pip", "uv", "poetry"],
-    cargo: ["rust", "cargo"],
-    cmake: ["cmake", "clang", "gcc"],
-    dotnet: ["dotnet"],
-    composer: ["composer", "php"],
-};
+import definitions from "../../../worker/sspks/config/toolchains.json" with { type: "json" };
+
+export const toolsByTemplate: Record<string, string[]> = Object.fromEntries(
+    Object.entries(definitions).map(([key, row]) => [key, row.tools]),
+);
+
+export function managedTool(template: string) {
+    return /^custom:([a-z][a-z0-9_-]{0,24}):(long|short|version)$/.exec(
+        template,
+    )?.[1];
+}
+export function templateTools(template: string) {
+    const name = managedTool(template);
+    return name
+        ? [name]
+        : Object.hasOwn(toolsByTemplate, template)
+          ? toolsByTemplate[template]
+          : [];
+}
 
 export const fixedImage =
     /^(?:[a-z0-9][a-z0-9./:_-]{0,240}@)?sha256:[0-9a-f]{64}$/;
@@ -63,8 +68,20 @@ export function automaticPresetLock(
         : undefined;
 }
 
-export function toolchainLabel(mode: string) {
-    if (mode.startsWith("preset:")) return "环境预设 · " + mode.slice(7);
+export function toolchainLabel(mode: string): string {
+    if (mode.startsWith("preset:"))
+        return "环境预设 · " + toolchainLabel(mode.slice(7));
+    const tool = managedTool(mode);
+    if (tool)
+        return (
+            tool +
+            " · " +
+            (mode.endsWith(":long")
+                ? "--version"
+                : mode.endsWith(":short")
+                  ? "-version"
+                  : "version")
+        );
     if (mode === "buildkit") return "BuildKit 客户端";
     if (mode === "script") return "脚本执行环境";
     return mode;

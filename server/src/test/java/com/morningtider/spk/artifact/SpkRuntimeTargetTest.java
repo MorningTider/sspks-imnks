@@ -7,16 +7,22 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.artifact.dto.PublicationTargetDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.device.dto.DevicePackageDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
+import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
+import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
+import com.morningtider.spk.source.dto.ExternalPackageDto;
+import com.morningtider.spk.source.service.ExternalDraftRuleService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
 import jakarta.annotation.Resource;
@@ -92,6 +98,9 @@ class SpkRuntimeTargetTest {
 
     @Resource
     private UpstreamWorkflowApproval approval;
+
+    @Resource
+    private ExternalDraftRuleService drafts;
 
     private final String id = UUID.randomUUID().toString();
     private final String packageId = "fixture-" + id;
@@ -227,6 +236,198 @@ class SpkRuntimeTargetTest {
         history()
             .andExpect(jsonPath("$.data.length()").value(1))
             .andExpect(jsonPath("$.data[0].model").value(MODEL));
+    }
+
+    @Test
+    void buildRulePinsDeviceAndRejectsImplicitFallbackOrStaleSelection() throws Exception {
+        db.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch)
+            VALUES (?,?,'https://fixture.invalid/example','BRANCH','main','')
+            """,
+            id,
+            packageId);
+        db.update("""
+            INSERT INTO spk_build_pipeline_revisions
+            (id,project_id,template,image,work_directory,artifact_path,package_info,service_script,approved_by)
+            VALUES (?,?,'go','fixture','.', 'out',?,'','tester')
+            """,
+            id,
+            id,
+            """
+            package="%s"
+            version="1.0"
+            arch="armv8"
+            model="%s"
+            os_min_ver="7.2-64570"
+            """.formatted(packageId, MODEL));
+        ObjectNode request = json
+            .createObjectNode()
+            .put("enabled", true)
+            .put("pipelineRevisionId", id)
+            .put("versionBase", "2.0")
+            .put("nextRevision", 1)
+            .put("redistributionConfirmed", true)
+            .put("publishFirmware", FIRMWARE);
+        request.set("publishTarget", json.valueToTree(target()));
+        String endpoint = "/api/admin/builds/projects/" + id + "/automation";
+        mvc.perform(put(endpoint)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(request)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.publishTarget.model").value(MODEL));
+        snapshot("synology_x86_64_example",
+            FIRMWARE,
+            packageId,
+            "1.0",
+            "RUNNING",
+            "SSH");
+        mvc.perform(put(endpoint)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(request))).andExpect(status().isConflict());
+        request.remove("publishTarget");
+        mvc.perform(put(endpoint)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(request))).andExpect(status().isConflict());
+        mvc.perform(get(endpoint).with(user("tester").roles("ADMIN")))
+            .andExpect(jsonPath("$.data.publishTarget.deviceId").value(id))
+            .andExpect(jsonPath("$.data.publishTarget.architecture").value("armv8"));
+        request.remove("publishFirmware");
+        mvc.perform(put(endpoint)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(request)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.publishTarget").doesNotExist());
+    }
+
+    @Test
+    void externalRuleUsesDeviceMatrixAndSkipsDifferentModelWithNewerVersion() throws Exception {
+        String url = "https://fixture.invalid/";
+        String endpoint =
+            "/api/admin/sources/configurations/" + id + "/draft-rules";
+        db.update("INSERT INTO spk_external_sources(id,name,url,firmware) VALUES (?,?,?,?)",
+            id,
+            packageId,
+            url,
+            FIRMWARE);
+        ObjectNode request = json
+            .createObjectNode()
+            .put("packageId", packageId)
+            .put("arch", "armv8")
+            .put("redistributionConfirmed", true)
+            .put("publishFirmware", FIRMWARE);
+        request.set("publishTarget", json.valueToTree(target()));
+        mvc.perform(post(endpoint)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(request)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060030"));
+        ExternalCatalogTargetDto arm = new ExternalCatalogTargetDto(MODEL,
+            "armv8",
+            FIRMWARE);
+        ExternalCatalogTargetDto other = new ExternalCatalogTargetDto("synology_armv8_other",
+            "armv8",
+            FIRMWARE);
+        db.update("INSERT INTO spk_external_source_matrices(source_id,targets_json) VALUES (?,?)",
+            id,
+            json.writeValueAsString(List.of(arm, other)));
+        mvc.perform(post(endpoint)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(request)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.publishTarget.model").value(MODEL));
+        String rule = drafts.list(id).getFirst().id();
+        String md5 = "a".repeat(32);
+        db.update("UPDATE spk_external_source_draft_rules SET last_version='1.0',last_md5=? WHERE id=?",
+            md5,
+            rule);
+        db.update("UPDATE spk_external_source_release_rules SET artifact_id=? WHERE rule_id=?",
+            artifact.getId(),
+            rule);
+        save(legacy("PASSED")).andExpect(status().isOk());
+        List<ExternalCatalogMatchDto> variants = List.of(new ExternalCatalogMatchDto(new ExternalPackageDto(packageId,
+                    "2.0",
+                    "Fixture",
+                    url,
+                    1L,
+                    md5),
+                "armv8",
+                List.of(other)),
+            new ExternalCatalogMatchDto(new ExternalPackageDto(packageId,
+                    "1.0",
+                    "Fixture",
+                    url,
+                    1L,
+                    md5),
+                "armv8",
+                List.of(arm)));
+        drafts.stage(id, variants);
+        assertEquals("DRAFT",
+            packages.find(artifact.getId(), false).getState());
+        save(bound("PASSED")).andExpect(status().isOk());
+        drafts.stage(id, variants);
+        assertEquals("PUBLISHED",
+            packages.find(artifact.getId(), false).getState());
+    }
+
+    @Test
+    void devicePublicationRechecksInventoryAndApprovalInsideTransaction() throws Exception {
+        save(bound("PASSED")).andExpect(status().isOk());
+        save(bound("INCOMPLETE")).andExpect(status().isOk());
+        assertFalse(packages.publishVerified(artifact.getId(),
+                FIRMWARE,
+                target(),
+                "tester",
+                () -> true));
+        save(bound("PASSED")).andExpect(status().isOk());
+        assertFalse(packages.publishVerified(artifact.getId(),
+                FIRMWARE,
+                target(),
+                "tester",
+                () -> {
+                    db.update("UPDATE spk_devices SET enabled=0 WHERE id=?",
+                        id);
+                    return true;
+                }));
+        db.update("UPDATE spk_devices SET enabled=1 WHERE id=?", id);
+        snapshot(MODEL, FIRMWARE, packageId, "1.0", "STOPPED", "SSH");
+        assertFalse(packages.publishVerified(artifact.getId(),
+                FIRMWARE,
+                target(),
+                "tester",
+                () -> true));
+        snapshot(MODEL, FIRMWARE, packageId, "1.0", "RUNNING", "SSH");
+        packages.pauseAutomaticPublication(packageId, "tester");
+        String route = "/api/admin/repository/packages/" + packageId;
+        mvc.perform(get(route + "/automatic-publication").with(user("tester").roles("ADMIN"))).andExpect(jsonPath("$.data.automaticPublicationPaused").value(true));
+        assertFalse(packages.publishVerified(artifact.getId(),
+                FIRMWARE,
+                target(),
+                "tester",
+                () -> true));
+        mvc.perform(post(route + "/resume-auto-publication")
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())).andExpect(jsonPath("$.data.automaticPublicationPaused").value(false));
+        assertTrue(packages.publishVerified(artifact.getId(),
+                FIRMWARE,
+                target(),
+                "tester",
+                () -> true));
+    }
+
+    private PublicationTargetDto target() {
+        return new PublicationTargetDto(id, MODEL, "armv8", FIRMWARE);
     }
 
     private ObjectNode legacy(String result) {

@@ -1,6 +1,7 @@
 package com.morningtider.spk.artifact.service;
 
 import com.morningtider.spk.artifact.dto.PreparedSpk;
+import com.morningtider.spk.artifact.dto.PublicationTargetDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkArtifactPageDto;
 import com.morningtider.spk.artifact.dto.SpkCompatibilityDto;
@@ -208,6 +209,13 @@ public interface PackageStore {
      */
     boolean publishVerified(String id,
         String firmware,
+        String actor,
+        BooleanSupplier stillAllowed);
+
+    /** 有设备绑定时，仅使用该设备的实机验收与依赖结果。 */
+    boolean publishVerified(String id,
+        String firmware,
+        PublicationTargetDto target,
         String actor,
         BooleanSupplier stillAllowed);
 

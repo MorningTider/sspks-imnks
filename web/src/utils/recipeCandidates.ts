@@ -1,4 +1,4 @@
-import { toolsByTemplate } from "./toolVersions";
+import { templateTools, managedTool } from "./toolVersions";
 import type { ReviewSource } from "./onboardingReview";
 import type { StepExecutor } from "../api/buildTasks";
 import {
@@ -126,9 +126,18 @@ export function candidates(
             dependencies,
         }) =>
             templates.flatMap((template) => {
-                if (!Object.hasOwn(choices, template)) return [];
-                const [executor, command, defaultArtifact, hint] =
-                    choices[template];
+                const registered = managedTool(template);
+                if (!registered && !Object.hasOwn(choices, template)) return [];
+                const selection: [StepExecutor, string, string, string] =
+                    registered
+                        ? [
+                              "shell",
+                              registered + " build",
+                              "dist",
+                              "平台登记的编译工具。请确认构建命令和输出目录。",
+                          ]
+                        : choices[template];
+                const [executor, command, defaultArtifact, hint] = selection;
                 const output =
                     templates.length === 1 &&
                     !entries?.length &&
@@ -162,7 +171,7 @@ export function candidates(
                     {
                         template,
                         tools: tools?.filter((tool) =>
-                            toolsByTemplate[template].includes(tool.tool),
+                            templateTools(template).includes(tool.tool),
                         ),
                         executor,
                         workDirectory,

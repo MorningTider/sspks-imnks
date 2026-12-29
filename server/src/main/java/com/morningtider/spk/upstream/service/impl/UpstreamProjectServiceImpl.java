@@ -12,6 +12,7 @@ import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
+import com.morningtider.spk.upstream.dto.ForgeOriginDto;
 import com.morningtider.spk.upstream.dto.ProjectPackageMetadata;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -72,6 +73,9 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
 
     @Resource
     private HttpsGitVersionLookup httpsGit;
+
+    @Resource
+    private ForgeReleases forges;
 
     @Resource
     private UpstreamObservationMapper observations;
@@ -249,7 +253,13 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 assetSuffix);
             if (usesHttpsGit(repository,
                     credential.isEmpty() ? null : credential)) {
-                httpsGit.validate(repository, source, ref);
+                if ("TAG".equals(source) || "BRANCH".equals(source)) httpsGit.validate(repository, source, ref);
+                else forges.validate(repository,
+                    source,
+                    ref,
+                    branch,
+                    includePrereleases || !assetSuffix.isEmpty(),
+                    !credential.isEmpty());
             } else {
                 versions.validate(repository, source, ref, branch);
             }
@@ -360,17 +370,34 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             credential,
             includePrereleases,
             assetSuffix);
+        String branch = clean(draft.fallbackBranch());
+        UpstreamCandidateDto candidate;
         if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
-            httpsGit.validate(repository, source, ref);
-            return httpsGit.lookup(repository,
+            if ("TAG".equals(source) || "BRANCH".equals(source)) {
+                httpsGit.validate(repository, source, ref);
+                return httpsGit.lookup(repository,
+                    source,
+                    ref,
+                    credential.isEmpty()
+                        ? null
+                        : gitCredentials.resolve(credential, repository));
+            }
+            GitForge protocol = forges.validate(repository,
                 source,
                 ref,
+                branch,
+                includePrereleases || !assetSuffix.isEmpty(),
+                !credential.isEmpty());
+            candidate = forges.preview(protocol,
+                repository,
+                source,
+                ref,
+                branch,
+                includePrereleases,
                 credential.isEmpty()
                     ? null
                     : gitCredentials.resolve(credential, repository));
-        }
-        String branch = clean(draft.fallbackBranch());
-        UpstreamCandidateDto candidate =
+        } else candidate =
             api != null
                 ? versions.preview(repository,
                       source,
@@ -411,6 +438,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String credential = credentialId(id);
         try {
             UpstreamProjectDto settings = toDto(project, credential);
+            String protocol = protocolRevision(project, credential);
             UpstreamCandidateDto candidate = preview(settings);
             return transactions.execute(status -> {
                 if (!current.getAsBoolean()) {
@@ -418,6 +446,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                         "SUPERSEDED",
                         Instant.now().toString());
                 }
+                if (!protocol.equals(protocolRevision(project, credential))) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
                 return observe(project,
                     candidate,
                     credential,
@@ -556,7 +585,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         }
         if ("REFERENCE_CHANGED".equals(change) &&
             candidate.source().equals(previous.getSource()) &&
-            GithubUpstreamVersionService.isVersionDecrease(candidate.source(),
+            GitVersions.isVersionDecrease(candidate.source(),
                 "RELEASE".equals(project.getSource()) ||
                     "LATEST_TAG".equals(project.getSource())
                     ? project.getRefName()
@@ -688,6 +717,16 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         return candidate.commitSha().equals(previous.getCommitSha()) ? "UNCHANGED" : "COMMIT_CHANGED";
     }
 
+    private String protocolRevision(UpstreamProjectDo project,
+        String credential) {
+        if (credential != null ||
+            !usesHttpsGit(project.getRepository(), null) ||
+            !("RELEASE".equals(project.getSource()) ||
+                "FALLBACK".equals(project.getSource()))) return "";
+        ForgeOriginDto selection = forges.selection(project.getRepository());
+        return "\nforge=" + selection.provider() + "@" + selection.revision();
+    }
+
     private String configurationOf(UpstreamProjectDo project,
         String credential,
         String api,
@@ -698,6 +737,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             project.getSource(),
             project.getRefName(),
             project.getFallbackBranch());
+        configuration += protocolRevision(project, credential);
         if (api != null) configuration += "\ngithub-api=" + api;
         if (!assetSuffix.isEmpty()) {
             configuration += "\nasset-suffix=" + assetSuffix;
@@ -717,7 +757,6 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         String assetSuffix) {
         if ((includePrereleases || !assetSuffix.isEmpty()) &&
             (!credential.isEmpty() ||
-                usesHttpsGit(repository, null) ||
                 !("RELEASE".equals(source) || "FALLBACK".equals(source)))) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
         }

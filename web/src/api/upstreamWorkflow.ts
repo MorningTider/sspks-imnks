@@ -1,3 +1,4 @@
+import type { InventoryProfile } from "../utils/targetProfile";
 import { requestPage } from "../utils/adminPage";
 import { request } from "./request";
 import type { BuildProject, PipelineDraft } from "./buildTasks";
@@ -584,6 +585,7 @@ export interface ReleaseSetup {
 }
 
 type WorkflowSetup = {
+    target?: InventoryProfile;
     commitSha: string;
     startNow: boolean;
     expectedRevision?: string;

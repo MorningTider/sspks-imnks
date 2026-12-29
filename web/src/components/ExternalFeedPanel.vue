@@ -122,13 +122,14 @@ function fillTarget(profile: InventoryProfile) {
     firmware.value = profile.firmware;
     clearPreview();
 }
-function showPreview(initial: string) {
+function showPreview(initial: string, model = "") {
     source.value = undefined;
-    unique.value = props.target?.legacyTarget?.unique ?? "";
-    firmware.value = initial;
+    const profiles = props.target?.profiles;
+    const only = profiles?.length === 1 ? profiles[0] : undefined;
+    unique.value = only?.model ?? model;
+    firmware.value = only?.firmware ?? initial;
     query.value = "";
     open.value = true;
-    if (initial && unique.value) return refresh();
     preview.value = undefined;
     error.value = "";
 }

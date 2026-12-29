@@ -145,6 +145,18 @@ function validPolicy(value: unknown): value is AcceptancePolicy {
             startupSeconds: (entry) => typeof entry === "number",
             retries: (entry) => typeof entry === "number",
             healthPath: (entry) => typeof entry === "string",
+            modules: (entry) =>
+                Array.isArray(entry) &&
+                entry.length > 0 &&
+                entry.length <= 16 &&
+                entry.every(
+                    (item) =>
+                        record(item) &&
+                        typeof item.id === "string" &&
+                        typeof item.revision === "number" &&
+                        Number.isSafeInteger(item.revision) &&
+                        item.revision > 0,
+                ),
             dataPaths: strings,
             sqlitePaths: strings,
             entrypoint: strings,
@@ -174,6 +186,11 @@ function validPolicy(value: unknown): value is AcceptancePolicy {
                                     "PATCH",
                                     "DELETE",
                                 ].includes(item.method))) &&
+                        (item.media === undefined ||
+                            (typeof item.media === "string" &&
+                                ["png", "jpeg", "mp4", "wav"].includes(
+                                    item.media,
+                                ))) &&
                         (item.status === undefined ||
                             typeof item.status === "number") &&
                         ["capture", "headers", "expect"].every(
@@ -206,6 +223,17 @@ export function policyProblem(
     policy: AcceptancePolicy,
     providers: string[],
 ): string {
+    if (
+        policy.checks?.some(
+            (item) =>
+                item.media &&
+                ((item.status ?? 200) >= 300 ||
+                    (item.status ?? 200) < 200 ||
+                    Object.keys(item.capture ?? {}).length ||
+                    Object.keys(item.expect ?? {}).length),
+        )
+    )
+        return "媒体检查需要成功响应，不能同时提取或断言 JSON 字段。";
     if (policy.ai && !providers.includes(policy.aiProvider || ""))
         return "请指定已启用的 AI 服务，或关闭 AI 场景生成。";
     if (

@@ -80,6 +80,12 @@ function versionPath(version: TemplateReference) {
         version.revision
     );
 }
+export function composeAcceptanceModules(references: TemplateReference[]) {
+    return request<AcceptancePolicy>(
+        templates + "/compose",
+        json("POST", references),
+    );
+}
 export function listAcceptanceTemplates() {
     return request<TemplateSummary[]>(templates);
 }

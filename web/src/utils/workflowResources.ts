@@ -15,12 +15,12 @@ export const resourceModes = [
     { value: "GIT", label: "项目 Git 源码", inputs: [] },
     {
         value: "PROJECT_RELEASE",
-        label: "项目 GitHub Release",
+        label: "项目 Release",
         inputs: strings("suffix"),
     },
     {
         value: "RELEASE",
-        label: "指定 GitHub Release",
+        label: "指定仓库 Release",
         inputs: strings("repository", "tag", "suffix"),
     },
     {
@@ -83,7 +83,7 @@ export const resourceModes = [
 ];
 
 export const resourceLabels: Record<string, string> = {
-    repository: "GitHub 仓库",
+    repository: "Git 仓库",
     tag: "发行标签",
     suffix: "SPK 文件名后缀",
     url: "页面或下载地址",

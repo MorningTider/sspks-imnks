@@ -92,6 +92,16 @@ const enabled = { scheduled: true, revision: "full-r2" };
 const workflowPath = path + "/existing/workflow";
 const checkPath = path + "/existing/candidate";
 const setupPath = workflowPath + "/initialize";
+const inventoryX86 = {
+    model: "synology_v1000_1621+",
+    arch: "v1000",
+    firmware: "7.3-86009",
+};
+const inventoryArm = {
+    model: "synology_rtd1296_220j",
+    arch: "rtd1296",
+    firmware: "7.2-64570",
+};
 
 test("顶栏只保留统一接入，同仓库忽略大小写和 .git/，打开已有项目等待确认", async (t) => {
     const calls = requests(t, [[project]]);
@@ -198,7 +208,11 @@ function analysis() {
         {
             commitSha: candidate.commitSha,
             buildLocations: [
-                { workDirectory: ".", templates: ["go"], entries: ["func main()"] },
+                {
+                    workDirectory: ".",
+                    templates: ["go"],
+                    entries: ["func main()"],
+                },
             ],
             unknowns: [],
         },
@@ -337,7 +351,12 @@ test("带 -r 修订号的上游标签保留原文，INFO 预览和自动接入�
 });
 
 test("新项目多架构未选择时不提交，生成可复用规则，确认权限后只提交 Release 参数", async (t) => {
-    const calls = requests(t, [empty, candidate, enabled]);
+    const calls = requests(t, [
+        empty,
+        candidate,
+        { profiles: [inventoryX86] },
+        enabled,
+    ]);
     const { state, render } = await form(Automation, { project, quick: true });
     await state.load(true);
     const html = await render();
@@ -347,6 +366,7 @@ test("新项目多架构未选择时不提交，生成可复用规则，确认�
     assert.deepEqual(calls, [
         [workflowPath, "GET", undefined],
         [checkPath, "POST", undefined],
+        ["/api/admin/platform/settings/target", "GET", undefined],
     ]);
     let initialized;
     const release = await form(Spk, {
@@ -375,12 +395,13 @@ test("新项目多架构未选择时不提交，生成可复用规则，确认�
     fields.confirmed.value = true;
     fields.enable();
     await initialized;
-    assert.deepEqual(calls[2], [
+    assert.deepEqual(calls[3], [
         setupPath,
         "POST",
         {
             startNow: true,
             commitSha: candidate.commitSha,
+            target: inventoryX86,
             release: {
                 packageId: "App_Server-7.2",
                 ref: candidate.ref,
@@ -393,7 +414,12 @@ test("新项目多架构未选择时不提交，生成可复用规则，确认�
 });
 
 test("已有指定规则的 Release 监控沿用规则和修订，完全跳过源码分析", async (t) => {
-    const calls = requests(t, [monitor, candidate, enabled]);
+    const calls = requests(t, [
+        monitor,
+        candidate,
+        { profiles: [inventoryArm] },
+        enabled,
+    ]);
     const rule = "app_{version}_arm64.spk";
     const { state, render } = await form(Automation, {
         project: { ...project, releaseAssetSuffix: rule },
@@ -404,7 +430,7 @@ test("已有指定规则的 Release 监控沿用规则和修订，完全跳过�
     assert.match(html, /app_4\.9\.1\.2_arm64.spk/);
     assert.doesNotMatch(html, /x86_64|改从源码构建|重新分析/);
     await state.analyze();
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     let initialized;
     const fields = (
         await form(Spk, {
@@ -421,13 +447,14 @@ test("已有指定规则的 Release 监控沿用规则和修订，完全跳过�
     fields.confirmed.value = true;
     fields.enable();
     await initialized;
-    assert.deepEqual(calls[2], [
+    assert.deepEqual(calls[3], [
         setupPath,
         "POST",
         {
             startNow: true,
             commitSha: candidate.commitSha,
             expectedRevision: monitor.revision,
+            target: inventoryArm,
             release: {
                 packageId: "MyApp",
                 ref: candidate.ref,
@@ -481,12 +508,18 @@ test("已有规则但当前 Release 缺少 SPK 时显示错误，不会降级为
 });
 
 test("无过滤规则的 Release 也允许主动选择从源码构建，等待提交后才启用", async (t) => {
-    const calls = requests(t, [empty, candidate, ...analysis(), enabled]);
+    const calls = requests(t, [
+        empty,
+        candidate,
+        { profiles: [] },
+        ...analysis(),
+        enabled,
+    ]);
     const { state, render } = await form(Automation, { project, quick: true });
     await state.load(true);
     await state.switchSource();
     assert.match(await render(), /改用 Release 中的 SPK/);
-    assert.equal(calls.length, 5);
+    assert.equal(calls.length, 6);
     await state.initialize();
     assert.equal(calls.at(-1)[0], setupPath);
     assert.ok(calls.at(-1)[2].recipe);
@@ -641,8 +674,15 @@ test("只输入仓库地址，匹配群晖 ARM64，按正式版本与原生优�
     const current = { ...candidate, ref: "v1.2.3", assets: [] };
     const created = { ...project, deploymentPolicy: "NATIVE_PREFERRED" };
     const calls = requests(t, [
-        [], current, created, { items: [created], total: 1, page: 1, pageSize: 20 },
-        empty, current, ...inputs, armResolution, enabled,
+        [],
+        current,
+        created,
+        { items: [created], total: 1, page: 1, pageSize: 20 },
+        empty,
+        current,
+        ...inputs,
+        armResolution,
+        enabled,
     ]);
     const page = await form(Projects, {});
     page.state.quickUrl.value = project.repository;
@@ -658,16 +698,28 @@ test("只输入仓库地址，匹配群晖 ARM64，按正式版本与原生优�
     assert.equal(calls.at(-2)[2].platform, "linux/arm64");
     assert.equal(calls.at(-1)[0], setupPath);
     assert.match(calls.at(-1)[2].recipe.packageInfo, /^arch="armv8"$/m);
-    assert.equal(calls.at(-1)[2].recipe.stages[0].toolchainLock, armResolution.lock);
+    assert.equal(
+        calls.at(-1)[2].recipe.stages[0].toolchainLock,
+        armResolution.lock,
+    );
 });
 
 test("没有唯一可用架构时等待明确选择，不默认 x86 或直接发布", async (t) => {
     const inputs = sourceTools();
     inputs[1].architecture = null;
     const calls = requests(t, [
-        empty, tagCandidate, inputs[0], inputs[1], ...inputs, armResolution, enabled,
+        empty,
+        tagCandidate,
+        inputs[0],
+        inputs[1],
+        ...inputs,
+        armResolution,
+        enabled,
     ]);
-    const { state, render } = await form(Automation, { project: tag, quick: true });
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
     await state.load(true);
     assert.match(await render(), /没有唯一可用的目标架构/);
     await state.initialize();
@@ -682,7 +734,13 @@ test("没有唯一可用架构时等待明确选择，不默认 x86 或直接发
 test("原生优先遇到 Compose 清单仍展示唯一原生入口，等待核对服务依赖", async (t) => {
     const inputs = sourceTools();
     inputs[2].composeFiles = ["compose.yaml"];
-    const calls = requests(t, [empty, tagCandidate, ...inputs, resolution, enabled]);
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        resolution,
+        enabled,
+    ]);
     const { state, render } = await form(Automation, {
         project: { ...tag, deploymentPolicy: "NATIVE_PREFERRED" },
         quick: true,
@@ -718,10 +776,20 @@ test("自动接入按目录和目标架构解析工具版本，固定镜像和�
     assert.equal(url, setupPath);
     assert.equal(body.fallback, null);
     assert.equal(body.recipe.stages[0].image, resolution.image);
-    assert.match(body.recipe.serviceScript, /SPK_DATA_DIR="\$SYNOPKG_PKGVAR"\/'data'/);
+    assert.match(
+        body.recipe.serviceScript,
+        /SPK_DATA_DIR="\$SYNOPKG_PKGVAR"\/'data'/,
+    );
     assert.deepEqual(body.recipe.upgradePolicy, {
         paths: ["data"],
-        rules: { lifecycle: { persistentPaths: ["data"], verifyStart: true, verifyStop: true, allowRestore: true } },
+        rules: {
+            lifecycle: {
+                persistentPaths: ["data"],
+                verifyStart: true,
+                verifyStop: true,
+                allowRestore: true,
+            },
+        },
     });
     assert.equal(body.recipe.cleanupAfterUpgrade, false);
     assert.equal(body.recipe.stages[0].autoToolchain, "go");
@@ -729,18 +797,39 @@ test("自动接入按目录和目标架构解析工具版本，固定镜像和�
 });
 
 for (const [template, output, artifactPath, launch, tool] of [
-    ["cargo", "target/release/shelf", "target/release/shelf", "./shelf", "rust"],
+    [
+        "cargo",
+        "target/release/shelf",
+        "target/release/shelf",
+        "./shelf",
+        "rust",
+    ],
     ["cmake", "dist/bin/lantern", "dist", "./dist/bin/lantern", "cmake"],
 ]) {
     test(template + " 唯一的可执行产物直接进入组包与升级策略", async (t) => {
         const inputs = analysis();
-        inputs[2].buildLocations = [{
-            workDirectory: ".", templates: [template], outputs: [output],
-            tools: [{tool, constraint:"*", evidence: template}],
-        }];
-        const match = {...resolution, template, versions: {[tool]:"1.2.3"}, lock: "linux/amd64;" + tool + "=1.2.3"};
-        const calls = requests(t, [empty, tagCandidate, ...inputs, match, enabled]);
-        const {state} = await form(Automation, {project:tag, quick:true});
+        inputs[2].buildLocations = [
+            {
+                workDirectory: ".",
+                templates: [template],
+                outputs: [output],
+                tools: [{ tool, constraint: "*", evidence: template }],
+            },
+        ];
+        const match = {
+            ...resolution,
+            template,
+            versions: { [tool]: "1.2.3" },
+            lock: "linux/amd64;" + tool + "=1.2.3",
+        };
+        const calls = requests(t, [
+            empty,
+            tagCandidate,
+            ...inputs,
+            match,
+            enabled,
+        ]);
+        const { state } = await form(Automation, { project: tag, quick: true });
         await state.load(true);
         const [url, , body] = calls.at(-1);
         assert.equal(url, setupPath);
@@ -757,7 +846,12 @@ test("自动接入保留无归档的预设工具锁，重新固定镜像可退�
         empty,
         tagCandidate,
         ...inputs,
-        { ...resolution, environment, image: environment.image, source: "PRESET" },
+        {
+            ...resolution,
+            environment,
+            image: environment.image,
+            source: "PRESET",
+        },
         enabled,
     ]);
     const { state, render } = await form(Automation, {
@@ -906,7 +1000,13 @@ test("手动固定镜像后不切换架构，恢复自动匹配后允许按新�
 });
 
 test("成品 SPK 和固定配方保留原架构，目标不一致时不会自动发布", async (t) => {
-    const calls = requests(t, [empty, candidate, ...analysis(), enabled]);
+    const calls = requests(t, [
+        empty,
+        candidate,
+        { profiles: [] },
+        ...analysis(),
+        enabled,
+    ]);
     const { state, render } = await form(Automation, {
         project,
         architecture: "armv8",
@@ -916,7 +1016,7 @@ test("成品 SPK 和固定配方保留原架构，目标不一致时不会自动
     await state.switchSource();
     assert.match(await render(), /此配方固定使用 x86_64/);
     await state.initialize();
-    assert.equal(calls.length, 5);
+    assert.equal(calls.length, 6);
     state.acceptFixedTarget();
     await state.initialize();
     assert.match(calls.at(-1)[2].recipe.packageInfo, /^arch="x86_64"$/m);
@@ -1155,10 +1255,16 @@ test("Go 模块缺少 main 证据，不把工具库直接作为服务发布", as
     const input = sourceTools();
     input[2].buildLocations[0].entries = [];
     const calls = requests(t, [empty, tagCandidate, ...input, resolution]);
-    const { state, render } = await form(Automation, { project: tag, quick: true });
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
     await state.load(true);
     assert.equal(state.start.value, "");
-    assert.equal(calls.some(([url]) => url === setupPath), false);
+    assert.equal(
+        calls.some(([url]) => url === setupPath),
+        false,
+    );
     assert.match(await render(), /未确认 Go 主程序/);
 });
 
@@ -1171,11 +1277,17 @@ test("自动接入显示子模块和混合语言风险，仅在复核后创建�
         templates: ["npm"],
         checks: ["缺少 build 脚本"],
     });
-    const calls = requests(t, [empty, tagCandidate, ...input, ...input, resolution, enabled]);
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...input,
+        ...input,
+        resolution,
+        enabled,
+    ]);
     const { state, render } = await form(Automation, {
         project: tag,
         quick: true,
-
     });
     await state.load(true);
     const html = await render();
@@ -1183,10 +1295,13 @@ test("自动接入显示子模块和混合语言风险，仅在复核后创建�
     assert.match(html, /多种技术栈/);
     assert.match(html, /自动验收策略/);
     assert.match(html, /安装包结构/);
-    await state.chooseTemplate({target:{value:"0"}});
+    await state.chooseTemplate({ target: { value: "0" } });
     assert.equal(state.start.value, "./dist/app");
     await state.initialize();
-    assert.equal(calls.some(([url]) => url === setupPath), false);
+    assert.equal(
+        calls.some(([url]) => url === setupPath),
+        false,
+    );
     state.confirmed.value = true;
     await state.initialize();
     assert.equal(calls.at(-1)[0], setupPath);
@@ -1194,20 +1309,33 @@ test("自动接入显示子模块和混合语言风险，仅在复核后创建�
 
 test("容器端口只推荐 TCP，存储和依赖服务需确认，不向审批接口写入推断结果", async (t) => {
     const input = sourceTools();
-    input[2].containers = [{
-        file: "compose.yaml", ports: ["5678:1234"],
-        volumes: ["/data"], dependencies: ["db"], checks: [],
-    }];
+    input[2].containers = [
+        {
+            file: "compose.yaml",
+            ports: ["5678:1234"],
+            volumes: ["/data"],
+            dependencies: ["db"],
+            checks: [],
+        },
+    ];
     input[2].composeFiles = ["compose.yaml"];
     const calls = requests(t, [empty, tagCandidate, ...input, resolution]);
-    const { state, render } = await form(Automation, { project: tag, quick: true });
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
     await state.load(true);
     const html = await render();
     assert.match(html, /TCP 端口/);
     assert.match(html, /文件持久化/);
     assert.match(html, /依赖服务/);
     assert.doesNotMatch(html, /已验证 HTTP/);
-    assert.equal(calls.some(([url]) => url.includes("auto-acceptance") || url === setupPath), false);
+    assert.equal(
+        calls.some(
+            ([url]) => url.includes("auto-acceptance") || url === setupPath,
+        ),
+        false,
+    );
 });
 
 test("快速接入可以打开对应项目的自动验收页，不触发流水线", async (t) => {
@@ -1253,19 +1381,28 @@ test("按已检测提交读取仓库建议，显式勾选后仅补充草稿中�
     assert.deepEqual(changes, []);
     state.selected.value = ["process", "http", "tcp"];
     state.applySuggestions();
-    assert.deepEqual(changes, [{ ...draft, required: ["files", "process", "http"] }]);
+    assert.deepEqual(changes, [
+        { ...draft, required: ["files", "process", "http"] },
+    ]);
     assert.deepEqual(calls, [
         [checkPath, "GET", undefined],
-        [path + "/existing/analysis?commitSha=" + candidate.commitSha, "GET", undefined],
+        [
+            path + "/existing/analysis?commitSha=" + candidate.commitSha,
+            "GET",
+            undefined,
+        ],
     ]);
 });
 
 test("候选版本变化或分析失败时不采纳历史建议，保留无效草稿供手工修正", async (t) => {
     const report = analysis()[2];
     requests(t, [
-        observed, { analysis: { ...report, commitSha: "e".repeat(40) } },
-        observed, { analysis: report, errorCode: "FAILED" },
-        observed, { analysis: report },
+        observed,
+        { analysis: { ...report, commitSha: "e".repeat(40) } },
+        observed,
+        { analysis: report, errorCode: "FAILED" },
+        observed,
+        { analysis: report },
     ]);
     const { state, render } = await form(Suggested, {
         projectId: project.id,
@@ -1291,20 +1428,28 @@ test("子目录未找到构建模板时，即使根目录有 Go 主程序也要�
         checks: ["缺少当前目录的锁文件，请检查工作区根目录"],
     });
     const calls = requests(t, [empty, tagCandidate, ...input, resolution]);
-    const { state, render } = await form(Automation, { project: tag, quick: true });
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
     await state.load(true);
-    assert.equal(calls.some(([url]) => url === setupPath), false);
+    assert.equal(
+        calls.some(([url]) => url === setupPath),
+        false,
+    );
     assert.match(await render(), /frontend.*缺少当前目录的锁文件/);
 });
 
 test("Dockerfile 构建阶段名称不作为进程和重启证据", async (t) => {
     const analysis = {
         commitSha: observed.commitSha,
-        buildLocations: [{
-            workDirectory: ".",
-            templates: ["buildkit"],
-            entries: ["stage/build", "stage/runtime"],
-        }],
+        buildLocations: [
+            {
+                workDirectory: ".",
+                templates: ["buildkit"],
+                entries: ["stage/build", "stage/runtime"],
+            },
+        ],
     };
     requests(t, [observed, { analysis }]);
     const { state } = await form(Suggested, {
@@ -1312,5 +1457,110 @@ test("Dockerfile 构建阶段名称不作为进程和重启证据", async (t) =>
         modelValue: "{}",
     });
     await state.readSuggestions();
-    assert.deepEqual(state.suggestions.value.checks.flatMap((group) => group.modules), ["archive"]);
+    assert.deepEqual(
+        state.suggestions.value.checks.flatMap((group) => group.modules),
+        ["archive"],
+    );
+});
+
+test("已授权 GitLab 子组仓库可直接接入，协议编辑只提交来源和修订", async (t) => {
+    const origin = "https://git.example:9443";
+    const assigned = { origin, provider: "GITLAB", revision: 2 };
+    const saved = {
+        ...project,
+        repository: origin + "/group/team/service",
+        name: "service",
+    };
+    const calls = requests(t, [
+        [{ ...assigned, provider: "GIT", revision: 1 }],
+        assigned,
+        [],
+        candidate,
+        saved,
+        { items: [saved], total: 1, page: 1, pageSize: 20 },
+    ]);
+    const { state, render } = await form(Projects, {});
+    await state.loadForges();
+    assert.match(await render(), /来源协议与附件能力/);
+    state.draftProviders.value[origin] = "GITLAB";
+    await state.saveForge(state.forges.value[0]);
+    assert.deepEqual(calls[1], [
+        "/api/admin/upstream/forges",
+        "PUT",
+        { ...assigned, revision: 1 },
+    ]);
+    state.quickUrl.value = saved.repository + ".git";
+    await state.connectRepository();
+    assert.equal(calls[4][2].repository, saved.repository + ".git");
+    assert.equal(calls[4][2].source, "RELEASE");
+    assert.equal(calls[4][2].name, "service");
+    assert.equal(calls[4][2].githubCredentialId, undefined);
+});
+
+test("通用 Git 选择最高稳定标签，没有发行附件时不创建取件流程", async (t) => {
+    const origin = "https://git.example";
+    const saved = {
+        ...project,
+        repository: origin + "/org/service",
+        source: "LATEST_TAG",
+    };
+    const calls = requests(t, [
+        [{ origin, provider: "GIT", revision: 0 }],
+        [],
+        { ...candidate, source: "TAG", assets: [] },
+        saved,
+        { items: [saved], total: 1, page: 1, pageSize: 20 },
+    ]);
+    const { state } = await form(Projects, {});
+    await state.loadForges();
+    state.quickUrl.value = saved.repository;
+    state.quickMode.value = "release";
+    await state.connectRepository();
+    assert.match(state.projectNotice.value, /通用 Git/);
+    assert.equal(calls.length, 1);
+    state.quickMode.value = "auto";
+    await state.connectRepository();
+    assert.match(calls[2][0], /source=LATEST_TAG/);
+    assert.equal(calls[3][2].source, "LATEST_TAG");
+});
+
+test("多个已同步目标等待明确选择，按实际芯片选择构建环境并冻结固件", async (t) => {
+    const inputs = sourceTools();
+    inputs[1].profiles = [
+        { ...inventoryX86, buildArchitecture: "x86_64" },
+        { ...inventoryArm, buildArchitecture: "armv8" },
+    ];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        inputs[0],
+        inputs[1],
+        ...inputs,
+        armResolution,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.match(await render(), /明确选择目标/);
+    await state.initialize();
+    assert.equal(calls.length, 4);
+    await state.selectProfile({ target: { value: state.keyOf(inventoryArm) } });
+    assert.equal(calls.at(-1)[2].platform, "linux/arm64");
+    await state.initialize();
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath);
+    assert.deepEqual(body.target, inventoryArm);
+    assert.match(body.recipe.packageInfo, /^os_min_ver="7.2-64570"$/m);
+    assert.match(body.recipe.packageInfo, /^arch="armv8"$/m);
+});
+test("成品自动发布没有有效机型时不回退到固定机型", async (t) => {
+    const calls = requests(t, [empty, candidate, { profiles: [] }]);
+    const { state, render } = await form(Automation, { project });
+    await state.load();
+    assert.match(await render(), /没有已同步的有效机型/);
+    await state.initialize({ packageId: "App", assetName: "app.spk" });
+    assert.equal(calls.length, 3);
 });

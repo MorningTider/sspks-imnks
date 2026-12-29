@@ -5,11 +5,12 @@ import java.util.Map;
 /**
  * 保留原有 DS920+ 验收环境及未设置目标的旧修订默认值。
  */
+@Deprecated
 public final class Ds920Compatibility {
 
     public static final String MODEL = DsmTarget.DEFAULT.unique();
     public static final String ARCHITECTURE = DsmTarget.DEFAULT.arch();
-    public static final String ACCEPTANCE_FIRMWARE = "7.4-90080";
+    public static final String ACCEPTANCE_FIRMWARE = DsmTarget.LEGACY_FIRMWARE;
 
     private Ds920Compatibility() {}
 

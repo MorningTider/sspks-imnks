@@ -2,7 +2,7 @@ import { request } from "./request";
 
 export const upstreamResourceTypes = {
     SOURCE_ARCHIVE: "Git 源码归档",
-    RELEASE: "GitHub Release 的 SPK",
+    RELEASE: "上游 Release 的 SPK",
     ARCHIVE: "HTTPS 应用归档",
     DIRECT: "HTTPS 直链 SPK",
     STORED_ARCHIVE: "平台已有归档",

@@ -71,7 +71,7 @@
 
 ### Git 来源、证书和密钥
 
-GitHub 公开项目通过 GitHub API 预览和检测版本，优先使用项目选定的 API 凭证，未指定时继承平台的上游检查设置。绑定源码拉取凭证的项目和其他 HTTPS Git 仓库可以检测指定分支或 Tag。服务端需要 `/usr/bin/git`，容器镜像包含该依赖。通过 `SPK_GIT_ALLOWED_ORIGINS` 配置允许访问的 HTTPS 来源，多个来源用逗号分隔，默认是 `https://github.com`。来源包含主机及非默认端口，不带路径。Git 请求禁止重定向。使用内部证书机构时，可在平台和 Worker 的运行环境中分别将 `SPK_GIT_CA_FILE` 指向可读取的 PEM CA 证书文件，Git 继续验证服务器证书和主机名。使用 Compose 时，通过部署覆盖文件将 CA 证书以只读方式挂载到容器，并将 `SPK_GIT_CA_FILE` 设为容器中的路径。
+GitHub 公开项目通过 GitHub API 预览和检测版本，优先使用项目选定的 API 凭证，未指定时继承平台的上游检查设置。其他已授权的 HTTPS Git 仓库可检测指定分支、标签和最高稳定标签。公开 GitLab、Gitee、Forgejo 还可按[来源协议](git-forges.md)读取发行版和附件。服务端需要 `/usr/bin/git`，容器镜像包含该依赖。通过 `SPK_GIT_ALLOWED_ORIGINS` 配置允许访问的 HTTPS 来源，多个来源用逗号分隔，默认是 `https://github.com`。来源包含主机及非默认端口，不带路径。Git 请求禁止重定向。使用内部证书机构时，可在平台和 Worker 的运行环境中分别将 `SPK_GIT_CA_FILE` 指向可读取的 PEM CA 证书文件，Git 继续验证服务器证书和主机名。使用 Compose 时，通过部署覆盖文件将 CA 证书以只读方式挂载到容器，并将 `SPK_GIT_CA_FILE` 设为容器中的路径。
 
 凭证加密使用 `SPK_GIT_CREDENTIAL_MASTER_KEY`，请配置独立生成的 64 位小写十六进制密钥并纳入部署备份。管理员可在「上游资源 → Git 项目配置」选择凭证，然后预览或保存配置。升级时请同时更新平台与 Worker。Worker 使用有效任务租约向本机 API 获取凭证，凭证只传给 Git 拉取进程。
 

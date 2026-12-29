@@ -3,8 +3,10 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.toolchain.LanguageRules;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.build.toolchain.ToolVersions;
+import com.morningtider.spk.build.toolchain.ToolchainDefinitions;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.OnboardingMatch;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisReportDto;
@@ -71,6 +73,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         "build:lib",
         "build:esm",
         "build:cjs");
+
+    @Resource
+    private LanguageRules languageRules;
 
     @Resource
     private UpstreamProjectService projects;
@@ -321,7 +326,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
 
     List<UpstreamAnalysisDto.BuildLocation> buildLocations(HttpsGitVersionLookup.BuildFiles files) {
         Map<String, List<String>> byDirectory = new LinkedHashMap<>();
-        byDirectory.put(".", files.names());
+        byDirectory.put(".", new ArrayList<>(files.names()));
         for (String name : files.nestedNames()) {
             int separator = name.lastIndexOf('/');
             byDirectory
@@ -329,9 +334,37 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                     new ArrayList<>())
                 .add(name.substring(separator + 1));
         }
+        Map<String, LanguageRules.Rule> preferences =
+            languageRules == null ? Map.of() : languageRules.current();
+        if (!preferences.isEmpty()) {
+            List<String> patterns = preferences
+                .values()
+                .stream()
+                .filter(LanguageRules.Rule::enabled)
+                .flatMap(rule -> rule.markers().stream())
+                .flatMap(List::stream)
+                .distinct()
+                .toList();
+            for (String path : new TreeSet<>(files.regularPaths())) {
+                int slash = path.lastIndexOf('/');
+                String file = path.substring(slash + 1);
+                if (!patterns
+                        .stream()
+                        .anyMatch(marker ->
+                                marker.equals(file) ||
+                                (marker.startsWith("*.") &&
+                                    file.endsWith(marker.substring(1))))) continue;
+                String directory = slash < 0 ? "." : path.substring(0, slash);
+                if (slash >= 0 &&
+                    !directory.matches("[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+){0,7}")) continue;
+                List<String> names = byDirectory.computeIfAbsent(directory,
+                    ignored -> new ArrayList<>());
+                if (!names.contains(file)) names.add(file);
+            }
+        }
         List<UpstreamAnalysisDto.BuildLocation> locations = new ArrayList<>();
         for (Map.Entry<String, List<String>> entry : byDirectory.entrySet()) {
-            List<String> candidates = templates(entry.getValue());
+            List<String> candidates = templates(entry.getValue(), preferences);
             if (!candidates.isEmpty() ||
                 entry.getValue().contains("package.json")) {
                 locations.add(describe(entry.getKey(),
@@ -522,33 +555,28 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
     }
 
     static List<String> templates(List<String> files) {
+        return templates(files, Map.of());
+    }
+
+    private static List<String> templates(List<String> files,
+        Map<String, LanguageRules.Rule> preferences) {
         List<String> templates = new ArrayList<>();
-        if (files.contains("pom.xml")) {
-            templates.add("maven");
-        }
-        if (files.contains("package.json") &&
-            (files.contains("package-lock.json") ||
-                files.contains("npm-shrinkwrap.json"))) {
-            templates.add("npm");
-        }
-        if (files.contains("package.json") && files.contains("pnpm-lock.yaml")) {
-            templates.add("pnpm");
-        }
-        if (files.contains("package.json") && files.contains("yarn.lock")) templates.add("yarn");
-        if (files.contains("composer.json")) templates.add("composer");
-        // global.json 由子项目继承，只约束 SDK，不能单独作为构建入口。
-        if (files.stream().anyMatch(name -> name.endsWith(".csproj"))) templates.add("dotnet");
-        if (files.contains("pyproject.toml") || files.contains("setup.py")) {
-            templates.add("python");
-        } else if (files.contains("requirements.txt") ||
-            files.contains("requirements.lock")) {
-            templates.add("pip");
-        }
+        ToolchainDefinitions.BUILTINS.forEach((name, definition) -> {
+            LanguageRules.Rule rule = preferences.get(name);
+            if (rule != null && !rule.enabled()) return;
+            List<List<String>> markers =
+                rule != null && !rule.markers().isEmpty()
+                    ? rule.markers()
+                    : definition.markers();
+            if (ToolchainDefinitions.matches(files, markers)) templates.add(name);
+        });
+        if (templates.contains("python")) templates.remove("pip");
         if (files.contains("Dockerfile") || files.contains("Containerfile")) templates.add("buildkit");
-        if (files.contains("build.gradle") || files.contains("build.gradle.kts")) templates.add("gradle");
-        if (files.contains("go.mod")) templates.add("go");
-        if (files.contains("Cargo.toml")) templates.add("cargo");
-        if (files.contains("CMakeLists.txt")) templates.add("cmake");
+        preferences.forEach((name, rule) -> {
+            if (rule.enabled() &&
+                ToolchainDefinitions.managed(name) &&
+                ToolchainDefinitions.matches(files, rule.markers())) templates.add(name);
+        });
         return templates;
     }
 

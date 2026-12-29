@@ -197,7 +197,10 @@ public class ProjectEnvironmentServiceImpl
             log == null ? null : log.phaseImages().get(phase);
         Map<String, String> versions = new LinkedHashMap<>();
         // 工程脚本本身也能输出文本。仅列出与本步骤版本锁吻合的日志行，且与容器 ID 分开标注。
-        if (template != null && log != null && !template.startsWith("preset:")) {
+        if (template != null &&
+            log != null &&
+            (!template.startsWith("preset:") ||
+                template.startsWith("preset:custom:"))) {
             Map<String, String> pins = ToolchainCatalog.versions(lock);
             log.phaseOutputs()
                 .getOrDefault(phase, "")

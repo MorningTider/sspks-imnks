@@ -10,6 +10,13 @@ interface OfferedPackage {
     sha256: string;
 }
 
+export interface PublicationTarget {
+    deviceId: string;
+    model: string;
+    architecture: string;
+    firmware: string;
+}
+
 interface DeviceTarget {
     deviceId: string;
     model: string;

@@ -27,6 +27,7 @@ import zlib
 
 from sspks.sources.sspks_cache import account, byte_limit, lease, managed, prune_kind, trust_scope
 from sspks.runtime.sspks_core import COMMIT, DependencyArchiveError, require_active_attempt
+from sspks.build import sspks_dependency_routes as routes
 from sspks.build.sspks_dependencies import dependency_log
 from sspks.sources.sspks_images import BoundedTarReader
 from sspks.build.sspks_maven import MavenResolver, xml
@@ -135,7 +136,7 @@ def public_path(origin, resource):
         check(re.fullmatch(r"/download/[0-9]+[.][0-9]+[.][0-9]+/composer[.]phar", resource),
               "Invalid Composer distribution path.")
     check(origin in PUBLIC and re.fullmatch(r"/[A-Za-z0-9!@+_./%-]{1,1000}", resource)
-          and not any(p in ("", ".", "..") for p in resource[1:].split("/"))
+          and not any(p in ("", ".", "..") for p in resource[1:].replace("%2F", "/").split("/"))
           and "%" not in resource.replace("%2F", ""),
           "Only canonical public registry paths are supported.")
 
@@ -156,9 +157,9 @@ def registry_connections():
             client.close()
 
 
-def https_client(origin, deadline, *, kind="dependency"):
+def https_client(origin, deadline, *, kind="dependency", proxy=None):
     """Only the Worker's optional HTTP CONNECT proxy may relay end-to-end TLS."""
-    address = approved_proxy(kind, "SPK_TOOLCHAIN_HTTPS_PROXY")
+    address = approved_proxy(kind, "SPK_TOOLCHAIN_HTTPS_PROXY") if proxy is None else proxy
     options = {"timeout": remaining(deadline), "context": ssl.create_default_context()}
     if not address:
         return http.client.HTTPSConnection(origin, **options)
@@ -176,27 +177,51 @@ def https_client(origin, deadline, *, kind="dependency"):
     except ValueError:
         raise DependencyArchiveError(message) from None
     client = http.client.HTTPSConnection(host, port or 80, **options)
-    client.set_tunnel(origin, 443)
+    destination = urlsplit("https://" + origin)
+    client.set_tunnel(destination.hostname, destination.port or 443)
     return client
 
 
 def registry_download(origin, resource, deadline, limit, write):
-    """No credentials, project proxy configuration or redirects."""
+    """Retry transient transport failures only. Partial attempts never reach a checksum or cache."""
     public_path(origin, resource)
+    choices = routes.destinations(origin)
+    if not choices:
+        return _download(origin, resource, deadline, limit, write)
+    for index, target in enumerate(choices):
+        if index == len(choices) - 1:
+            return _download(origin, resource, deadline, limit, write, target)
+        with tempfile.SpooledTemporaryFile(max_size=MiB) as pending:
+            try:
+                received = _download(origin, resource, deadline, limit, pending.write, target)
+            except DependencyFetchUnavailable:
+                routes.note_retry(origin, target, choices[index + 1])
+                continue
+            pending.seek(0)
+            while chunk := pending.read(128 * 1024):
+                remaining(deadline)
+                write(chunk)
+            return received
+
+
+def _download(origin, resource, deadline, limit, write, target=None):
+    destination, path = target.address(resource) if target else (origin, resource)
+    headers = target.headers() if target else {}
+    key = (origin, target)
     clients = CONNECTIONS.get()
-    client = clients.pop(origin, None) if clients is not None else None
+    client = clients.pop(key, None) if clients is not None else None
     if client is None:
-        client = https_client(origin, deadline)
+        client = https_client(destination, deadline, proxy=target.proxy_url() if target else None)
     metadata = ((origin == NPM and not resource.endswith(".tgz")) or
                 (origin == "api.nuget.org" and resource.endswith(".json")))
     try:
         client.timeout = remaining(deadline)
         if client.sock:
             client.sock.settimeout(client.timeout)
-        client.request("GET", resource, headers={"Accept-Encoding": "gzip" if metadata else "identity",
-                                                  "User-Agent": "SSPKS-Worker/1"})
+        client.request("GET", path, headers={"Accept-Encoding": "gzip" if metadata else "identity",
+                                             "User-Agent": "SSPKS-Worker/1", **headers})
         with client.getresponse() as response:
-            if response.status in (408, 429, 500, 502, 503, 504):
+            if response.status in (408, 429, 500, 502, 503, 504) or (response.status == 404 and target is not None):
                 raise DependencyFetchUnavailable(f"Temporary HTTP {response.status} from {origin}.")
             encoding = response.getheader("Content-Encoding", "identity")
             check(response.status == 200 and (encoding == "identity" or (metadata and encoding == "gzip")),
@@ -227,14 +252,14 @@ def registry_download(origin, resource, deadline, limit, write):
             if not received or (length and received != int(length)) or (decoder and not decoder.eof):
                 raise DependencyFetchUnavailable(f"Incomplete response from {origin}.")
         if clients is not None and client.sock:
-            clients[origin] = client
+            clients[key] = client
         return received
-    except ssl.SSLCertVerificationError as error:
+    except ssl.SSLError as error:
         raise DependencyArchiveError(f"Certificate verification failed for {origin}.") from error
     except (OSError, http.client.HTTPException) as error:
         raise DependencyFetchUnavailable(f"Cannot reach public registry {origin}.") from error
     finally:
-        if clients is None or origin not in clients:
+        if clients is None or key not in clients:
             client.close()
 
 
@@ -259,7 +284,7 @@ class Stage:
         if self.shared:
             self.cache_limit = byte_limit(self.cache_limit)
         self.deadline = deadline
-        self.namespace = namespace
+        self.namespace = namespace + routes.cache_scope()
         self.platform = "linux/amd64"
         self.left = MAX_TOTAL
         self.entries = MAX_ENTRIES
@@ -437,11 +462,20 @@ class Stage:
 def npm_tarball(url, *, yarn=False):
     parsed = urlsplit(url)
     hosts = {NPM, "registry.yarnpkg.com"} if yarn else {NPM}
-    match = re.fullmatch(rf"/({NPM_NAME})/-/({NAME}\.tgz)", parsed.path)
-    check(parsed.scheme == "https" and parsed.netloc in hosts and not parsed.query and match
+    path = parsed.path
+    if parsed.netloc not in hosts:
+        # Never leak coordinates from a nonpublic lock URL to a fallback host or a different tenant.
+        bases = {target.base for target in routes.destinations(NPM) or ()}
+        check(len(bases) == 1, "Nonpublic npm lock URLs require a single approved registry base.")
+        base = urlsplit(bases.pop())
+        check(base.netloc == parsed.netloc and path.startswith(base.path + "/"),
+              "The npm lock URL does not match the selected registry.")
+        path = path[len(base.path):]
+    match = re.fullmatch(rf"/({NPM_NAME})/-/({NAME}\.tgz)", path)
+    check(parsed.scheme == "https" and not parsed.query and match
           and (not parsed.fragment or (yarn and re.fullmatch("[a-f0-9]{40}", parsed.fragment))),
-          "Only HTTPS tarballs from the public npm registry are allowed.")
-    return parsed.path, match[1], match[2]
+          "Only canonical HTTPS tarballs from approved npm registries are allowed.")
+    return path, match[1], match[2]
 
 
 def npm_lock(stage, text):

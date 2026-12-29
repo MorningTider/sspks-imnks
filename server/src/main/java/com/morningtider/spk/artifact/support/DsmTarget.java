@@ -1,5 +1,6 @@
 package com.morningtider.spk.artifact.support;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -9,12 +10,22 @@ import java.util.regex.Pattern;
  */
 public record DsmTarget(String unique, String arch) {
     /** 来自有效本地清单的设备类型。只用于建议，实际验收仍要绑定设备。 */
-    public record Profile(String model, String arch, String firmware) {}
+    public record Profile(String model, String arch, String firmware) {
+        /** 源码构建建议从当前芯片映射推导，未支持的芯片保留空值。 */
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+        public String getBuildArchitecture() {
+            String platform = SpkArchitecture.buildPlatform(arch);
+            if ("linux/amd64".equals(platform)) return "x86_64";
+            if ("linux/arm64".equals(platform)) return "armv8";
+            return null;
+        }
+    }
 
     private static final Pattern IDENTIFIER = Pattern.compile("synology_(x86_64|[a-z0-9]{1,40})_([a-z0-9][a-z0-9+_.-]{0,63})");
 
     /** 仅限未绑定设备的历史审批、修订及供源入口。 */
     public static final String LEGACY_MODEL = "DS920+";
+    public static final String LEGACY_FIRMWARE = "7.4-90080";
     public static final DsmTarget DEFAULT = new DsmTarget("synology_geminilake_920+",
         "geminilake");
 

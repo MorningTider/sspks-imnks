@@ -156,6 +156,29 @@ class ExternalFeedTest {
         ReflectionTestUtils.setField(catalogs, "externalCatalogClient", client);
     }
 
+    @Test
+    void persistsSourceModelAndDerivesDefaultMatrixWithoutOverwritingOnOldClients() {
+        String model = "synology_x86_64_sample+";
+        String id = sources
+            .save(null,
+                new ExternalSourceConfigDto(null,
+                    "设备目标",
+                    ONE,
+                    FIRMWARE,
+                    model),
+                null)
+            .id();
+        assertEquals(model, sources.loadMatrix(id).getFirst().unique());
+        assertEquals("x86_64", sources.loadMatrix(id).getFirst().arch());
+        assertEquals(model,
+            sources.page(1, 10, "设备目标", "").items().getFirst().model());
+        sources.save(id,
+            new ExternalSourceConfigDto(id, "改名", ONE, FIRMWARE),
+            null);
+        assertEquals(model, sources.loadMatrix(id).getFirst().unique());
+        assertEquals(0, calls.get());
+    }
+
     private String source(String url) {
         return sources
             .save(null,

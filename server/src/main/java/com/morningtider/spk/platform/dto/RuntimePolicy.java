@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
@@ -76,7 +77,7 @@ public record RuntimePolicy(@Min(60) @Max(3600) Integer buildSeconds,
     public boolean isFirmwareSupported() {
         return (acceptanceFirmware == null ||
             (acceptanceFirmware.startsWith("7.") &&
-                com.morningtider.spk.artifact.support.Ds920Compatibility.supportedMinimum(acceptanceFirmware)));
+                DsmCompatibility.supportedMinimum(acceptanceFirmware)));
     }
 
     /** 单文件和整批共用剩余时间。 */

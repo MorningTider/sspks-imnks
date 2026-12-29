@@ -97,7 +97,10 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "源拒绝当前请求方法，请核对 GET 或 POST"),
     EXTERNAL_ADAPTER_EMPTY("0060029",
         HttpStatus.BAD_GATEWAY,
-        "未找到套件列表，请核对响应类型和列表路径或选择器");
+        "未找到套件列表，请核对响应类型和列表路径或选择器"),
+    EXTERNAL_DRAFT_RULE_TARGET("0060030",
+        HttpStatus.BAD_REQUEST,
+        "请先把所选设备的机型、架构和 DSM 版本加入该套件源的目标矩阵，再保存同步规则");
 
     private final String code;
     private final HttpStatus status;

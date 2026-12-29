@@ -186,6 +186,7 @@ import org.springframework.web.client.RestClient;
 
 @SpringBootTest(properties = {
         "SPK_DEFAULT_WORKFLOW_ONLY=false",
+        "SPK_GIT_ALLOWED_ORIGINS=https://github.com,https://forge.fixture.example:9443",
         "platform.admin-password=local-test-password",
         "SPK_AI_MASTER_KEY=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "SPK_AI_RECIPE_RATES=[" +
@@ -10754,6 +10755,48 @@ class DsmPublishingFlowTest {
         } finally {
             ReflectionTestUtils.setField(github, "client", client);
         }
+    }
+
+    @Test
+    @Transactional
+    void monitorHonorsDeploymentOriginsAndSelectedProtocol() throws Exception {
+        MockHttpSession session = login();
+        Cookie csrf = csrfCookie();
+        String path = "/api/admin/upstream/forges";
+        String settings = """
+        {"origin":"https://forge.fixture.example:9443","provider":"GITLAB","revision":0}
+        """;
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[1].provider").value("GIT"));
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(settings))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.provider").value("GITLAB"))
+            .andExpect(jsonPath("$.data.revision").value(1));
+        String request = """
+        {"name":"New","repository":"https://forge.fixture.example:9443/org/team/tool",
+        "source":"RELEASE","prefix":"prod-","assetPattern":"_amd64.spk","minute":17}
+        """;
+        String project = createMonitor(request);
+        assertEquals("prod-",
+            upstreamProjectService.read(project).releaseTagPrefix());
+        assertEquals(1, workflowService.configuration(project).steps().size());
+        mvc.perform(put(path)
+                .session(session)
+                .cookie(csrf)
+                .header("X-XSRF-TOKEN", csrf.getValue())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(settings)).andExpect(status().isConflict());
+        mvc.perform(authenticatedPost("/api/admin/upstream/projects/monitor",
+                session,
+                csrf)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(request.replace(":9443", ""))).andExpect(status().isForbidden());
     }
 
     @Test

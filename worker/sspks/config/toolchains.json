@@ -1,0 +1,14 @@
+{
+    "maven": {"markers": [["pom.xml"]], "repository": "maven", "primary": "maven", "executor": "maven", "required": ["maven", "jdk"], "optional": [], "tools": ["maven", "jdk"], "defaults": ["jdk", "maven"]},
+    "npm": {"markers": [["package.json", "package-lock.json"], ["package.json", "npm-shrinkwrap.json"]], "repository": "node", "primary": "node", "executor": "npm", "required": ["node"], "optional": ["npm"], "tools": ["node", "npm"], "defaults": ["node", "npm"]},
+    "pnpm": {"markers": [["package.json", "pnpm-lock.yaml"]], "repository": "node", "primary": "node", "executor": "pnpm", "required": ["node", "pnpm"], "optional": [], "tools": ["node", "pnpm"], "defaults": ["node", "pnpm"]},
+    "yarn": {"markers": [["package.json", "yarn.lock"]], "repository": "node", "primary": "node", "executor": "shell", "required": ["node", "yarn"], "optional": [], "tools": ["node", "yarn"], "defaults": ["node", "yarn"]},
+    "composer": {"markers": [["composer.json"]], "repository": "php", "primary": "php", "executor": "shell", "required": ["php", "composer"], "optional": [], "tools": ["php", "composer"], "defaults": ["php", "composer"]},
+    "dotnet": {"markers": [["*.csproj"]], "repository": "mcr.microsoft.com/dotnet/sdk", "primary": "dotnet", "executor": "shell", "required": ["dotnet"], "optional": [], "tools": ["dotnet"], "defaults": ["dotnet"]},
+    "python": {"markers": [["pyproject.toml"], ["setup.py"]], "repository": "python", "primary": "python", "executor": "python", "required": ["python"], "optional": [], "tools": ["python", "pip", "uv", "poetry"], "defaults": ["python", "pip"]},
+    "pip": {"markers": [["requirements.txt"], ["requirements.lock"]], "repository": "python", "primary": "python", "executor": "shell", "required": ["python"], "optional": [], "tools": ["python", "pip", "uv", "poetry"], "defaults": ["python", "pip"]},
+    "gradle": {"markers": [["build.gradle"], ["build.gradle.kts"]], "repository": "gradle", "primary": "gradle", "executor": "shell", "required": ["gradle", "jdk"], "optional": [], "tools": ["gradle", "jdk"], "defaults": ["jdk", "gradle"]},
+    "go": {"markers": [["go.mod"]], "repository": "golang", "primary": "go", "executor": "shell", "required": ["go"], "optional": [], "tools": ["go"], "defaults": ["go"]},
+    "cargo": {"markers": [["Cargo.toml"]], "repository": "rust", "primary": "rust", "executor": "shell", "required": ["rust", "cargo"], "optional": [], "tools": ["rust", "cargo"], "defaults": ["rust", "cargo"]},
+    "cmake": {"markers": [["CMakeLists.txt"]], "repository": "gcc", "primary": "gcc", "executor": "shell", "required": ["gcc", "cmake"], "optional": [], "tools": ["gcc", "clang", "cmake"], "defaults": ["cmake"]}
+}

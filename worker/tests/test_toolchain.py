@@ -28,6 +28,22 @@ class ToolchainTest(unittest.TestCase):
         self.stage = {"executor": "npm", "image": "docker.io/library/node@sha256:" + "a" * 64,
                       "autoToolchain": "npm", "toolchainLock": "linux/amd64;node=22.14.0"}
 
+    def test_managed_compilers_never_download_and_reject_forged_probes(self):
+        for tool,probe in (("crystal","long"),("zig","version")):
+            step = dict(autoToolchain=f"preset:custom:{tool}:{probe}", executor="shell",
+                        image="sha256:" + "a"*64, toolchainLock=f"linux/amd64;{tool}=1.2.3")
+            with patch.dict(os.environ, SPK_TOOLCHAIN_PUBLIC_ENABLED="false"), patch.object(tools,"prepare_image") as download:
+                self.prepare(step,replay=True)
+                environment = {}
+                tools.prepare_inputs(self.workspace, 0, step, "commit", environment,self.deadline,self.log)
+                self.assertEqual(probe, environment["SPK_WORKER_PROBE"])
+                self.assertEqual(step["toolchainLock"],environment["SPK_WORKER_TOOLCHAIN"])
+                download.assert_not_called()
+            for invalid in (dict(image="latest"), dict(executor="python"), dict(toolchainLock="linux/amd64;other=1.2.3"),
+                            dict(autoToolchain="preset:custom:bad;name:long"),dict(autoToolchain=f"preset:custom:{tool}:--help")):
+                with self.assertRaises(DependencyArchiveError):
+                    self.prepare(dict(step,**invalid))
+
     def prepare(self, *stages, replay=False):
         tools.prepare_tools(stages, self.workspace, lambda _: None, self.deadline, replay=replay)
 

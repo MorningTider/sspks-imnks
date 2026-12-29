@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
+import com.morningtider.spk.build.toolchain.ToolchainDefinitions;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -24,26 +25,7 @@ final class ToolDeclarations {
     private static final Pattern SAFE = Pattern.compile("[vV0-9xX.*!=~|^,<> ()\\[\\]\\-]{1,180}");
     private static final Pattern MANAGER = Pattern.compile("(npm|pnpm|yarn)@([^+]+)(?:\\+sha(?:224|256|384|512)\\.[a-fA-F0-9]+)?");
     static final Set<String> NODE_MANAGERS = Set.of("npm", "pnpm", "yarn");
-    private static final Set<String> TOOLS = Set.of("node",
-        "npm",
-        "pnpm",
-        "yarn",
-        "python",
-        "pip",
-        "uv",
-        "poetry",
-        "jdk",
-        "maven",
-        "gradle",
-        "go",
-        "rust",
-        "cargo",
-        "gcc",
-        "clang",
-        "cmake",
-        "dotnet",
-        "php",
-        "composer");
+    private final Set<String> allowedTools = new LinkedHashSet<>(ToolchainDefinitions.TOOLS);
     private final Set<ToolRequirement> requirements = new LinkedHashSet<>();
     private final Map<String, TomlParseResult> parsed = new HashMap<>();
     private final ObjectMapper mapper;
@@ -68,23 +50,20 @@ final class ToolDeclarations {
         ToolDeclarations parser = new ToolDeclarations(mapper,
             folder,
             manifests);
+        for (String template : templates) {
+            if (ToolchainDefinitions.managed(template)) parser.allowedTools.add(ToolchainDefinitions.find(template).primary());
+        }
         parser.parse(files);
         if (files.contains("package.json")) parser.node(templates, checks);
         for (String template : templates) {
-            List<String> defaults = switch (template) {
-                case "npm", "pnpm", "yarn" -> List.of("node", template);
-                case "python", "pip" -> List.of("python", "pip");
-                case "maven", "gradle" -> List.of("jdk", template);
-                case "go", "cmake", "dotnet" -> List.of(template);
-                case "cargo" -> List.of("rust", "cargo");
-                case "composer" -> List.of("php", "composer");
-                default -> List.of();
-            };
+            ToolchainDefinitions.Definition row = ToolchainDefinitions.find(template);
+            if (row == null) continue;
+            List<String> defaults = row.defaults();
             for (String tool : defaults) {
                 if (parser.requirements
                         .stream()
                         .noneMatch(item -> item.tool().equals(tool))) {
-                    parser.add(tool, "*", template);
+                    parser.requirements.add(new ToolRequirement(tool, "*", template));
                 }
             }
         }
@@ -101,7 +80,7 @@ final class ToolDeclarations {
     }
 
     private void add(String tool, String expression, String evidence) {
-        if (expression == null || !TOOLS.contains(tool)) return;
+        if (expression == null || !allowedTools.contains(tool)) return;
         String value = expression.strip();
         if (tool.equals("jdk") && value.matches("1\\.[0-9]+")) value =
             value.substring(2);
@@ -138,7 +117,7 @@ final class ToolDeclarations {
                     case "dotnet-core" -> "dotnet";
                     default -> parts[0];
                 };
-                if (!TOOLS.contains(tool)) continue;
+                if (!allowedTools.contains(tool)) continue;
                 String previous = origins.putIfAbsent(tool, file);
                 if (previous == null) {
                     String version = tool.equals("jdk")
