@@ -221,7 +221,10 @@ public class VerificationServiceImpl implements VerificationService {
             }
         } catch (RuntimeException | JsonProcessingException error) {
             row.setStatus("FAILED");
-            row.setMessage(FAILED);
+            row.setMessage(error instanceof VerificationException verification &&
+                    VerificationErrorCode.REPORT.getCode().equals(verification.getErrorCode())
+                    ? VerificationErrorCode.REPORT.getMessage()
+                    : FAILED);
         }
         if (records.finish(row) != 1) throw new VerificationException(VerificationErrorCode.CHANGED);
         return report(row);

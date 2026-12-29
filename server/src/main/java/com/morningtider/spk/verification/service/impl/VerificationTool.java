@@ -2,6 +2,7 @@ package com.morningtider.spk.verification.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.build.support.BuildUpgradeEnvironment;
 import com.morningtider.spk.verification.dto.VerificationDto.Check;
 import com.morningtider.spk.verification.dto.VerificationDto.Findings;
@@ -13,12 +14,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.FileSystemUtils;
@@ -196,9 +197,10 @@ class VerificationTool {
         boolean accepted = switch (report.status()) {
             case "FAILED" -> exit == 2;
             case "PREVIEW" -> preview && exit == 0;
-            case "PASSED", "UNCOVERED" -> !preview &&
-                exit == 0 &&
-                satisfies(report, policy);
+            case "PASSED", "UNCOVERED" -> {
+                if (!satisfies(report, policy)) throw new VerificationException(VerificationErrorCode.REPORT);
+                yield !preview && exit == 0;
+            }
             default -> false;
         };
         if (!accepted) throw new VerificationException(VerificationErrorCode.TOOL);
@@ -206,32 +208,60 @@ class VerificationTool {
 
     // 工具输出与退出码均须符合已保存的要求，缺少验收证据时不得仅凭总状态放行。
     private boolean satisfies(Findings report, JsonNode policy) {
-        if (report
-                .checks()
-                .stream()
-                .anyMatch(check -> "FAILED".equals(check.status()))) return false;
-        Set<String> passed = report
-            .checks()
-            .stream()
-            .filter(check -> "PASSED".equals(check.status()))
-            .map(Check::id)
-            .collect(Collectors.toSet());
-        if (!passed.contains("archive")) return false;
-        if (!policy.path("checks").isEmpty() && !passed.contains("api")) return false;
-        for (JsonNode step : policy.path("checks")) {
-            if (!passed.contains("api." + step.path("id").asText())) return false;
+        Set<String> reported = new HashSet<>();
+        Set<String> passed = new HashSet<>();
+        for (Check check : report.checks()) {
+            if (check.id().isBlank() || !reported.add(check.id())) return false;
+            if ("PASSED".equals(check.status())) passed.add(check.id());
+            else if (!"UNCOVERED".equals(check.status())) return false;
         }
-        if ("CROSS".equals(report.scope()) &&
-            (report.previousVersion() == null ||
-                report.previousVersion().isBlank() ||
-                report.version().equals(report.previousVersion()))) return false;
+        // 自动模式保留可选缺测项，必须与报告总状态一致。
+        if ("PASSED".equals(report.status()) != reported.equals(passed)) return false;
+        if (!passed.contains("archive")) return false;
+        if (!scopeMatches(report, reported, passed)) return false;
         if (policy.path("requireBaseline").asBoolean() &&
             !"CROSS".equals(report.scope())) return false;
         for (JsonNode required : policy.path("required")) {
             if (!passed.contains(required.asText())) return false;
         }
-        return (!"REQUIRED".equals(policy.path("mode").asText()) ||
-            (passed.contains("process") && passed.contains("restart")));
+        if (("REQUIRED".equals(policy.path("mode").asText()) ||
+                !policy.path("entrypoint").isEmpty()) &&
+            !passed.contains("process")) return false;
+        if (policy.has("port") && !passed.contains("tcp")) return false;
+        if (policy.has("healthPath") && !passed.contains("http")) return false;
+        if (!policy.path("dataPaths").isEmpty() && !passed.contains("files")) return false;
+        if (!policy.path("sqlitePaths").isEmpty() && !passed.contains("sqlite")) return false;
+        if (!policy.path("services").isEmpty() && !passed.contains("services")) return false;
+        return (verifiedSteps(policy.path("checks"), passed) &&
+            ("STATIC".equals(report.scope()) ||
+                verifiedSteps(report.plan().path("checks"), passed)));
+    }
+
+    // 策略和自动发现的接口步骤都必须有逐项回执。
+    private boolean verifiedSteps(JsonNode steps, Set<String> passed) {
+        if (steps.isMissingNode()) return true;
+        if (!steps.isArray() || (!steps.isEmpty() && !passed.contains("api"))) return false;
+        for (JsonNode step : steps) {
+            if (!passed.contains("api." + step.path("id").asText())) return false;
+        }
+        return true;
+    }
+
+    // 静态分析没有启动应用。同版重放不能填写旧版本，跨版演练须使用更低的 DSM 数字版本。
+    private boolean scopeMatches(Findings report,
+        Set<String> reported,
+        Set<String> passed) {
+        if ("STATIC".equals(report.scope())) {
+            return (report.previousVersion() == null &&
+                reported.contains("process") &&
+                passed.equals(Set.of("archive")));
+        }
+        if (!passed.containsAll(Set.of("process", "upgrade", "restart")) ||
+            !reported.contains("backup")) return false;
+        if ("REPLAY".equals(report.scope())) return (report.previousVersion() == null);
+        return (SpkVersion.isNumeric(report.previousVersion()) &&
+            SpkVersion.isNumeric(report.version()) &&
+            SpkVersion.compare(report.previousVersion(), report.version()) < 0);
     }
 
     private void terminate(Process helper) throws InterruptedException {

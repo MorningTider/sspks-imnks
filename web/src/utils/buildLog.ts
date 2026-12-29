@@ -211,6 +211,16 @@ export function nextLogError(
 
 const diagnostics: [RegExp, string, string][] = [
     [
+        /Tool version mismatch|Missing or unusable locked tool|Could not verify version of|conflicts with the pinned source manifest/i,
+        "工具版本不符",
+        "在「构建环境 → 项目构建环境」核对该提交的版本要求、步骤锁和日志核验记录，修正预设或重新匹配工具后保存新修订。",
+    ],
+    [
+        /Public toolchain discovery is disabled on this Worker|Unable to prepare the locked build image/i,
+        "构建镜像不可用",
+        "在「项目构建环境」核对锁定镜像和目标平台，检查 Worker 拉取权限、网络出口和镜像缓存。",
+    ],
+    [
         /ENOSPC|no space left|disk quota exceeded|磁盘空间不足/i,
         "磁盘空间",
         "检查 Worker 临时目录和 BuildKit 缓存可用空间。",
@@ -234,6 +244,26 @@ const diagnostics: [RegExp, string, string][] = [
         /rate limit exceeded|too many requests|HTTP(?:\/[\d.]+)? 429|触发限流/i,
         "上游限流",
         "查看上游配额和下次自动补查时间。",
+    ],
+    [
+        /npm lock omits (?:resolved|integrity)|missing a supported integrity digest|Every pnpm package needs a public integrity digest|Automatic \S+ requires .* in the step directory|Provide a composer\.lock|Pin or constrain Python runtime dependency/i,
+        "依赖锁不完整",
+        "核对步骤工作目录，补交锁文件。npm 需记录下载地址和强摘要，Python 和 Composer 需提供有约束的版本。也可选用已核验的离线归档。",
+    ],
+    [
+        /Only HTTPS tarballs from the public npm registry|Only standard pnpm tarballs|Unsupported pnpm package key/i,
+        "依赖来源不支持",
+        "检查锁文件中的 Git、自定义下载地址和摘要。特殊来源请准备经过核验的离线归档。",
+    ],
+    [
+        /Cannot reach public registry/i,
+        "依赖源连接失败",
+        "检查 Worker 到该依赖站点的网络、代理和授权，恢复后重试依赖准备。也可使用已核验的离线归档。",
+    ],
+    [
+        /ENOTCACHED|module lookup disabled by GOPROXY=off|Cannot access .+ in offline mode|ERR_PNPM_NO_OFFLINE_(?:META|TARBALL)/i,
+        "离线依赖不完整",
+        "核对依赖准备日志和当前提交的锁文件，补齐本次构建所需的模块、父工程和插件后再重试。",
     ],
     [
         /could not resolve host|ENOTFOUND|ECONN(?:RESET|REFUSED)|ETIMEDOUT|EAI_AGAIN|timed out|network is unreachable|TLS handshake|UNEXPECTED_EOF_WHILE_READING|EOF occurred in violation of protocol|连接超时/i,

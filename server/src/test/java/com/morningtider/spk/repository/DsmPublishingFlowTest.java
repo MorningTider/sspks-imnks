@@ -6776,6 +6776,28 @@ class DsmPublishingFlowTest {
 
         second.putArray("inputSteps").add("resources");
         ObjectNode bundled = stepsPipeline.deepCopy();
+        String composeInfo = stepsPipeline.get("packageInfo").asText();
+        for (String invalid : List.of("ContainerManager",
+            "ContainerManager>=999",
+            "ContainerManager>=1431",
+            "ContainerManager>=1431.9",
+            "ContainerManager<1500",
+            "ContainerManager=1500",
+            "containermanager>=1500",
+            "OtherContainerManager>=1500",
+            "ContainerManager-addon>=1500",
+            "ContainerManager>=1432:ContainerManager>=1400",
+            "ContainerManager>=" + "9".repeat(97),
+            "ContainerManager>=1500beta")) {
+            stepsPipeline.put("packageInfo",
+                composeInfo.replace("ContainerManager>=1432", invalid));
+            mvc.perform(authenticatedPost(path, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(stepsPipeline.toString())).andExpect(status().isBadRequest());
+        }
+        String stricter = composeInfo.replace("ContainerManager>=1432",
+            "Python3:ContainerManager>=1500");
+        stepsPipeline.put("packageInfo", stricter);
         ObjectNode prepare = (ObjectNode) bundled.withArray("stages").get(0);
         prepare.put("executor", "buildkit-shell");
         prepare.put("command",
@@ -6798,6 +6820,7 @@ class DsmPublishingFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.template").value("compose"))
             .andExpect(jsonPath("$.data.schemaVersion").value(5))
+            .andExpect(jsonPath("$.data.packageInfoSource").value(stricter))
             .andExpect(jsonPath("$.data.artifactPath").value("input:resources/compose.yaml"))
             .andReturn();
         String composeId = JsonPath.read(createdCompose.getResponse().getContentAsString(),

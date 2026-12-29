@@ -339,7 +339,12 @@ const attributes = ref<InstanceType<typeof PackageInfoEditor>>();
 const infoIssues = computed(() =>
     buildOnly.value
         ? []
-        : checkPackageInfo(draft.value.packageInfo, originalInfo.value),
+        : checkPackageInfo(
+              draft.value.packageInfo,
+              originalInfo.value,
+              false,
+              packageSource.value?.executor === "compose",
+          ),
 );
 const infoInvalid = computed(
     () =>
@@ -2629,7 +2634,8 @@ usePolling(
                     <template v-if="!buildOnly">
                         <p v-if="packageSource?.executor === 'compose'">
                             项目需允许容器运行。产物路径填写 Compose 文件，INFO
-                            声明 ContainerManager&gt;=1432。DSM
+                            声明
+                            ContainerManager&gt;=1432，可按项目提高最低构建号。DSM
                             管理容器启停，套件脚本负责应用准备和状态检查。
                         </p>
                         <BuildPackageMetadataFields

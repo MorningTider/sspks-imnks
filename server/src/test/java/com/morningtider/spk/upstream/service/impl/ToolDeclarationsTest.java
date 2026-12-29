@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -11,7 +14,13 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.build.toolchain.ToolVersions;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
+import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
+import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
+import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.service.UpstreamProjectService;
+import com.morningtider.spk.upstream.service.UpstreamWorkflowNodeTemplateService;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -32,6 +41,138 @@ class ToolDeclarationsTest {
         ReflectionTestUtils.setField(service,
             "objectMapper",
             new ObjectMapper());
+    }
+
+    @Test
+    void nearestPinIsSelectedForEachToolAcrossMixedLanguageModules() {
+        Map<String, String> manifests = Map.of(".tool-versions",
+            "nodejs 20\njava temurin-17\ngolang 1.23.4\npnpm 8",
+            "services/.tool-versions",
+            "node 22\njava temurin-21",
+            "services/api/.tool-versions",
+            "python 3.12",
+            "services/api/go.mod",
+            "module example.org/api\ngo 1.22",
+            "services/ui/package.json",
+            "{}",
+            "docs/package.json",
+            "{}");
+        List<BuildLocation> locations = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of(".tool-versions"),
+                manifests,
+                List.of("services/api/go.mod",
+                    "services/ui/package.json",
+                    "services/ui/pnpm-lock.yaml",
+                    "docs/package.json",
+                    "docs/package-lock.json"),
+                false));
+        assertEquals(List.of("go 1.23.4", "go >=1.22"),
+            constraints(locations.getFirst(), "go"));
+        assertEquals(List.of("node 22", "pnpm 8"),
+            constraints(locations.get(1), "pnpm"));
+        assertEquals(List.of("node 20", "npm *"),
+            constraints(locations.getLast(), "npm"));
+        assertFalse(locations.toString().contains("jdk"));
+    }
+
+    @Test
+    void nodeWorkspaceIncludesOnlyItsDeclaredMembersAndPreservesEvidence() {
+        Map<String, String> manifests = Map.of("ui/package.json",
+            """
+            {"workspaces":{"packages":["packages/*","./app/"]},"engines":{"node":">=18"}}
+            """,
+            "ui/packages/core/package.json",
+            """
+            {"engines":{"node":">=22","npm":">=10"},"scripts":{"build":"hidden"}}
+            """,
+            "ui/app/package.json",
+            """
+            {"engines":{"node":"<24"}}
+            """,
+            "ui/packages/core/example/package.json",
+            """
+            {"engines":{"node":"16"}}
+            """,
+            "other/package.json",
+            """
+            {"engines":{"node":"18"}}
+            """);
+        BuildLocation workspace = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of(),
+                    manifests,
+                    List.of("ui/package.json", "ui/package-lock.json"),
+                    false))
+            .getFirst();
+        assertEquals(List.of("node >=18", "node <24", "node >=22", "npm >=10"),
+            constraints(workspace, "npm"));
+        assertTrue(workspace
+                .tools()
+                .contains(new ToolRequirement("node",
+                        ">=22",
+                        "ui/packages/core/package.json engines.node")));
+        assertTrue(ToolVersions.conflicts(workspace.tools()).isEmpty());
+        assertFalse(workspace.toString().contains("hidden"));
+    }
+
+    @Test
+    void conflictingWorkspaceRequirementsAndDynamicPatternsRequireReview() {
+        Map<String, String> workspace = Map.of("package.json",
+            """
+            {"workspaces":["services/*"],"engines":{"node":"20"}}
+            """,
+            "services/api/package.json",
+            """
+            {"engines":{"node":">=22"}}
+            """);
+        BuildLocation root = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("package.json", "yarn.lock"),
+                    workspace,
+                    List.of("services/api/package.json"),
+                    false))
+            .getFirst();
+        assertEquals(Set.of("node"), ToolVersions.conflicts(root.tools()));
+        BuildLocation dynamic = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("package.json", "package-lock.json"),
+                    Map.of("package.json",
+                        """
+                        {"workspaces":["**/hidden"]}
+                        """),
+                    List.of(),
+                    false))
+            .getFirst();
+        assertTrue(constraints(dynamic, "npm").contains("node ?"));
+        assertTrue(dynamic
+                .checks()
+                .stream()
+                .anyMatch(item -> item.contains("workspaces")));
+        assertFalse(dynamic.toString().contains("hidden"));
+    }
+
+    @Test
+    void competingLocksRequireAnExplicitPackageManagerEvenWithBom() {
+        List<String> names = List.of("package.json",
+            "package-lock.json",
+            "pnpm-lock.yaml",
+            "go.mod");
+        BuildLocation ambiguous = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(names,
+                    Map.of("package.json", "{}"),
+                    List.of(),
+                    false))
+            .getFirst();
+        assertTrue(ambiguous
+                .checks()
+                .stream()
+                .anyMatch(item -> item.contains("packageManager")));
+        BuildLocation explicit = service
+            .buildLocations(new HttpsGitVersionLookup.BuildFiles(names,
+                    Map.of("package.json",
+                        "\uFEFF{\"packageManager\":\"pnpm@9.10.0\"}"),
+                    List.of(),
+                    false))
+            .getFirst();
+        assertEquals(List.of("pnpm", "go"), explicit.templates());
+        assertEquals(List.of("pnpm 9.10.0", "node *"),
+            constraints(explicit, "pnpm"));
     }
 
     @Test
@@ -136,7 +277,8 @@ class ToolDeclarationsTest {
                 "site",
                 List.of("dotnet"),
                 List.of("App.csproj"),
-                Map.of(file, body)));
+                Map.of(file, body),
+                new ArrayList<>()));
         assertEquals(List.of(new ToolRequirement("dotnet",
                     "9.0.201",
                     "global.json sdk.version")),
@@ -147,7 +289,8 @@ class ToolDeclarationsTest {
                 Map.of(file,
                     body,
                     "global.json",
-                    "{\"sdk\":{\"version\":\"9.0.201\"}}")));
+                    "{\"sdk\":{\"version\":\"9.0.201\"}}"),
+                new ArrayList<>()));
     }
 
     @Test
@@ -274,6 +417,93 @@ class ToolDeclarationsTest {
                                 "9.0.100",
                                 "global.json sdk.version"))));
         assertFalse(found.toString().contains("hidden"));
+    }
+
+    @Test
+    void gitlinksAreOnlyAnAggregateHintForTheSelectedCommit(@TempDir Path repository) throws Exception {
+        git(repository, "init", "--quiet", "--template=");
+        Files.writeString(repository.resolve("go.mod"),
+            "module example.org/app\ngo 1.23\n");
+        Files.writeString(repository.resolve(".gitmodules"),
+            "[submodule \"hidden\"]\npath = vendor/private\n");
+        git(repository, "add", ".");
+        String ordinary = commit(repository);
+        for (String path : List.of("vendor/private",
+            "app/package.json",
+            "Dockerfile",
+            "deps/hidden\nname")) {
+            git(repository,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "160000," + "1".repeat(40) + "," + path);
+        }
+        String linked = commit(repository);
+        HttpsGitVersionLookup lookup = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(lookup, "httpsProxy", "");
+        ReflectionTestUtils.setField(lookup, "caFile", "");
+        UpstreamAnalysisDto plain = preview(ordinary,
+            lookup.inspectCommit(repository, ordinary, null));
+        assertFalse(plain
+                .unknowns()
+                .stream()
+                .anyMatch(item -> item.contains("子模块")));
+        HttpsGitVersionLookup.BuildFiles files = lookup.inspectCommit(repository,
+            linked,
+            null);
+        assertEquals(Set.of("go.mod", ".gitmodules"), files.regularPaths());
+        assertEquals(List.of("go.mod"), files.names());
+        assertTrue(files.nestedNames().isEmpty());
+        assertFalse(files.nestedScanTruncated());
+        UpstreamAnalysisDto report = preview(linked, files);
+        assertEquals(plain.buildLocations(), report.buildLocations());
+        assertFalse(report.analysisTruncated());
+        List<String> hints = report
+            .unknowns()
+            .stream()
+            .filter(item -> item.contains("子模块"))
+            .toList();
+        assertEquals(1, hints.size());
+        assertTrue(hints.getFirst().contains("4 个"));
+        assertTrue(hints.getFirst().contains("归档"));
+        assertFalse(report.toString().contains("hidden"));
+        assertFalse(report.toString().contains("private"));
+    }
+
+    private String commit(Path repository) throws Exception {
+        git(repository,
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "fixed");
+        return git(repository, "rev-parse", "HEAD");
+    }
+
+    private UpstreamAnalysisDto preview(String sha,
+        HttpsGitVersionLookup.BuildFiles files) {
+        String source = "https://example.org/app";
+        UpstreamProjectService projects = mock(UpstreamProjectService.class);
+        when(projects.latestCheck("p")).thenReturn(new UpstreamCheckDto(new UpstreamCandidateDto("BRANCH", "main", sha),
+                "NEW",
+                "now",
+                source,
+                null));
+        HttpsGitVersionLookup lookup = mock(HttpsGitVersionLookup.class);
+        when(lookup.buildFiles(source, sha, null)).thenReturn(files);
+        UpstreamWorkflowNodeTemplateService templates = mock(UpstreamWorkflowNodeTemplateService.class);
+        ReflectionTestUtils.setField(service, "git", lookup);
+        ReflectionTestUtils.setField(service, "projects", projects);
+        ReflectionTestUtils.setField(service,
+            "projectMapper",
+            mock(UpstreamProjectMapper.class));
+        ReflectionTestUtils.setField(service, "nodeTemplates", templates);
+        UpstreamAnalysisDto report = service.preview("p", sha, List.of());
+        verify(templates).onboardingMatches(files.regularPaths());
+        return report;
     }
 
     private String git(Path repository, String... args) throws Exception {

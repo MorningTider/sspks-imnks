@@ -10,11 +10,13 @@ import {
 } from "../api/toolchainResolution";
 import {
     compactLock,
+    lockSource,
     toolchainLabel,
     toolsByTemplate,
 } from "../utils/toolVersions";
 
 import { requestErrorCode } from "../api/request";
+import ProjectEnvironmentPanel from "../components/ProjectEnvironmentPanel.vue";
 import AutomationSettingsPanel from "../components/AutomationSettingsPanel.vue";
 import BuildImagesPanel from "../components/BuildImagesPanel.vue";
 import BuildDependencyArchivesPanel from "../components/BuildDependencyArchivesPanel.vue";
@@ -37,6 +39,7 @@ function verified(at: number) {
 }
 const panels = [
     { id: "catalog", label: "工具目录" },
+    { id: "projects", label: "项目构建环境" },
     { id: "presets", label: "环境预设" },
     { id: "images", label: "镜像缓存" },
     { id: "dependencies", label: "依赖归档" },
@@ -45,7 +48,13 @@ const panels = [
 ] as const;
 type PanelId = (typeof panels)[number]["id"];
 const activePanel = ref<PanelId>("catalog");
+const initialProject = ref("");
+function openProject(projectId: string) {
+    initialProject.value = projectId;
+    activePanel.value = "projects";
+}
 function selectPanel(panel: PanelId) {
+    if (panel === "projects") initialProject.value = "";
     activePanel.value = panel;
 }
 const overview = ref<ToolchainOverview>();
@@ -60,17 +69,13 @@ const matching = ref(false);
 const cacheNote = ref("");
 const result = ref<ToolchainResolution>();
 const tools = computed(() => toolsByTemplate[template.value] ?? []);
-function lockSource(template: string) {
-    if (template.startsWith("preset:")) return "自动匹配预设";
-    return template === "buildkit" || template === "script"
-        ? "已审批镜像探测"
-        : "工具目录匹配";
-}
 const locks = computed(() => {
     const keyword = text.value.trim().toLowerCase();
     return (overview.value?.locks ?? []).filter((entry) =>
         [
             entry.revisionId,
+            entry.projectName ?? "",
+            entry.workDirectory ?? "",
             entry.name,
             entry.image,
             entry.template,
@@ -179,6 +184,10 @@ onMounted(load);
             {{ panel.label }}
         </button>
     </div>
+    <ProjectEnvironmentPanel
+        v-if="activePanel === 'projects'"
+        :initial-project="initialProject"
+    />
     <KeepAlive>
         <AutomationSettingsPanel
             v-if="activePanel === 'presets'"
@@ -367,87 +376,124 @@ onMounted(load);
         @network="network"
     />
     <section class="card catalog" v-if="activePanel === 'catalog' && overview">
-        <header class="bar">
-            <h2>流水线版本锁定记录 · {{ locks.length }}</h2>
-            <div class="links">
-                <input
-                    v-model="text"
-                    type="search"
-                    aria-label="筛选版本锁"
-                    placeholder="步骤、来源、架构、工具或摘要"
-                />
+        <details class="lock-history">
+            <summary>流水线版本锁定记录 · {{ locks.length }}</summary>
+            <header class="bar">
                 <button
                     type="button"
                     class="secondary"
-                    @click="load"
-                    :disabled="matching || loading"
+                    @click="openProject('')"
                 >
-                    刷新
+                    按构建任务查看
                 </button>
-            </div>
-        </header>
-        <p class="muted">
-            这里是最近 50
-            条已保存的流水线步骤。名称来自各项目的修订记录，新增项目可直接使用「上游资源
-            → 自动接入」。BuildKit
-            客户端只列出运行脚本的工具。项目使用的编译镜像请查看构建日志的「准备并核验工具链」阶段。
-        </p>
-        <p v-if="!locks.length" role="status">
-            {{
-                text.trim()
-                    ? "没有匹配的版本锁。"
-                    : "暂无记录。保存自动匹配的工具链或迁移已核验的脚本后，可在此查看版本锁。仅预览和手动指定镜像不会生成记录。"
-            }}
-        </p>
-        <div v-else class="recent">
-            <table>
-                <thead>
-                    <tr>
-                        <th scope="col">步骤 / 修订</th>
-                        <th scope="col">来源 / 环境</th>
-                        <th scope="col">锁定工具</th>
-                        <th scope="col">目标镜像摘要</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr
-                        v-for="entry in locks"
-                        :key="entry.revisionId + '/' + entry.position"
+                <div class="links">
+                    <input
+                        v-model="text"
+                        type="search"
+                        aria-label="筛选版本锁"
+                        placeholder="项目、目录、步骤、来源、工具或摘要"
+                    />
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="load"
+                        :disabled="matching || loading"
                     >
-                        <th scope="row">
-                            {{ entry.name
-                            }}<small :title="entry.revisionId">{{
-                                entry.revisionId.slice(0, 12)
-                            }}</small>
-                        </th>
-                        <td>
-                            {{ lockSource(entry.template) }}
-                            <small
-                                >{{ toolchainLabel(entry.template) }} ·
-                                {{ entry.lock.split(";")[0] }}</small
-                            >
-                        </td>
-                        <td>
-                            <div class="versions">
-                                <code
-                                    v-for="version in compactLock(entry.lock)
-                                        .split(';')
-                                        .slice(1)"
-                                    :key="version"
-                                    >{{ version.replace("=", " ") }}</code
+                        刷新
+                    </button>
+                </div>
+            </header>
+            <p class="muted">
+                这里展示最近 50
+                条已保存的步骤锁。多个项目可以复用同一执行环境，BuildKit
+                只锁定客户端工具。提交声明和 Worker
+                实测值请查看「项目构建环境」。
+            </p>
+            <p v-if="!locks.length" role="status">
+                {{
+                    text.trim()
+                        ? "没有匹配的版本锁。"
+                        : "暂无记录。保存自动匹配的工具链或迁移已核验的脚本后，可在此查看版本锁。仅预览和手动指定镜像不会生成记录。"
+                }}
+            </p>
+            <div v-else class="recent">
+                <table>
+                    <thead>
+                        <tr>
+                            <th scope="col">项目 / 步骤 / 修订</th>
+                            <th scope="col">来源 / 环境</th>
+                            <th scope="col">锁定工具</th>
+                            <th scope="col">执行镜像</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr
+                            v-for="entry in locks"
+                            :key="entry.revisionId + '/' + entry.position"
+                        >
+                            <th scope="row">
+                                <button
+                                    v-if="entry.projectId"
+                                    type="button"
+                                    class="secondary"
+                                    @click="openProject(entry.projectId)"
                                 >
-                            </div>
-                        </td>
-                        <td>
-                            <code>{{ entry.image }}</code>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
+                                    {{ entry.projectName || entry.projectId }} ·
+                                    查看任务
+                                </button>
+                                <small v-if="entry.workDirectory">{{
+                                    entry.workDirectory
+                                }}</small>
+                                {{ entry.name
+                                }}<small :title="entry.revisionId">{{
+                                    entry.revisionId.slice(0, 12)
+                                }}</small>
+                            </th>
+                            <td>
+                                {{ lockSource(entry.template) }}
+                                <small
+                                    >{{ toolchainLabel(entry.template) }} ·
+                                    {{ entry.lock.split(";")[0] }}</small
+                                >
+                            </td>
+                            <td>
+                                <div class="versions">
+                                    <code
+                                        v-for="version in compactLock(
+                                            entry.lock,
+                                        )
+                                            .split(';')
+                                            .slice(1)"
+                                        :key="version"
+                                        >{{ version.replace("=", " ") }}</code
+                                    >
+                                </div>
+                            </td>
+                            <td>
+                                <code>{{ entry.image }}</code>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </details>
     </section>
 </template>
 <style scoped>
+.lock-history {
+    min-width: 0;
+}
+.lock-history summary {
+    font-size: 1.1rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.lock-history > * + * {
+    margin-top: 16px;
+}
+.lock-history > p.muted {
+    margin-top: 16px;
+}
 .diagnostics {
     display: grid;
     gap: 10px;

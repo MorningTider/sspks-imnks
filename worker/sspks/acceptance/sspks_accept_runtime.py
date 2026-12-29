@@ -20,6 +20,17 @@ from urllib.parse import quote, unquote
 
 PREVIOUS, TARGET = Path("/previous"), Path("/target")
 PHASES = ("SEED", "VERIFY", "AFTER", "RESTART", "RESTORE")
+STAGE_LABELS = {
+    "INSTALL": "模拟安装",
+    "SEED": "升级前",
+    "BACKUP": "备份",
+    "UPGRADE": "执行升级脚本",
+    "VERIFY": "升级后",
+    "AFTER": "升级后写入",
+    "RESTART": "重启后",
+    "RESTORING": "还原备份",
+    "RESTORE": "恢复后",
+}
 VARIABLE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]{0,63})}}")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 LIMIT = 1 << 20
@@ -28,7 +39,7 @@ QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subproc
 SUCCESS = {
     "process": "旧版、新版和恢复后的服务均已完成启停检查",
     "tcp": "服务启动后端口可连接，停止后端口已释放",
-    "http": "本机健康接口在各次启动后均可访问",
+    "http": "各次启动后健康接口均直接返回 HTTP 2xx",
     "upgrade": "已在原数据目录完成程序切换与启动检查",
     "restart": "新版已停止并重新启动",
     "files": "持久化目录的样本文件或指定文件内容保持一致",
@@ -39,7 +50,7 @@ SUCCESS = {
 FAILURE = {
     "process": "应用安装、进程状态或启停检查失败",
     "tcp": "本机端口未按预期监听或释放",
-    "http": "本机健康接口未在启动时限内就绪",
+    "http": "健康接口未在启动时限内直接返回 HTTP 2xx。请核对路径、端口及登录跳转",
     "upgrade": "升级脚本未完成或存在待处理的恢复标记",
     "restart": "升级后重启未完成",
     "files": "持久化路径无效、文件丢失或内容变化",
@@ -117,7 +128,7 @@ class Client:
             connection.request(method, local_url(path), body=body, headers=headers)
             response = connection.getresponse()
             if expected is None:
-                return 200 <= response.status < 400
+                return 200 <= response.status < 300
             require(response.status == expected)
             if not anonymous:
                 for cookie in response.headers.get_all("Set-Cookie", []):
@@ -188,7 +199,7 @@ def inventory(folder):
 
 
 def samples(data, paths):
-    result = {}
+    result, created = {}, set()
     for relative in paths:
         path = local_path(data, relative)
         if not path.is_file():
@@ -196,8 +207,9 @@ def samples(data, paths):
             path = path / (".upgrade-" + secrets.token_hex(12))
             with path.open("xb") as stream:
                 stream.write(secrets.token_bytes(32))
+            created.add(path.relative_to(data))
         result[str(path.relative_to(data))] = digest(path)
-    return result
+    return result, created
 
 
 def sqlite_state(data, paths):
@@ -385,6 +397,7 @@ class Service:
 
 class Report:
     def __init__(self):
+        self.stage = "INSTALL"
         self.current = "process"
         self.rows = {}
         for key in SUCCESS:
@@ -404,10 +417,12 @@ class Report:
             self.current = "tcp"
         category = self.current.split(".", 1)[0]
         self.set(category, "FAILED", FAILURE[category])
+        self.rows[category]["stage"] = self.stage
         if code:
             self.rows[category]["code"] = code
         if self.current != category:
             self.set(self.current, "FAILED", FAILURE[category])
+            self.rows[self.current]["stage"] = self.stage
 
 
 def exercise(plan, state, report):
@@ -437,6 +452,7 @@ def exercise(plan, state, report):
         report.set("api." + check["id"], "SKIPPED", "尚未执行到此步骤")
 
     def phase(root, *phases):
+        report.stage = phases[0]
         report.current = "restart" if "RESTART" in phases else "process"
         try:
             service.start(root)
@@ -449,9 +465,11 @@ def exercise(plan, state, report):
             for name in phases:
                 for step in checks:
                     if step["phase"] == name:
+                        report.stage = name
                         report.current = "api." + step["id"]
                         client.check(step)
                         report.set(report.current, "PASSED", "接口响应符合预期")
+            report.stage = phases[0]
             report.current = "process"
             require(service.alive())
         finally:
@@ -463,7 +481,7 @@ def exercise(plan, state, report):
     phase(PREVIOUS, "SEED")
     old_values, old_cookies = client.values.copy(), deepcopy(client.cookies)
     report.current = "files"
-    markers = samples(data, directories)
+    markers, generated = samples(data, directories)
     report.current = "sqlite"
     tables = sqlite_state(data, databases)
 
@@ -474,11 +492,13 @@ def exercise(plan, state, report):
         report.current = "sqlite"
         require(tables <= sqlite_state(data, databases))
 
+    report.stage = "BACKUP"
     report.current = "backup"
     manifest = inventory(data)
     shutil.copytree(data, backup, symlinks=True)
     require(inventory(backup) == manifest)
     has_database = checkpoint(plan, "backup")
+    report.stage = "UPGRADE"
     report.current = "upgrade"
     service.hook(PREVIOUS, "preupgrade", "UPGRADE", scripts=TARGET)
     service.hook(TARGET, "postupgrade", "UPGRADE")
@@ -492,6 +512,7 @@ def exercise(plan, state, report):
     verify_storage()
     report.passed("restart")
 
+    report.stage = "RESTORING"
     report.current = "backup"
     require(inventory(backup) == manifest)
     data.rename(state / "upgraded")
@@ -501,7 +522,8 @@ def exercise(plan, state, report):
     client.values, client.cookies = old_values, old_cookies
     phase(PREVIOUS, "RESTORE")
     verify_storage()
-    if not any(manifest.values()) and not has_database:
+    # File probes prove directory preservation, not recovery of data written by the application.
+    if not has_database and not any(checksum and path not in generated for path, checksum in manifest.items()):
         report.missing("backup", "旧版未产生可恢复的文件")
     for key in SUCCESS:
         if report.rows[key]["status"] == "SKIPPED":

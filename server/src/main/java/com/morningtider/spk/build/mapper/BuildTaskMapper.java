@@ -79,6 +79,14 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
     BuildTaskDo findSnapshot(@Param("id") String id);
 
     /**
+     * 仅使用项目、仓库、固定提交和凭证绑定均相符的报告。
+     *
+     * @param id 构建任务标识
+     * @return 可用于该任务的分析报告，无匹配时为空
+     */
+    String matchingAnalysis(@Param("id") String id);
+
+    /**
      * 保存新任务明确指定的应用版本。
      *
      * @param id 新任务标识
@@ -360,6 +368,16 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      * @return 从新到旧的输出
      */
     List<BuildAttemptLogDto> listLogs(@Param("id") String id);
+
+    /**
+     * 只读取本次尝试的日志预览，排除其他尝试和完整归档。
+     *
+     * @param id 任务标识
+     * @param attempt 尝试标识
+     * @return 预览记录，无日志时为空
+     */
+    BuildAttemptLogDto attemptPreview(@Param("id") String id,
+        @Param("attempt") String attempt);
 
     /**
      * 查询指定任务一次构建的日志归档。

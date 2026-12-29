@@ -13,7 +13,7 @@
 | 步骤 | 工作目录中的输入 | 准备结果和约束 |
 | --- | --- | --- |
 | npm | `npm-shrinkwrap.json`、`package-lock.json` | v2 或 v3。公共 npm 压缩包必须声明 HTTPS 地址和 SHA-256、384 或 512 的 SRI 摘要。按 npm 内容缓存布局写入，执行 `npm ci --offline`。 |
-| pnpm | `pnpm-lock.yaml` | v9 标准 `packages` 映射。读取分开声明工具和应用的多段锁文件，跳过明确不支持目标 Linux 架构的包，同一坐标出现矛盾的摘要或平台声明会停止。要求固定版本和 `resolution: {integrity: …}`。核对公开版本的摘要和发布时间。容器内用本机回环只提供选中的版本、时间及压缩包，保留冻结安装和发布时间检查。自定义 tarball、Git 引用和特殊 YAML 写法需用归档。 |
+| pnpm | `pnpm-lock.yaml` | v9 标准 `packages` 映射。读取分开声明工具和应用的多段锁文件，跳过明确不支持目标 Linux 架构的包，同一坐标出现矛盾的摘要或平台声明会停止。要求固定版本和 `resolution: {integrity: …}`。支持格式化工具换行的花括号写法和只含一个 integrity 的缩进块，拒绝重复声明及额外下载地址。核对公开版本的摘要和发布时间。容器内用本机回环只提供选中的版本、时间及压缩包，保留冻结安装和发布时间检查。自定义 tarball、Git 引用和特殊 YAML 写法需用归档。 |
 | Yarn | `yarn.lock` | 支持 Classic v1 和强 SRI 摘要。Yarn 公共域名的同路径文件从 npm 获取，写入离线镜像。Berry 和私有源需用归档。 |
 | Python | `uv.lock`、`requirements.lock`、`requirements.txt`、`pyproject.toml` | 优先采用 uv v1 或带 SHA-256 的精确需求。存在 `pyproject.toml` 时另行读取构建声明，容器内通过 pip 离线安装构建后端。没有锁文件时可解析静态运行时依赖。 |
 | pip | `requirements.lock`、`requirements.txt`、`uv.lock` | 同样校验 wheel。默认构建命令读取 requirements 文件。只有 uv 锁文件的项目请用 Python 模板。动态范围、环境标记、源码包和 VCS 依赖需转成目标平台的精确需求或用归档。 |
@@ -77,6 +77,13 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 ## 手工镜像后续扩展
 
 当前手工预设镜像继续使用手工离线缓存或固定归档。后续若让手工镜像单独选择自动依赖，应在步骤上独立声明依赖工具，保持原镜像摘要、架构、审批与预拉取流程。先在断网容器内按固定命令复核工具版本，再复用同一依赖准备和挂载流程。缺少准确版本时，Maven 生命周期插件或 Python ABI 无法可靠推断，只宜接受完整校验清单。BuildKit、重放和已绑定归档的步骤继续禁用此模式。
+
+## 从构建日志定位依赖问题
+
+- **依赖锁不完整**。先确认工作目录。npm 报 `omits resolved` 或 `omits integrity` 时，让包管理器重新生成带下载地址和强摘要的锁文件。平台不会按包名猜地址。
+- **依赖来源不支持**。锁文件引用额外的 Git 或自定义下载站时，按项目核验来源并准备离线归档。使用固定归档的步骤需切换到相应的手工镜像配置。
+- **依赖源连接失败**。检查运行任务的 Worker 到具体依赖站点的出口。工具目录能选到编译镜像也可能遇到这类错误。
+- **离线依赖不完整**。检查依赖准备日志和缓存挂载。Go 需要对应版本的模块和摘要，Maven 还需父 POM 和插件。保留编译容器的断网设置。
 
 ## 本地复核
 

@@ -10,6 +10,38 @@ const info = [
     'description_chs="媒体库"',
 ].join("\n");
 
+test("Compose 要求唯一的 ContainerManager 最低构建号，保留项目声明的更高要求", () => {
+    const draft = (field) => info + '\ninstall_dep_packages="' + field + '"';
+    for (const field of [
+        "ContainerManager>=1432",
+        "Python3:ContainerManager>=1500:Lib>=1.0-2",
+        "ContainerManager>=10000",
+    ]) {
+        assert.deepEqual(checkPackageInfo(draft(field), "", false, true), []);
+    }
+    for (const field of [
+        "",
+        "ContainerManager",
+        "ContainerManager>=999",
+        "ContainerManager>=1431",
+        "ContainerManager>=1431.9",
+        "ContainerManager>=1500beta",
+        "ContainerManager<1500",
+        "ContainerManager=1500",
+        "ContainerManager>=1432:ContainerManager>=1400",
+        "containermanager>=1500",
+        "OtherContainerManager>=1500",
+        "ContainerManager-addon>=1500",
+        "ContainerManager>=" + "9".repeat(97),
+    ]) {
+        const [issue] = checkPackageInfo(draft(field), "", false, true);
+        assert.equal(issue?.key, "install_dep_packages", field);
+        assert.equal(issue.severity, "error");
+        assert.equal(issue.line, 6);
+    }
+    assert.deepEqual(checkPackageInfo(draft("Python3")), []);
+});
+
 test("识别中英文简介、注释、空行、单双引号、转义和自定义字段", () => {
     const source = [
         "  # package=wrong",

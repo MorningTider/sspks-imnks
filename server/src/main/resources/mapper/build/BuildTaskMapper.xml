@@ -71,6 +71,17 @@
         (EXISTS (SELECT 1 FROM spk_build_replays r WHERE r.task_id=t.id)
          OR EXISTS (SELECT 1 FROM spk_script_replays sr WHERE sr.task_id=t.id))
     </sql>
+    <select id="matchingAnalysis" resultType="java.lang.String">
+        SELECT r.report_json
+        FROM spk_build_tasks t
+        JOIN upstream_projects p ON p.id = t.project_id AND p.repository = t.repository
+        JOIN upstream_analysis_reports r ON r.project_id = p.id AND r.repository = t.repository
+            AND r.commit_sha = t.commit_sha AND r.credential_id IS t.git_credential_id
+        LEFT JOIN upstream_project_credentials c ON c.project_id = p.id
+        WHERE t.id = #{id} AND r.credential_id IS c.credential_id
+            AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives a
+                            WHERE a.task_id = t.id AND a.input_name = 'sourceArchive')
+    </select>
     <select id="findSnapshot" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         SELECT t.id, t.project_id, t.repository, t.source, t.ref_name, t.commit_sha,
                t.image, t.state, t.queued_at, t.lease_id, t.lease_until, t.artifact_id, t.git_credential_id,
@@ -405,13 +416,20 @@
             LIMIT 32
         )
     </delete>
-    <select id="listLogs" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
+    <sql id="previewColumns">
         SELECT attempt_id,
                CASE WHEN <include refid="hasLogArchive"/>
                     THEN json_extract(<include refid="logArchiveJson"/>, '$.preview')
                     ELSE output END AS output,
                <include refid="hasLogArchive"/> AS archive_available
         FROM spk_build_attempt_logs
+    </sql>
+    <select id="attemptPreview" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
+        <include refid="previewColumns"/>
+        WHERE task_id = #{id} AND attempt_id = #{attempt}
+    </select>
+    <select id="listLogs" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
+        <include refid="previewColumns"/>
         WHERE task_id = #{id} ORDER BY rowid DESC LIMIT 10
     </select>
     <select id="findLogArchive" resultType="java.lang.String">

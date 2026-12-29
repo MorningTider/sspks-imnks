@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
@@ -29,9 +30,11 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import jakarta.annotation.Resource;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -181,9 +184,14 @@ class AutomaticToolchainFlowTest {
             List.of(),
             List.of(),
             rules);
+        analyzeCommit(location);
+        return rules;
+    }
+
+    private void analyzeCommit(BuildLocation location) {
         UpstreamAnalysisDto report = new UpstreamAnalysisDto(COMMIT,
             List.of(),
-            List.of(template),
+            location.templates(),
             List.of(location),
             false,
             List.of(),
@@ -198,7 +206,96 @@ class AutomaticToolchainFlowTest {
             false,
             List.of());
         when(analysis.preview("p", COMMIT, List.of())).thenReturn(report);
-        return rules;
+    }
+
+    @Test
+    void changedDirectoryOrConflictingNodeManagerCannotReuseAnApprovedLock() {
+        BuildPipelineDto base = save("npm", LOCK);
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_SPK, base.id())));
+        analyzeCommit("npm",
+            new ToolRequirement("node", ">=20", "package.json"));
+        assertEquals(original, adaptation.adaptTools("p", COMMIT, original));
+        assertLockReview(original, "ui", List.of("npm"), "0030103");
+        assertLockReview(original, ".", List.of("go", "python"), "0030104");
+        assertLockReview(original, ".", List.of("npm", "pnpm"), "0030105");
+        assertLockReview(original, ".", List.of("pnpm"), "0030105");
+        assertEquals(1,
+            db.queryForObject("SELECT count(*) FROM spk_build_pipeline_revisions WHERE project_id='p'",
+                Integer.class));
+    }
+
+    private void assertLockReview(String original,
+        String directory,
+        List<String> templates,
+        String error) {
+        analyzeCommit(new BuildLocation(directory,
+                templates,
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(new ToolRequirement("node", ">=20", "package.json"))));
+        UpstreamException failure = assertThrows(UpstreamException.class, () ->
+            adaptation.adaptTools("p", COMMIT, original));
+        assertEquals(error, failure.getErrorCode());
+    }
+
+    @Test
+    void memberEnginesRelockOnlyTheRunWithinApprovedNodePresets() {
+        Environment old = node("first", "3", "20.12.0");
+        Environment compatible = node("next", "4", "22.14.0");
+        presets(old);
+        Resolution initial = tools.resolve(new ToolchainCatalog.Query("npm", "linux/amd64", List.of()));
+        BuildPipelineDto saved = save("preset:npm",
+            initial.lock(),
+            initial.image(),
+            "npm");
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_APPLICATION, saved.id()),
+                new Step(Kind.PACKAGE_SPK, saved.id())));
+        presets(old, compatible);
+        List<ToolRequirement> constraints = ToolDeclarations.inspect(new ObjectMapper(),
+            ".",
+            List.of("npm"),
+            List.of("package.json", "package-lock.json"),
+            Map.of("package.json",
+                "{\"workspaces\":[\"apps/*\"]}",
+                "apps/ui/package.json",
+                "{\"engines\":{\"node\":\">=22\"}}",
+                "docs/package.json",
+                "{\"engines\":{\"node\":\"16\"}}"),
+            new ArrayList<>());
+        analyzeCommit(new BuildLocation(".",
+                List.of("npm"),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of(),
+                constraints));
+        List<Step> rebound = snapshots.readSteps(adaptation.adaptTools("p", COMMIT, original));
+        String revision = rebound.getFirst().value();
+        assertNotEquals(saved.id(), revision);
+        assertEquals(revision, rebound.getLast().value());
+        assertEquals(compatible.image(),
+            mapper.findStages(revision).getFirst().image());
+        assertEquals(old.image(),
+            mapper.findStages(saved.id()).getFirst().image());
+        assertEquals("auto:" + saved.id(),
+            mapper.findRevision("p", revision).approvedBy());
+    }
+
+    private Environment node(String name, String digest, String version) {
+        return new Environment(name,
+            "npm",
+            "sha256:" + digest.repeat(64),
+            null,
+            320,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Map.of("node", version, "npm", "10.9.1"),
+            "linux/amd64");
     }
 
     private Resolution resolve(BuildPipelineDto base,

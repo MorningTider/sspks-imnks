@@ -76,3 +76,33 @@ export function versionLockLabel(lock?: string | null) {
         .map((pair) => pair.replace("=", " "))
         .join(" · ");
 }
+
+export function lockSource(template: string | null) {
+    if (!template) return "配方指定";
+    if (template.startsWith("preset:")) return "自动匹配预设";
+    return template === "buildkit" || template === "script"
+        ? "已审批镜像探测"
+        : "工具目录匹配";
+}
+
+const runtimes: Record<string, string> = {
+    npm: "Node.js",
+    pnpm: "Node.js",
+    yarn: "Node.js",
+    maven: "JVM",
+    gradle: "JVM",
+    go: "Go",
+    python: "Python",
+    pip: "Python",
+    cargo: "Rust",
+    cmake: "C/C++",
+    dotnet: ".NET",
+    composer: "PHP",
+};
+
+export function runtimeLabel(template: string) {
+    const runtime = runtimes[template];
+    return runtime && runtime.toLowerCase() !== template
+        ? runtime + " · " + template
+        : (runtime ?? template);
+}

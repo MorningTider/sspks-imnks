@@ -111,7 +111,10 @@ public class ToolchainCatalog {
         String name,
         String image,
         String template,
-        String lock) {}
+        String lock,
+        String projectId,
+        String projectName,
+        String workDirectory) {}
 
     /** 管理员查看的可用目录。 */
     public record Overview(List<String> templates,
@@ -368,7 +371,13 @@ public class ToolchainCatalog {
                     .toList()).size() == tools.size());
     }
 
-    static Map<String, String> versions(String lock) {
+    /**
+     * 从有效的环境锁中提取版本，排除附加文件的校验值。
+     *
+     * @param lock 步骤版本锁
+     * @return 工具到版本的映射，格式不正确时为空
+     */
+    public static Map<String, String> versions(String lock) {
         if (lock == null ||
             lock.length() > 480 ||
             !lock.matches("linux/(amd64|arm64)(;[a-z][a-z0-9_-]{0,24}=[0-9]{1,8}([.][0-9]{1,8}){0,3}){1,10}(;(?:sha256=[0-9a-f]{64}|(sha512|native512)=[0-9a-f]{128}))?")) return Map.of();

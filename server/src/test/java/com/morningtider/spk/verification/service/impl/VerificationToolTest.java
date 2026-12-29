@@ -35,6 +35,9 @@ class VerificationToolTest {
        capabilities=['http'],evidence=[dict(kind='operation',source='GET /private-route',value='200')],
        checks=[dict(id='archive',status='PASSED',detail='ok')],diagnostics=[],
        plan=json.loads(Path(args[args.index('--policy')+1]).read_text()))
+    if status=='PASSED':
+        report['checks'].extend(dict(id=name,status='PASSED',detail='ok')
+            for name in ('process','upgrade','restart','backup','tcp','http'))
     output=Path(args[args.index('--output')+1])
     output.write_text(json.dumps(report))
     """;
@@ -161,12 +164,82 @@ class VerificationToolTest {
     @Test
     void cannotBypassRequiredChecksWithOnlyAStatus() throws IOException {
         Files.writeString(script, WRITER);
-        for (String data : List.of("{\"mode\":\"REQUIRED\"}",
-            "{\"required\":[\"api\"]}",
+        for (String data : List.of("{\"required\":[\"api\"]}",
+            "{\"dataPaths\":[\"persistent\"]}",
+            "{\"sqlitePaths\":[\"db.sqlite\"]}",
+            "{\"services\":[{\"kind\":\"redis\",\"version\":\"7.2\"}]}",
             "{\"requireBaseline\":true}")) {
             assertThrows(VerificationException.class, () ->
                 upgrade.invoke(mapper.readTree(data), verified, false));
         }
+    }
+
+    @Test
+    void rejectsContradictoryOrIncompleteRuntimeEvidence() throws IOException {
+        for (String changes : List.of("report['checks']=report['checks'][:1]",
+            "report['checks'].pop(2)",
+            "report['checks'].pop(3)",
+            "report['checks'].pop(4)",
+            "report['checks'].append(report['checks'][0])",
+            "report['checks'][4]['status']='UNCOVERED'",
+            "report['checks'][4]['status']='SKIPPED'",
+            "report['plan']['checks']=[dict(id='probe')]",
+            "report['scope']='STATIC'",
+            "report.update(scope='CROSS',previousVersion='1_0-1.0')",
+            "report.update(scope='CROSS',previousVersion='1.1-1')",
+            "report.update(scope='CROSS',previousVersion='unknown')",
+            "report.update(previousVersion='0.5-1')",
+            "report['status']='UNCOVERED'")) {
+            modifiedReport(changes);
+            assertThrows(VerificationException.class,
+                this::verifyFailure,
+                changes);
+        }
+        modifiedReport("report['checks'].pop(1)");
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.readTree("{\"mode\":\"REQUIRED\"}"),
+                verified,
+                false));
+        modifiedReport("report['checks'].pop(5)");
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.readTree("{\"port\":8080}"), verified, false));
+        modifiedReport("report['checks'].pop(6)");
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.readTree("{\"port\":8080,\"healthPath\":\"/health\"}"),
+                verified,
+                false));
+    }
+
+    @Test
+    void distinguishesStaticUncoveredAndActualCrossVersionChecks() throws IOException {
+        modifiedReport("report.update(scope='STATIC',status='UNCOVERED',checks=report['checks'][:2])\n" +
+                "report['checks'][1]['status']='UNCOVERED'\nreport['plan']['checks']=[dict(id='probe')]");
+        assertEquals("UNCOVERED",
+            upgrade.invoke(mapper.createObjectNode(), verified, false).status());
+        modifiedReport("report.update(scope='CROSS',previousVersion='1.0-0')\n" +
+                "report['checks'][4]['status']='UNCOVERED'\nreport['status']='UNCOVERED'");
+        assertEquals("UNCOVERED",
+            upgrade
+                .invoke(mapper.readTree("{\"requireBaseline\":true}"),
+                    verified,
+                    false)
+                .status());
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.readTree("{\"required\":[\"backup\"]}"),
+                verified,
+                false));
+        modifiedReport("report.update(scope='CROSS',previousVersion='1.0-0')");
+        assertEquals("PASSED",
+            upgrade
+                .invoke(mapper.readTree("{\"requireBaseline\":true}"),
+                    verified,
+                    false)
+                .status());
+    }
+
+    private void modifiedReport(String changes) throws IOException {
+        Files.writeString(script,
+            WRITER + changes + "\noutput.write_text(json.dumps(report))\n");
     }
 
     private void verifyFailure() {

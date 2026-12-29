@@ -174,12 +174,19 @@ class WorkflowAdaptation {
                 .buildLocations()
                 .stream()
                 .filter(location ->
-                        old.workDirectory().equals(location.workDirectory()) &&
-                        location
-                            .templates()
-                            .contains(ToolchainCatalog.sourceTemplate(old)))
+                    old.workDirectory().equals(location.workDirectory()))
                 .toList();
-            if (locations.size() != 1) throw changed();
+            if (locations.size() != 1) throw new UpstreamException(UpstreamErrorCode.ADAPTATION_DIRECTORY);
+            List<String> templates = locations.getFirst().templates();
+            String source = ToolchainCatalog.sourceTemplate(old);
+            if (ToolDeclarations.NODE_MANAGERS.contains(source)) {
+                List<String> managers = templates
+                    .stream()
+                    .filter(ToolDeclarations.NODE_MANAGERS::contains)
+                    .toList();
+                if (!managers.isEmpty() && !managers.equals(List.of(source))) throw new UpstreamException(UpstreamErrorCode.ADAPTATION_NODE_MANAGER);
+            }
+            if (!templates.contains(source)) throw new UpstreamException(UpstreamErrorCode.ADAPTATION_TEMPLATE);
             Resolution selected = tools.recheck(old,
                 locations.getFirst().tools());
             stages.add(ToolchainCatalog.bind(old, selected));

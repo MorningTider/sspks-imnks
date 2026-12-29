@@ -297,3 +297,41 @@ test("旧 Worker 将拉取失败拆成两段，按同次尝试合并耗时、日
         );
     }
 });
+
+test("环境诊断区分版本冲突、镜像获取与构建指令", () => {
+    const evidence = diagnoseLog(
+        ["Tool version mismatch: expected 22 but got 20"],
+        0,
+        1,
+    );
+    assert.equal(evidence.category, "工具版本不符");
+    assert.match(evidence.suggestion, /项目构建环境/);
+    assert.equal(
+        diagnoseLog(["Unable to prepare the locked build image"], 0, 1)
+            .category,
+        "构建镜像不可用",
+    );
+    assert.equal(
+        diagnoseLog(["#12 [compile 2/4] RUN echo Tool version mismatch"], 0, 1),
+        undefined,
+    );
+});
+
+test("依赖准备失败时区分来源、锁文件、出口和断网缓存", () => {
+    for (const [message, category] of [
+        ["npm lock omits resolved.", "依赖锁不完整"],
+        ["npm lock omits integrity.", "依赖锁不完整"],
+        ["A dependency is missing a supported integrity digest.", "依赖锁不完整"],
+        ["Provide a composer.lock with exact dependency versions.", "依赖锁不完整"],
+        ["Only standard pnpm tarballs with integrity are supported.", "依赖来源不支持"],
+        ["Only HTTPS tarballs from the public npm registry are allowed.", "依赖来源不支持"],
+        ["Cannot reach public registry registry.npmjs.org.", "依赖源连接失败"],
+        ["npm error code ENOTCACHED", "离线依赖不完整"],
+        ["module lookup disabled by GOPROXY=off", "离线依赖不完整"],
+        ["Cannot access central in offline mode", "离线依赖不完整"],
+    ]) {
+        const finding = diagnoseLog(["DependencyArchiveError: " + message], 0, 1);
+        assert.equal(finding?.category, category, message);
+        assert.ok(finding.suggestion.length > 10);
+    }
+});

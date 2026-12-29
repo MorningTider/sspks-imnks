@@ -60,6 +60,9 @@ export async function resolveToolchain(
 }
 
 export interface ToolchainPin {
+    projectId?: string;
+    projectName?: string;
+    workDirectory?: string;
     revisionId: string;
     position: number;
     name: string;
@@ -111,6 +114,41 @@ export interface SourceReport {
     failure: string | null;
 }
 const directory = "/api/admin/toolchains";
+export interface ProjectEnvironment {
+    taskId: string;
+    commitSha: string;
+    revisionId: string | null;
+    attemptId: string | null;
+    finishedAt: string | null;
+    analysisAvailable: boolean;
+    analysisTruncated: boolean;
+    locations: {
+        directory: string;
+        templates: string[];
+        tools: ToolRequirement[];
+    }[];
+    steps: {
+        name: string;
+        directory: string;
+        executor: string;
+        template: string | null;
+        lock: string | null;
+        image: string;
+        actualImageId: string | null;
+        actualPlatform: string | null;
+        versions: Record<string, string>;
+    }[];
+    bases: string[];
+    dynamicBase: boolean;
+    packageOnly: boolean;
+}
+
+export function readProjectEnvironment(id: string) {
+    return request<ProjectEnvironment>(
+        directory + "/tasks/" + encodeURIComponent(id),
+    );
+}
+
 export function cacheStatus(sync = false) {
     return request<CatalogStatus>(
         directory + (sync ? "/cache/sync" : "/cache"),

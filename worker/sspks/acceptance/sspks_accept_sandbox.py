@@ -33,7 +33,7 @@ def inside():
 
 
 def decode(raw, plan):
-    from sspks.acceptance.sspks_accept_runtime import SUCCESS, FAILURE
+    from sspks.acceptance.sspks_accept_runtime import SUCCESS, FAILURE, STAGE_LABELS
 
     if len(raw) > 128 * 1024:
         raise ValueError("invalid-report")
@@ -46,7 +46,12 @@ def decode(raw, plan):
             raise ValueError("invalid-report")
         done.add(key)
         if status == "FAILED":
-            item["detail"] = FAILURE[key.split(".")[0]]
+            # Only the trusted parent supplies human-readable text. Never echo child output.
+            stage = item.pop("stage", None)
+            if stage is not None and (not isinstance(stage, str) or stage not in STAGE_LABELS):
+                raise ValueError("invalid-report")
+            label = STAGE_LABELS[stage] + " · " if stage else ""
+            item["detail"] = label + FAILURE[key.split(".")[0]]
         elif status == "PASSED":
             item["detail"] = SUCCESS.get(key, "接口响应符合预期")
         elif status == "SKIPPED":

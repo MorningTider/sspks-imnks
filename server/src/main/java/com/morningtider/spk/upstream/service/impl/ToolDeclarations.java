@@ -23,6 +23,7 @@ final class ToolDeclarations {
 
     private static final Pattern SAFE = Pattern.compile("[vV0-9xX.*!=~|^,<> ()\\[\\]\\-]{1,180}");
     private static final Pattern MANAGER = Pattern.compile("(npm|pnpm|yarn)@([^+]+)(?:\\+sha(?:224|256|384|512)\\.[a-fA-F0-9]+)?");
+    static final Set<String> NODE_MANAGERS = Set.of("npm", "pnpm", "yarn");
     private static final Set<String> TOOLS = Set.of("node",
         "npm",
         "pnpm",
@@ -57,16 +58,18 @@ final class ToolDeclarations {
         this.manifests = manifests;
     }
 
-    /** 版本文件按最近祖先目录继承，应用清单只读取当前目录。 */
+    /** 工具版本按最近声明继承，应用清单限定在当前目录及显式声明的工作区成员。 */
     static List<ToolRequirement> inspect(ObjectMapper mapper,
         String folder,
         List<String> templates,
         List<String> files,
-        Map<String, String> manifests) {
+        Map<String, String> manifests,
+        List<String> checks) {
         ToolDeclarations parser = new ToolDeclarations(mapper,
             folder,
             manifests);
         parser.parse(files);
+        if (files.contains("package.json")) parser.node(templates, checks);
         for (String template : templates) {
             List<String> defaults = switch (template) {
                 case "npm", "pnpm", "yarn" -> List.of("node", template);
@@ -106,14 +109,46 @@ final class ToolDeclarations {
         requirements.add(new ToolRequirement(tool, value, evidence));
     }
 
+    private static String parent(String directory) {
+        return directory.substring(0,
+            directory.lastIndexOf('/', directory.length() - 2) + 1);
+    }
+
     private String nearest(String file) {
         String directory = prefix;
         while (!directory.isEmpty()) {
             if (manifests.containsKey(directory + file)) return (directory + file);
-            directory = directory.substring(0,
-                directory.lastIndexOf('/', directory.length() - 2) + 1);
+            directory = parent(directory);
         }
         return file;
+    }
+
+    /** 同一个 .tool-versions 里重复声明仍需确认，子目录只覆盖它声明的工具。 */
+    private void toolVersions() {
+        Map<String, String> origins = new HashMap<>();
+        for (String directory = prefix; ; directory = parent(directory)) {
+            String file = directory + ".tool-versions";
+            for (String line : manifestText(file).lines().toList()) {
+                String[] parts = line.split("#", 2)[0].strip().split("\\s+", 2);
+                if (parts.length != 2) continue;
+                String tool = switch (parts[0]) {
+                    case "java" -> "jdk";
+                    case "nodejs" -> "node";
+                    case "golang" -> "go";
+                    case "dotnet-core" -> "dotnet";
+                    default -> parts[0];
+                };
+                if (!TOOLS.contains(tool)) continue;
+                String previous = origins.putIfAbsent(tool, file);
+                if (previous == null) {
+                    String version = tool.equals("jdk")
+                        ? parts[1].replaceFirst("^[A-Za-z]+-(?=[0-9])", "")
+                        : parts[1];
+                    add(tool, version, file);
+                } else if (previous.equals(file)) add(tool, "?", file);
+            }
+            if (directory.isEmpty()) break;
+        }
     }
 
     private void parse(List<String> files) {
@@ -134,26 +169,7 @@ final class ToolDeclarations {
                 add(tool, text.strip().replaceFirst(" +#.*$", ""), path);
             }
         }
-        String pins = nearest(".tool-versions");
-        Set<String> pinned = new LinkedHashSet<>();
-        for (String line : manifests.getOrDefault(pins, "").lines().toList()) {
-            String[] parts = line.split("#", 2)[0].strip().split("\\s+", 2);
-            if (parts.length != 2) continue;
-            String tool = switch (parts[0]) {
-                case "java" -> "jdk";
-                case "nodejs" -> "node";
-                case "golang" -> "go";
-                case "dotnet-core" -> "dotnet";
-                default -> parts[0];
-            };
-            if (TOOLS.contains(tool)) {
-                String version = tool.equals("jdk")
-                    ? parts[1].replaceFirst("^[A-Za-z]+-(?=[0-9])", "")
-                    : parts[1];
-                add(tool, pinned.add(tool) ? version : "?", pins);
-            }
-        }
-        if (files.contains("package.json")) node();
+        toolVersions();
         if (files.contains("go.mod")) {
             String file = prefix + "go.mod";
             String source = manifests.getOrDefault(file, "");
@@ -255,10 +271,36 @@ final class ToolDeclarations {
         return manager.matches() ? manager.group(1) : "";
     }
 
-    private void node() {
+    private void node(List<String> templates, List<String> checks) {
         String file = prefix + "package.json";
         JsonNode manifest = json(file, "node");
-        for (String section : List.of("engines", "volta")) {
+        nodeVersions(file, manifest, List.of("engines", "volta"));
+        if (!manifest.has("workspaces") ||
+            (!templates.contains("npm") && !templates.contains("yarn"))) return;
+        List<String> members = NodeWorkspace.members(prefix,
+            manifest.get("workspaces"),
+            manifests.keySet());
+        if (members == null) {
+            checks.add("workspaces 包含无法静态确认的目录，请核对成员和 Node.js 版本");
+            add("node", "?", file + " workspaces");
+            return;
+        }
+        for (String member : members) {
+            JsonNode child = json(member, "node");
+            // 共享根目录工具链，仅合并成员执行要求，成员自己的本地开发工具不覆盖根目录。
+            nodeVersions(member, child, List.of("engines"));
+            String manager = packageManager(child);
+            if (!manager.isEmpty() && !templates.contains(manager)) {
+                checks.add(member + " 的 packageManager 与工作区根目录锁文件不匹配");
+                add("node", "?", member + " packageManager");
+            }
+        }
+    }
+
+    private void nodeVersions(String file,
+        JsonNode manifest,
+        List<String> sections) {
+        for (String section : sections) {
             for (String tool : List.of("node", "npm", "pnpm", "yarn")) {
                 add(tool,
                     manifest.path(section).path(tool).asText(null),

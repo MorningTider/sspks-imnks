@@ -234,6 +234,44 @@ class AutoDependenciesTest(unittest.TestCase):
         with self.assertRaisesRegex(DependencyArchiveError,"locked SHA-256"):
             self.stage("cmake",toolchainLock=lock)
 
+    def test_pnpm_prettier_flow_and_block_integrity_resolution(self):
+        lock = self.pnpm()
+        checksum = sri(self.tarball)
+        inline = "resolution: {integrity: " + checksum + "}"
+        for resolution in ("resolution: { integrity: " + checksum + " }",
+                           "resolution:\n      {\n        integrity: " + checksum + ",\n      }",
+                           "resolution:\n      integrity: " + checksum):
+            with self.subTest(resolution=resolution):
+                self.add("pnpm-lock.yaml", lock.replace(inline, resolution))
+                root = self.stage("pnpm")
+                self.assertEqual((root / ("registry" + self.resource)).read_bytes(), self.tarball)
+
+    def test_pnpm_rejects_ambiguous_resolution_and_alternate_sources(self):
+        lock = self.pnpm()
+        checksum = sri(self.tarball)
+        inline = "resolution: {integrity: " + checksum + "}"
+        for resolution in ("resolution:\n      integrity: " + checksum + "\n      tarball: https://example.invalid/x",
+                           "resolution:\n      integrity: " + checksum + "\n\n      # extra field\n      tarball: other",
+                           "resolution:\n      integrity: " + checksum + "\n     tarball: other",
+                           "resolution:\n      {\n        integrity: " + checksum + ",\n        tarball: other,\n      }",
+                           "resolution:\n      {\n        integrity: " + checksum + ",",
+                           "resolution: { integrity: sha1-bad }",
+                           inline + "\n    " + inline):
+            with self.subTest(resolution=resolution):
+                self.add("pnpm-lock.yaml", lock.replace(inline, resolution))
+                with self.assertRaises(DependencyArchiveError):
+                    self.stage("pnpm")
+        self.assertEqual(self.requests, [])
+
+    def test_incomplete_npm_lock_explains_required_evidence_without_guessing_url(self):
+        for field in ("resolved", "integrity"):
+            lock = self.npm()
+            del lock["packages"]["node_modules/example"][field]
+            self.add("package-lock.json", json.dumps(lock))
+            with self.assertRaisesRegex(DependencyArchiveError, field):
+                self.stage("npm")
+        self.assertEqual(self.requests, [])
+
     def test_pnpm_metadata_and_yarn_mirror(self):
         self.pnpm()
         root = self.stage("pnpm")

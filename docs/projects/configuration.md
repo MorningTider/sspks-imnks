@@ -183,7 +183,7 @@ GitHub 公开项目通过 GitHub API 预览和检测版本，优先使用项目�
 
 容器候选仅对明确选择「允许容器运行」的项目开放。需要 DSM 7.2.1 起的 [Container Manager Docker Project 资源](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html)。选择候选会增加「归档 Compose 服务」步骤，绑定前序产物。准备步骤镜像需含 Bash 和 Python 3，解析 Compose 还需支持 config 的 --no-interpolate、--no-env-resolution、--no-path-resolution 和 JSON 输出。构建镜像还需 Buildx 和已配置的隔离 BuildKit。归档步骤可复用同一客户端镜像。仅有一个匹配的无依赖预设时会填入镜像。请在发布前检查两步的镜像摘要。
 
-在「交给生成 SPK」核对包名、版本、架构、最低 DSM、简介和 ContainerManager>=1432。只有一个明确的 TCP 发布端口时会建议宿主机端口，空脚本会提供 HTTP 状态探测草稿。非 HTTP、多端口、反向代理或特殊就绪条件需要按项目调整。原有值不会被覆盖。将构建和打包节点绑定到同一 Compose 修订。首次配置时，唯一的空白下游打包节点会自动绑定。已有打包节点需在「从已审批修订中更换配置」选择对应修订，最后保存流水线。
+在「交给生成 SPK」核对包名、版本、架构、最低 DSM、简介和 ContainerManager 最低版本。只声明一次该依赖，写成 `ContainerManager>=1432`，也可按实际需要提高下限，如 `ContainerManager>=1500`。只有一个明确的 TCP 发布端口时会建议宿主机端口，空脚本会提供 HTTP 状态探测草稿。非 HTTP、多端口、反向代理或特殊就绪条件需要按项目调整。原有值不会被覆盖。将构建和打包节点绑定到同一 Compose 修订。首次配置时，唯一的空白下游打包节点会自动绑定。已有打包节点需在「从已审批修订中更换配置」选择对应修订，最后保存流水线。
 
 ### 原生入口和持久化
 

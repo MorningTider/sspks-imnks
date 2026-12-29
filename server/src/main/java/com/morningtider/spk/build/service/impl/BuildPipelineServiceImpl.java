@@ -1,6 +1,8 @@
 package com.morningtider.spk.build.service.impl;
 
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.SpkDependency;
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.build.dto.BuildPackageIconDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
@@ -604,10 +606,26 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         }
         if (!"CONTAINER_ALLOWED".equals(projects.deploymentPolicy(project)) ||
             !artifact.matches("(?:.*/)?(?:docker-)?compose[.]ya?ml") ||
-            !Arrays.stream(info.getOrDefault("install_dep_packages", "").split("\\s*:\\s*")).anyMatch(dependency ->
-                dependency.equals("ContainerManager>=1432"))) {
+            !supportsCompose(info.get("install_dep_packages"))) {
             throw new BuildException(BuildErrorCode.BUILD_COMPOSE_CONFIGURATION_REQUIRED);
         }
+    }
+
+    /** 允许项目提高运行时下限，拒绝同名重复声明，避免 DSM 和平台选择不同的约束。 */
+    private boolean supportsCompose(String dependencies) {
+        List<SpkDependency> managers;
+        try {
+            managers = SpkDependency.parse(dependencies)
+                .stream()
+                .filter(item -> "ContainerManager".equals(item.id()))
+                .toList();
+        } catch (IllegalArgumentException invalid) {
+            throw new BuildException(BuildErrorCode.BUILD_DSM_DEPENDENCIES_INVALID,
+                invalid);
+        }
+        return (managers.size() == 1 &&
+            ">=".equals(managers.getFirst().operator()) &&
+            SpkVersion.compare(managers.getFirst().version(), "1432") >= 0);
     }
 
     private Map<String, String> validateMetadata(String packageInfo,

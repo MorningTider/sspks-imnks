@@ -89,6 +89,13 @@ test("套件提示保留已有声明，不猜测多个端口和未知版本", ()
         custom.replace("Python3", "Python3:ContainerManager>=1432"),
     );
     assert.equal(suggestInfo(amended, "", "", "", "4321", true), amended);
+    const strict = amended.replace(">=1432", ">=1500");
+    assert.equal(suggestInfo(strict, "", "", "", "4321", true), strict);
+    const insufficient = amended.replace(">=1432", ">=1431");
+    assert.equal(
+        suggestInfo(insufficient, "", "", "", "4321", true),
+        insufficient,
+    );
     assert.equal(composeService(""), "");
     assert.equal(composeService("123;id"), "");
     assert.match(composeService("8181"), /127.0.0.1:8181/);

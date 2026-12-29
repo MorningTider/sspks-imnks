@@ -10,7 +10,7 @@ const lineBreak = /\r\n|[\r\n\v\f\x85\u2028\u2029]/;
 const assignment = /^([A-Za-z][A-Za-z0-9_]*)[ \t]*=[ \t]*(["'])(.*)\2$/;
 const supportedArch = /^(?!mips)[a-z0-9][a-z0-9_]{0,39}$/i;
 const dependency = /^[A-Za-z0-9_.-]{1,128}(?:(?:<=|>=|[=<>])\d+(?:[.-]\d+)*)?$/;
-const recommendation =
+const dependencyToken =
     /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:\s*(?:<=|>=|[=<>])\s*(\d+(?:[._-]\d+)*))?$/;
 const dsmVersion = /^(\d+)\.(\d+)(?:\.\d+)?-(\d+)$/;
 const numericVersion = /^\d+(?:[._-]\d+)+$/;
@@ -67,6 +67,17 @@ function isEarlier(left: string[], right: string[]) {
     return false;
 }
 
+// 与后端 SpkDependency.parse 的套件 ID、数量和版本长度限制一致。
+function validDependencyList(entries: string[]) {
+    return (
+        entries.length <= 128 &&
+        entries.every((entry) => {
+            const match = dependencyToken.exec(entry.trim());
+            return match && (match[1]?.length ?? 0) <= 96;
+        })
+    );
+}
+
 // withAttribution 会先移除单个前导斜杠。查询串和片段允许方括号。
 function validLaunchPath(path: string) {
     return (
@@ -82,6 +93,7 @@ export function checkPackageInfo(
     text: string,
     original = "",
     versionFromTag = false,
+    compose = false,
 ): InfoIssue[] {
     if (text.length > 16384) {
         return [
@@ -200,29 +212,39 @@ export function checkPackageInfo(
         report("adminurl", "adminurl 请填写套件内页面路径，如 /login。");
     }
     const dependencies = value("install_dep_packages");
-    if (
-        dependencies &&
-        dependencies.split(":").some((entry) => !dependency.test(entry))
-    ) {
+    const entries = dependencies ? dependencies.split(":") : [];
+    if (entries.some((entry) => !dependency.test(entry))) {
         report(
             "install_dep_packages",
             "install_dep_packages 用英文冒号分隔，如 ffmpeg8>=8.0-1:Python3。",
         );
+    } else if (compose) {
+        const managers = entries.filter((item) =>
+            /^ContainerManager(?:[=<>]|$)/.test(item),
+        );
+        const minimum = managers[0]?.split(">=")[1];
+        if (!validDependencyList(entries)) {
+            report(
+                "install_dep_packages",
+                "安装依赖最多 128 项。请核对套件 ID 和版本号，版本号最多 96 个字符。",
+            );
+        } else if (
+            managers.length !== 1 ||
+            !minimum ||
+            isEarlier(minimum.split(/[.-]/), ["1432"])
+        ) {
+            report(
+                "install_dep_packages",
+                "请用 >= 声明一次 ContainerManager 依赖，最低构建号不得低于 1432，例如 ContainerManager>=1500。",
+            );
+        }
     }
     const recommended = value("sspks_recommend_packages").trim();
-    if (recommended) {
-        const entries = recommended.split(":");
-        if (
-            entries.length > 128 ||
-            entries.some((entry) => {
-                const match = recommendation.exec(entry.trim());
-                return !match || (match[1]?.length ?? 0) > 96;
-            })
-        )
-            report(
-                "sspks_recommend_packages",
-                "推荐依赖最多 128 项，用英文冒号分隔。请填写套件 ID，可附最多 96 个字符的数字版本条件。",
-            );
+    if (recommended && !validDependencyList(recommended.split(":"))) {
+        report(
+            "sspks_recommend_packages",
+            "推荐依赖最多 128 项，用英文冒号分隔。请填写套件 ID，可附最多 96 个字符的数字版本条件。",
+        );
     }
     const ui = value("dsmuidir");
     if (ui === "release/ui") {

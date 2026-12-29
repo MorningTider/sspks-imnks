@@ -159,9 +159,12 @@
         WHERE project_id = #{projectId} AND id = #{id} AND approved_by IS NULL
     </update>
     <select id="recentToolchains" resultType="com.morningtider.spk.build.toolchain.ToolchainCatalog$Pin">
-        SELECT tc.revision_id,tc.position,s.name,s.image,tc.template,tc.toolchain_lock AS lock
+        SELECT tc.revision_id,tc.position,s.name,s.image,tc.template,tc.toolchain_lock AS lock,
+               r.project_id,p.name AS project_name,s.work_directory
         FROM spk_build_stage_toolchains tc JOIN spk_build_pipeline_stages s
           ON tc.revision_id=s.revision_id AND tc.position=s.position
+        JOIN spk_build_pipeline_revisions r ON r.id=tc.revision_id
+        LEFT JOIN upstream_projects p ON p.id=r.project_id
         ORDER BY tc.rowid DESC LIMIT 50
     </select>
     <insert id="insertToolchain">

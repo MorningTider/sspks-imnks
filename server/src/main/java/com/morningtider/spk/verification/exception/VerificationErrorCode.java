@@ -25,6 +25,9 @@ public enum VerificationErrorCode implements ServiceCode {
     EVIDENCE("0220007",
         HttpStatus.CONFLICT,
         "该制品缺少当前策略下有效的验收报告。请在「自动验收」重跑对应版本，通过后重新审批或重试节点。"),
+    REPORT("0220008",
+        HttpStatus.CONFLICT,
+        "验收报告的范围、总状态或逐项结果与必检要求不符。请核对验收工具版本及当前策略后重验。"),
     BUSY("0220006",
         HttpStatus.CONFLICT,
         "已有验收任务正在执行，请稍后查看报告。");

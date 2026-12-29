@@ -1,11 +1,14 @@
 package com.morningtider.spk.build.controller;
 
+import com.morningtider.spk.build.service.ProjectEnvironmentService;
 import com.morningtider.spk.build.toolchain.ToolchainCacheSync;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
+import com.morningtider.spk.build.vo.ProjectEnvironmentVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,6 +25,20 @@ public class ToolchainController {
 
     @Resource
     private ToolchainCacheSync cache;
+
+    @Resource
+    private ProjectEnvironmentService environments;
+
+    /**
+     * 对照任务的项目要求、保存的步骤和 Worker 上报记录。
+     *
+     * @param taskId 需要查看的构建任务
+     * @return 只包含版本、镜像及对应来源的环境信息
+     */
+    @GetMapping("/tasks/{taskId}")
+    public Result<ProjectEnvironmentVo> taskEnvironment(@PathVariable String taskId) {
+        return ResultUtils.success(ProjectEnvironmentVo.from(environments.read(taskId)));
+    }
 
     /**
      * 查询当前出口匹配的工具链目录缓存。

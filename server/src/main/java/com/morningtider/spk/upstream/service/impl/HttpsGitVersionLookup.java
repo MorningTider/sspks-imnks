@@ -430,7 +430,8 @@ public class HttpsGitVersionLookup {
             Map.copyOf(manifests),
             children,
             incomplete,
-            nested.regularPaths());
+            nested.regularPaths(),
+            nested.gitlinkCount());
     }
 
     private NestedBuildFiles readNestedBuildFiles(Path directory, String commit)
@@ -462,17 +463,22 @@ public class HttpsGitVersionLookup {
                 0,
                 Math.min(bytes.length, MAX_TREE_BYTES),
                 StandardCharsets.UTF_8);
-            List<String> names = Arrays.stream(listing
-                    .substring(0, listing.lastIndexOf('\0') + 1)
-                    .split("\\x00"))
-                .filter(entry ->
-                        entry.startsWith("100644 blob ") ||
-                        entry.startsWith("100755 blob "))
-                .map(entry -> entry.substring(entry.indexOf('\t') + 1))
-                .toList();
+            // 仅统计读取上限内的完整 gitlink。子模块不参与文件匹配，不读取路径、地址或目标提交。
+            List<String> names = new ArrayList<>();
+            int gitlinkCount = 0;
+            for (String entry : listing
+                .substring(0, listing.lastIndexOf('\0') + 1)
+                .split("\\x00")) {
+                if (entry.startsWith("160000 commit ")) gitlinkCount++;
+                else if (entry.startsWith("100644 blob ") ||
+                    entry.startsWith("100755 blob ")) {
+                    names.add(entry.substring(entry.indexOf('\t') + 1));
+                }
+            }
             return new NestedBuildFiles(names.stream().filter(this::nestedTemplateFile).toList(),
                 truncated,
-                Set.copyOf(names));
+                Set.copyOf(names),
+                gitlinkCount);
         } catch (ExecutionException | TimeoutException exception) {
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
         } finally {
@@ -678,13 +684,27 @@ public class HttpsGitVersionLookup {
     }
 
     /**
-     * 仓库分析所需的构建文件、已读清单与普通文件路径。完整路径仅作内存匹配。
+     * 仓库分析所需的构建文件、已读清单与普通文件路径。完整路径仅作内存匹配，子模块仅记录数量。
      */
     public record BuildFiles(List<String> names,
         Map<String, String> manifests,
         List<String> nestedNames,
         boolean nestedScanTruncated,
-        Set<String> regularPaths) {
+        Set<String> regularPaths,
+        int gitlinkCount) {
+        public BuildFiles(List<String> names,
+            Map<String, String> manifests,
+            List<String> nestedNames,
+            boolean nestedScanTruncated,
+            Set<String> regularPaths) {
+            this(names,
+                manifests,
+                nestedNames,
+                nestedScanTruncated,
+                regularPaths,
+                0);
+        }
+
         public BuildFiles(List<String> names,
             Map<String, String> manifests,
             List<String> nestedNames,
@@ -695,7 +715,8 @@ public class HttpsGitVersionLookup {
 
     private record NestedBuildFiles(List<String> names,
         boolean truncated,
-        Set<String> regularPaths) {}
+        Set<String> regularPaths,
+        int gitlinkCount) {}
 
     void deleteTemporaryRepository(Path directory) throws IOException {
         try (Stream<Path> paths = Files.walk(directory)) {

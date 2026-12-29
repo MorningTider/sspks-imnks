@@ -9,7 +9,21 @@
 1. 在「构建与上游 → 上游资源 → Git 项目配置」填写可信公开 GitHub 仓库地址，保留「自动识别」和「自动匹配已同步的群晖」，点击「自动接入」。平台检查正式 Release、稳定标签、main 和 master，使用已同步清单判断架构。配方唯一、目标明确且符合策略时可立即构建、校验和发布。涉及成品 SPK、架构不明确、入口有歧义或发布保护时需确认或进入编排。详见[自动接入和失败恢复](../projects/configuration.md#自动接入和失败恢复)。
 2. 需要单独验证某个要求时，到「构建配置 → 构建环境 → 工具目录」选择模板和架构。输入与项目声明相同的版本范围，点击「预览匹配」。核对来源、实际工具版本、镜像摘要和缓存核验时间。预览不会生成修订或启动构建。若受网络限制，按[版本目录的检测与切换](../operations/network.md#二核验并切换版本目录)定位。
 3. 在「环境预设」维护可复用的执行器、目标平台、固定镜像、工具清单与资源额度。在「镜像缓存」「依赖归档」「资源与存储」分别检查实际文件和容量。预设中的工具版本应来自对应镜像。目录查询成功后，目标 Worker 仍需取得镜像和依赖。
-4. 在「工具目录 → 流水线版本锁定记录」查看最近 50 条已保存的工具锁。每行对应某个修订中的步骤。行名来自项目，新增项目无需先在此登记。仅预览或单纯指定镜像不会生成记录。
+4. 到「构建配置 → 构建环境 → 项目构建环境」选择项目和具体任务，按工作目录对照提交声明、步骤锁与 Worker 执行记录。点击「刷新」读取新结果。单独组包的任务复用已生成的应用归档，编译环境应查原应用的构建任务。
+5. 在「工具目录」展开「流水线版本锁定记录」，可按项目、目录、来源、步骤、平台、工具或镜像筛选最近 50 条工具锁。每行对应某个修订中的步骤。点击项目名可筛选该项目的构建任务，再对照修订号选择对应任务。新增项目无需先在此登记。仅预览或单纯指定镜像不会生成记录。
+
+### 示例与证据边界
+
+某项目的前端清单声明 Node.js 22，步骤用 Docker 和 Buildx 调用 BuildKit。多个项目使用同一套脚本客户端时，锁里的 Bash、Python、Docker 和镜像摘要可以完全相同。按以下顺序核对前端使用的环境。
+
+| 查看位置 | 能确认什么 | 缺少数据时怎么查 |
+| --- | --- | --- |
+| 提交中的构建声明 | 同一项目、仓库、凭证绑定及提交的分析结果，按工作目录列出识别到的技术栈、模板、版本范围和来源文件。每个要求属于对应目录。 | 报告缺失、被新提交替换或使用了替代源码归档时，直接核对任务实际输入。分析截断时核对未列出的目录。 |
+| 执行步骤 → 配方锁定 | 当前任务引用的修订、执行镜像、工具锁及来源。BuildKit 步骤在这里锁定客户端。 | 旧修订或手工镜像可能没有工具锁。可按相同提交重新分析，保存新修订。 |
+| 执行步骤 → Worker 执行记录 | 最近保存的一次尝试中，Worker 分阶段上报的容器镜像 ID、平台，以及日志预览内符合该步骤版本锁的工具核验行。镜像清单摘要和容器镜像 ID 可能不同。 | 未执行、日志已清理或预览被截断时可能缺测。按执行时间核对同一次尝试的完整日志。运行中的任务可在结束后刷新。 |
+| 本次任务声明的基础镜像 | 工具准备阶段记录的固定 FROM 引用，非公开名称只列摘要。任务可能有多个 Dockerfile 或多个阶段。 | 动态引用、未固定摘要或未记录 FROM 时无法推断具体镜像。检查对应的构建阶段和编译器输出。 |
+
+[环境查询服务](../../server/src/main/java/com/morningtider/spk/build/service/impl/ProjectEnvironmentServiceImpl.java)通过 `GET /api/admin/toolchains/tasks/{taskId}` 提供只读查询，仅复用已保存的分析、配方和同一次尝试的日志预览。查询不会访问仓库或镜像站，也不会重新构建。脚本可以打印文本，日志核验行仅作排障参考。发布与调度仍分别执行各自的依赖和准入检查。
 
 ## 从提交到执行
 
@@ -71,6 +85,26 @@ sequenceDiagram
 
 [配方映射](../../server/src/main/resources/mapper/build/BuildPipelineMapper.xml)的 `findStages` 保留预设标记供平台复核，`findTaskStages` 在派发时过滤 `preset:` 工具锁。Worker 按已锁定的镜像和资源边界执行该预设，不能据此获得额外公共下载权限。公共工具链使用协议 17，脚本和 BuildKit 客户端工具锁分别使用 19、20。节点支持范围见[领取能力](../operations/worker.md#领取能力)。
 
+### 混合仓库的版本继承和复核
+
+平台从固定提交的 Git 树统计子模块引用（`160000 commit`）。扫描上限为 2 MiB，只统计完整记录，报告仅提示已发现的数量。子模块不参与普通文件匹配，平台不会自动拉取。仅保留 `.gitmodules` 的仓库不会触发这条提示。
+
+若构建需要子模块，请核对主仓库记录的子模块提交，补充相应的依赖归档，并确认构建时能从预期目录读取源码。同一步骤不能同时使用自动工具链和固定归档，具体限制见[自动依赖准备](../operations/automatic-dependencies.md)。
+
+当 `package.json` 缺少有效的 `build` 脚本时，分析结果只提示 `compile`、`build:prod` 等常见的候选名称，不执行脚本，也不会自动填入配方。请先核对脚本内容和产物路径。使用 npm、pnpm 模板时，在「package.json 构建脚本」中手动填写脚本名，例如 `compile`，再按流程审批。
+
+每个构建步骤沿用已审批的工作目录和模板。上游增加一个同名或同语言的模块时，平台不会将旧步骤自动迁到新目录。父目录的 `.tool-versions` 按工具分别继承。例如根目录指定 Node.js 22 和 Go 1.23，`services/.tool-versions` 只指定 Python 3.12，`services/api/go.mod` 仍要同时满足 Go 1.23 和模块声明。子目录可以单独改用其他 Go 版本。同一文件重复指定同一种工具时需要确认。
+
+对于 npm 和 Yarn Classic，平台从工作区根目录的 `package.json` 读取 `workspaces` 数组或 `workspaces.packages`。成员可以写成 `apps/web`、`packages/*` 等路径，单个星号只匹配一层非隐藏目录。平台只检查固定提交中已读取的成员清单，将 `engines` 和 `packageManager` 要求合并到根步骤。成员的本地 Volta 设置和工作区外的示例不会改变根步骤。版本要求没有交集时停止匹配。递归通配、排除表达式等无法静态确认的规则需要维护者核对。工作区版本匹配成功后，仍需核实[离线依赖](../operations/automatic-dependencies.md)、构建顺序与最终启动入口。
+
+例如根目录允许 Node.js 20 及以上，子模块升级后要求 22 及以上。若旧步骤使用批准的 Node.js 20 预设，平台仅在同类预设里寻找兼容替代。匹配唯一时，构建和组包会共同引用这次派生的新修订，原审批记录和已运行任务保持原状。
+
+| 新提交复核提示 | 处理方式 |
+| --- | --- |
+| `0030103` 原工作目录无法唯一定位 | 重新分析提交，检查目录迁移、上游输入和产物路径 |
+| `0030104` 原工作目录已无法匹配模板 | 核对清单和锁文件，确认模板、构建命令和应用入口 |
+| `0030105` 包管理器切换或有多个候选 | 同目录存在多种锁文件时，优先核对 `packageManager`。若从 npm 切换到 pnpm 等其他工具，还需核对安装命令、离线依赖和新修订的审批 |
+
 ### 镜像站登记与启用时序
 
 管理员从「工具目录 → 配置版本目录 → 新增镜像站」保存候选。只有保存接口接收镜像地址和可选 CDN 域名。检测与启用都提交已登记的站点标识、修订、模板和目标架构，服务端再读取地址。完整请求体见[接口说明](../operations/network.md#开发与集成入口)。
@@ -131,7 +165,7 @@ sequenceDiagram
 | 构建容器 | 读取固定提交中的 Dockerfile、脚本同目录的 Dockerfile 和内嵌的 FROM，识别字面量 ARG、镜像摘要和多阶段别名。 | 单一明确的 Node.js 或 Python 镜像版本与工作目录清单的简单数字范围无交集时停止。复杂范围、多版本、动态引用交给已审批构建脚本处理。 |
 | DSM 运行环境 | 根据 SPK 的 INFO、目标机型及实际可见目录核验套件及传递依赖。 | 找不到匹配项时阻止发布。构建容器的 Node.js 或 Python 版本不能证明设备上的运行依赖可用。 |
 
-在「构建环境」可查看客户端版本，内层镜像依据见「准备并核验工具链」日志。镜像标签是声明值，实际编译器版本以容器的构建日志为准。复用上游发行包的步骤会核验文件和归档，无需额外选择编译器。自定义脚本自行管理下载和安装过程，平台不会自动改写既有脚本的安装命令或替换上游固定的镜像。
+在「项目构建环境」可查看客户端版本和基础镜像声明，完整上下文见「准备并核验工具链」日志。镜像标签是声明值，实际编译器版本以容器的构建日志为准。复用上游发行包的步骤会核验文件和归档，无需额外选择编译器。自定义脚本自行管理下载和安装过程，平台不会自动改写既有脚本的安装命令或替换上游固定的镜像。
 
 ### 迁移与回退
 
@@ -166,7 +200,7 @@ sequenceDiagram
 在仓库根目录运行下列定向检查。服务端使用 JDK 21，Worker 使用具备 Pillow、packaging 和归档过滤能力的 Python 环境。工作台需已安装锁定依赖。
 
 ```sh
-mvn -f server/pom.xml -Dtest=ToolchainCatalogTest,ToolchainCacheTest,ToolchainDirectoryTest,RegistryIndexTest,PublicMirrorSocketsTest,AutomaticToolchainFlowTest,WorkflowToolchainMigrationTest,ScriptToolchainFlowTest,NetworkRoutesTest test
+mvn -f server/pom.xml -Dtest=ToolDeclarationsTest,BuildLocationTest,AnalysisTemplatesTest,ToolchainCatalogTest,ToolchainCacheTest,ToolchainDirectoryTest,RegistryIndexTest,PublicMirrorSocketsTest,AutomaticToolchainFlowTest,WorkflowToolchainMigrationTest,ScriptToolchainFlowTest,NetworkRoutesTest test
 (cd worker && python3 -B -m unittest tests.test_network_routes tests.test_toolchain tests.test_script_tools)
 (cd web && npm run typecheck && npm test)
 python3 -B tools/docs/check-links.py

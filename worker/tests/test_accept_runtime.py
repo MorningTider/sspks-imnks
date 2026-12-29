@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from sspks.acceptance import sspks_accept_runtime as runtime
+from sspks.acceptance import sspks_accept_sandbox as sandbox
 
 
 APP = '''
@@ -44,6 +45,14 @@ class App(BaseHTTPRequestHandler):
         self.reply(201, {"id":row, "token":token})
 
     def do_GET(self):
+        if self.path == "/readiness" and version == "2-1":
+            self.send_response(302)
+            self.send_header("Location", "/login?token=not-for-report")
+            self.end_headers()
+            return
+        if self.path == "/readiness":
+            self.reply(204, {})
+            return
         if self.path == "/health":
             self.reply(200, {"status":"ok"})
             return
@@ -157,6 +166,18 @@ esac
             self.assertEqual(rows[key]["status"], "UNCOVERED")
         self.assertEqual(rows["process"]["status"], "PASSED", rows)
 
+    def test_synthetic_directory_marker_is_not_a_backup_of_application_data(self):
+        self.plan = {"packageId": "simple-daemon", "version": "3-2", "previousVersion": "3-1",
+                     "entrypoint": ["daemon"], "dataPaths": ["userdata/uploads"]}
+        for root in (self.previous, self.target):
+            executable(root / "daemon", "#!/bin/sh\nexec sleep 30\n")
+        for hook in (self.old_scripts / "postinst", self.scripts / "preupgrade", self.scripts / "postupgrade"):
+            executable(hook, "#!/bin/sh\nexit 0\n")
+        rows = self.execute()
+        self.assertEqual("PASSED", rows["files"]["status"])
+        self.assertEqual("UNCOVERED", rows["backup"]["status"])
+        self.assertEqual("PASSED", rows["restart"]["status"])
+
     def test_snapshot_losing_its_data_blocks_further_steps(self):
         with (self.scripts / "postupgrade").open("a") as hook:
             hook.write('mv "$SYNOPKG_PKGVAR/uploads" "$SYNOPKG_PKGVAR/missing"\n')
@@ -190,6 +211,33 @@ esac
         rows = self.execute()
         self.assertEqual(rows["http"]["code"], "READY_TIMEOUT")
         self.assertFalse(runtime.listening(self.plan["port"]))
+
+    def test_upgrade_to_redirect_is_not_ready_and_never_logs_location(self):
+        self.plan.update(packageId="sample_service", healthPath="/readiness", startupSeconds=1)
+        rows = runtime.run(self.plan, self.state)
+        checked, retry = sandbox.decode(json.dumps(rows), self.plan)
+        by_id = {item["id"]: item for item in checked}
+        self.assertEqual("PASSED", by_id["api.seed"]["status"])
+        self.assertEqual("FAILED", by_id["http"]["status"])
+        self.assertIn("升级后", by_id["http"]["detail"])
+        self.assertIn("2xx", by_id["http"]["detail"])
+        self.assertNotIn("not-for-report", json.dumps(checked))
+        self.assertEqual("READY_TIMEOUT", retry)
+        self.assertEqual("SKIPPED", by_id["api.read"]["status"])
+        self.assertFalse(runtime.listening(self.plan["port"]))
+
+    def test_restore_failure_names_the_phase_without_trusting_child_text(self):
+        self.plan["checks"][-1]["expect"]["version"] = "wrong"
+        rows = runtime.run(self.plan, self.state)
+        checked, retry = sandbox.decode(json.dumps(rows), self.plan)
+        by_id = {item["id"]: item for item in checked}
+        self.assertIsNone(retry)
+        self.assertEqual("PASSED", by_id["restart"]["status"])
+        self.assertIn("恢复后", by_id["api.recover"]["detail"])
+        self.assertIn("恢复后", by_id["api"]["detail"])
+        next(item for item in rows if item["id"] == "api")["stage"] = "unknown-stage"
+        with self.assertRaisesRegex(ValueError, "invalid-report"):
+            sandbox.decode(json.dumps(rows), self.plan)
 
     def test_no_escaped_payload_or_extra_interpreter_options(self):
         self.plan["entrypoint"] = ["/bin/sh", "-c", "exit 0"]

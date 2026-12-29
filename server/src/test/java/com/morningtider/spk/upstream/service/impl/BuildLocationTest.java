@@ -87,6 +87,55 @@ class BuildLocationTest {
     }
 
     @Test
+    void alternateNodeScriptsAreOnlySafeManualHints() {
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        Map<String, String> manifests = Map.of("package.json",
+            """
+            {"scripts":{"prepare":"hidden","compile":"echo hidden","build:prod":"echo hidden","build:private-name":"hidden","build:release":false}}
+            """,
+            "web/package.json",
+            """
+            {"scripts":{"build":" ","build:client":"secret","start":"secret","compile; hidden":"secret"}}
+            """,
+            "normal/package.json",
+            """
+            {"scripts":{"build":"hidden","compile":"hidden"}}
+            """,
+            "missing/package.json",
+            """
+            {"scripts":{"deploy":"secret","compile":{},"build:dist":" "}}
+            """);
+        List<BuildLocation> found = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("package.json", "package-lock.json"),
+                manifests,
+                List.of("web/package.json",
+                    "web/pnpm-lock.yaml",
+                    "normal/package.json",
+                    "normal/package-lock.json",
+                    "missing/package.json",
+                    "missing/yarn.lock"),
+                false));
+        assertEquals(List.of("npm"), found.getFirst().templates());
+        assertTrue(found.getFirst().checks().getFirst().contains("compile、build:prod"));
+        assertTrue(found.getFirst().checks().getFirst().contains("手动"));
+        assertTrue(found.getFirst().entries().isEmpty());
+        assertTrue(found.get(1).checks().getFirst().contains("build:client"));
+        assertEquals(List.of("scripts.start"), found.get(1).entries());
+        assertTrue(found.get(2).checks().isEmpty());
+        assertEquals(List.of("缺少 build 脚本"), found.getLast().checks());
+        for (String value : List.of("hidden",
+            "secret",
+            "private-name",
+            "prepare",
+            "build:release",
+            "deploy")) {
+            assertFalse(found.toString().contains(value));
+        }
+    }
+
+    @Test
     void nestedManifestsRemainScopedAndDoNotLeakScriptContents() {
         UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
         ReflectionTestUtils.setField(service,

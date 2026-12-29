@@ -629,3 +629,191 @@ test("遇到代理或无自动模板时，管理入口仍可用且解释原因�
     await state.verify(true);
     assert.equal(state.active.value, "hub.docker.com");
 });
+
+const projectHistory = {
+    items: [
+        {
+            id: "task1",
+            projectId: "myproject",
+            state: "FAILED",
+            queuedAt: "2026-02-03T10:30:00Z",
+            commitSha: "ABC",
+            pipelineRevisionId: "rev1",
+        },
+        {
+            id: "task2",
+            projectId: "myproject",
+            state: "QUEUED",
+            queuedAt: "2026-02-04T10:30:00Z",
+            commitSha: "DEF",
+            pipelineRevisionId: null,
+        },
+    ],
+    total: 2,
+    page: 1,
+    pageSize: 20,
+    projects: [{ id: "myproject", name: "通用示例" }],
+};
+const projectEvidence = {
+    taskId: "task1",
+    commitSha: "ABC",
+    revisionId: "rev1",
+    attemptId: "attempt",
+    finishedAt: "2026-02-03T10:31:00Z",
+    analysisAvailable: true,
+    analysisTruncated: false,
+    locations: [
+        {
+            directory: "client",
+            templates: ["pnpm"],
+            tools: [
+                { tool: "node", constraint: "22.x", evidence: "package.json" },
+            ],
+        },
+    ],
+    steps: [
+        {
+            name: "前端",
+            directory: "client",
+            executor: "buildkit-shell",
+            template: "buildkit",
+            lock: "linux/amd64;docker=28.0",
+            image: "sha256:" + "a".repeat(64),
+            actualImageId: "sha256:" + "b".repeat(64),
+            actualPlatform: "linux/amd64",
+            versions: { docker: "28.0.1" },
+        },
+    ],
+    bases: ["node:22-alpine@sha256:" + "c".repeat(64)],
+    dynamicBase: true,
+    packageOnly: false,
+};
+test("项目构建环境区分提交声明、客户端锁定版本与最近执行记录", async (t) => {
+    const calls = requests(t, [
+        projectHistory,
+        projectEvidence,
+        {
+            ...projectEvidence,
+            taskId: "task2",
+            commitSha: "DEF",
+            revisionId: null,
+            attemptId: null,
+            finishedAt: null,
+            analysisAvailable: false,
+            locations: [],
+            steps: [],
+            bases: [],
+            dynamicBase: false,
+        },
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPanel",
+        { initialProject: "myproject" },
+    );
+    await state.load();
+    const first = await render();
+    assert.match(first, /Node.js · pnpm/);
+    assert.match(first, /node 22.x/);
+    assert.match(first, /package.json/);
+    assert.match(first, /BuildKit 客户端/);
+    assert.match(first, /已审批镜像探测/);
+    assert.match(first, /docker 28.0.1/);
+    assert.match(first, /sha256:bbbbbbbb/);
+    assert.match(first, /声明的基础镜像/);
+    assert.match(first, /node:22-alpine/);
+    assert.match(first, /动态/);
+    state.selectedId.value = "task2";
+    await state.inspect();
+    const next = await render();
+    assert.match(next, /没有匹配该提交的分析报告/);
+    assert.match(next, /暂无执行记录/);
+    assert.doesNotMatch(next, /node:22-alpine|sha256:bbbbbbbb/);
+    assert.deepEqual(
+        calls.map(([url]) => url),
+        [
+            "/api/admin/builds/history?page=1&projectId=myproject",
+            "/api/admin/toolchains/tasks/task1",
+            "/api/admin/toolchains/tasks/task2",
+        ],
+    );
+});
+test("不展示其他提交的环境，刷新后恢复项目预设和缺测标记", async (t) => {
+    requests(t, [
+        projectHistory,
+        { ...projectEvidence, commitSha: "DEF" },
+        projectHistory,
+        {
+            ...projectEvidence,
+            steps: [
+                {
+                    ...projectEvidence.steps[0],
+                    executor: "shell",
+                    template: "preset:pnpm",
+                    lock,
+                    actualImageId: null,
+                    actualPlatform: null,
+                    versions: {},
+                },
+            ],
+        },
+    ]);
+    const { state, render } = await mount("components/ProjectEnvironmentPanel");
+    await state.load();
+    assert.match(await render(), /与所选任务不符/);
+    assert.doesNotMatch(await render(), /node:22-alpine/);
+    await state.load();
+    const html = await render();
+    assert.match(html, /自动匹配预设/);
+    assert.match(html, /pnpm 9.2.0/);
+    assert.match(html, /未上报镜像/);
+    assert.doesNotMatch(html, /与所选任务不符|BuildKit 客户端/);
+});
+
+test("任务级实测镜像单独展示，单独组包不展示编译步骤", async (t) => {
+    const task = {
+        ...projectHistory.items[0],
+        actualImageId: "sha256:" + "f".repeat(64),
+        actualImagePlatform: "linux/amd64",
+    };
+    requests(t, [
+        { ...projectHistory, items: [task] },
+        projectEvidence,
+        { ...projectEvidence, steps: [], packageOnly: true },
+    ]);
+    const { state, render } = await mount("components/ProjectEnvironmentPanel");
+    await state.load();
+    const html = await render();
+    assert.match(html, /任务级镜像 ID/);
+    assert.match(html, /sha256:ffffffff/);
+    await state.inspect();
+    const packaged = await render();
+    assert.match(packaged, /使用已有应用产物/);
+    assert.doesNotMatch(
+        packaged,
+        /任务级镜像 ID|提交中的构建声明|已审批镜像探测/,
+    );
+});
+test("工具锁历史显示项目及其目录，点击查看任务保留项目筛选", async (t) => {
+    requests(t, [
+        {
+            ...overview,
+            locks: [
+                {
+                    ...overview.locks[0],
+                    projectId: "a",
+                    projectName: "通用项目",
+                    workDirectory: "apps/demo",
+                },
+            ],
+        },
+    ]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    state.text.value = "apps/demo";
+    const html = await render();
+    assert.match(html, /通用项目/);
+    assert.match(html, /apps\/demo/);
+    state.openProject("a");
+    assert.equal(state.initialProject.value, "a");
+    assert.match(await render(), /全部项目/);
+});

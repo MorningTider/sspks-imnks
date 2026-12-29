@@ -135,6 +135,17 @@ class VerificationApiTest {
                 new Target(target.file(), null, SHA, "example", "1.0-1"));
             service.requireEvidence("release", artifacts);
             Files.writeString(root.resolve("sspks_acceptance.py"),
+                VerificationToolTest.WRITER +
+                    """
+                    report['checks']=report['checks'][:1]
+                    output.write_text(json.dumps(report))
+                    """);
+            Report incomplete = service.verify("example", "release", target);
+            assertEquals("FAILED", incomplete.status());
+            assertTrue(incomplete.message().contains("验收报告"));
+            assertThrows(VerificationException.class, () ->
+                service.requireEvidence("release", artifacts));
+            Files.writeString(root.resolve("sspks_acceptance.py"),
                 "raise SystemExit(2)");
             assertEquals("FAILED",
                 service.verify("example", "release", target).status());
@@ -297,7 +308,7 @@ class VerificationApiTest {
         assertTrue(text.contains("READ"));
         assertFalse(text.contains("private-route"));
         assertFalse(text.contains("sensitive"));
-        db.update("UPDATE spk_verification_reports SET report_json=json_remove(report_json,'$.checks[3]')");
+        db.update("UPDATE spk_verification_reports SET report_json=json_remove(report_json,'$.checks[#-2]')");
         Report missing = service.verify("example", "flow-missing", target);
         assertEquals("GENERATED", missing.aiStatus());
         service.save("example", 1, config, "admin");

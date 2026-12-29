@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.toolchain.ToolRequirement;
 import com.morningtider.spk.build.toolchain.ToolVersions;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.OnboardingMatch;
@@ -59,6 +60,17 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
 
     private static final Pattern PYTHON_REQUIREMENT = Pattern.compile("^([a-zA-Z0-9][a-zA-Z0-9._-]{0,127})(?=\\s*(?:\\[|[<>=!~;@#]|$))");
     private static final int MAX_BUILD_LOCATIONS = 24;
+    private static final List<String> NODE_BUILD_SCRIPTS = List.of("compile",
+        "build:prod",
+        "build:production",
+        "build:release",
+        "build:dist",
+        "build:web",
+        "build:client",
+        "build:server",
+        "build:lib",
+        "build:esm",
+        "build:cjs");
 
     @Resource
     private UpstreamProjectService projects;
@@ -259,6 +271,11 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             buildLocations.size() > MAX_BUILD_LOCATIONS) {
             unknowns.add("仓库文件或可用构建目录达到分析上限，请人工核对其余目录。");
         }
+        if (files.gitlinkCount() > 0) {
+            unknowns.add("已扫描的目录中发现 " +
+                    files.gitlinkCount() +
+                    " 个 Git 子模块。平台不会自动拉取子模块。若构建依赖这些源码，请按主仓库锁定的提交补充依赖归档，并确认解压路径。");
+        }
         if (evidence.contains("package.json") &&
             !templates.contains("npm") &&
             !templates.contains("pnpm") &&
@@ -350,16 +367,23 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 !files.contains("npm-shrinkwrap.json") &&
                 !files.contains("yarn.lock")) checks.add("缺少当前目录的锁文件，请检查工作区根目录");
             try {
-                JsonNode node = objectMapper.readTree(manifests.getOrDefault(prefix + "package.json", ""));
+                JsonNode node = readPackage(manifests.getOrDefault(prefix + "package.json", ""));
                 if (node == null || !node.isObject()) checks.add("无法读取 package.json");
                 else {
                     String manager = ToolDeclarations.packageManager(node);
                     if (!manager.isEmpty()) {
                         templates.removeIf(template ->
-                                List.of("npm", "pnpm", "yarn").contains(template) && !template.equals(manager));
+                                ToolDeclarations.NODE_MANAGERS.contains(template) && !template.equals(manager));
                         if (!templates.contains(manager)) checks.add("packageManager 与当前目录锁文件不匹配");
+                    } else if (node.has("packageManager")) {
+                        checks.add("无法识别 packageManager，请核对包管理器和版本");
+                    } else if (templates
+                            .stream()
+                            .filter(ToolDeclarations.NODE_MANAGERS::contains)
+                            .count() > 1) {
+                        checks.add("发现多种包管理器的锁文件，请用 packageManager 指定所用工具或移除旧锁文件");
                     }
-                    if (!node.path("scripts").path("build").isTextual()) checks.add("缺少 build 脚本");
+                    checkBuildScript(node.path("scripts"), checks);
                     if (node.path("scripts").path("start").isTextual()) entries.add("scripts.start");
                     addPath(entries, node.path("main").asText(""));
                     addPath(outputs,
@@ -418,17 +442,19 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                     entries.add("stage/" + line.substring(line.lastIndexOf(' ') + 1)));
         }
         if (entries.size() > 1 || outputs.size() > 1) checks.add("有多个入口或输出，请核对选择");
+        List<ToolRequirement> tools = ToolDeclarations.inspect(objectMapper,
+            folder,
+            templates,
+            files,
+            manifests,
+            checks);
         return new UpstreamAnalysisDto.BuildLocation(folder,
             templates,
             dependencies.stream().limit(64).toList(),
             entries.stream().limit(12).toList(),
             outputs.stream().limit(12).toList(),
             checks,
-            ToolDeclarations.inspect(objectMapper,
-                folder,
-                templates,
-                files,
-                manifests));
+            tools);
     }
 
     // 只识别唯一且显式安装的可执行文件，含条件、变量目标和子目录的构建交给用户确认。
@@ -507,12 +533,35 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         return templates;
     }
 
+    /** 只提示常见脚本名称，保留待确认状态，不把命令或自定义名称带入配方。 */
+    private static void checkBuildScript(JsonNode scripts,
+        List<String> checks) {
+        if (presentScript(scripts.path("build"))) return;
+        List<String> candidates = NODE_BUILD_SCRIPTS.stream()
+            .filter(name -> presentScript(scripts.path(name)))
+            .limit(4)
+            .toList();
+        checks.add(candidates.isEmpty()
+                ? "缺少 build 脚本"
+                : "缺少 build 脚本。候选脚本 " +
+                      String.join("、", candidates) +
+                      "。请核对脚本内容和产物路径后在构建步骤中手动指定。");
+    }
+
+    private static boolean presentScript(JsonNode command) {
+        return command.isTextual() && !command.textValue().isBlank();
+    }
+
+    private JsonNode readPackage(String manifest) throws JsonProcessingException {
+        return objectMapper.readTree(manifest.startsWith("\uFEFF") ? manifest.substring(1) : manifest);
+    }
+
     private List<String> nodeDependencies(String manifest) {
         if (manifest == null) {
             return List.of();
         }
         try {
-            JsonNode root = objectMapper.readTree(manifest);
+            JsonNode root = readPackage(manifest);
             if (root == null) {
                 return List.of();
             }

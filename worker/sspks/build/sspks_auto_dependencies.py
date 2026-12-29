@@ -451,6 +451,10 @@ def npm_lock(stage, text):
     for key, item in lock["packages"].items():
         if "node_modules/" not in key or item.get("link") or item.get("inBundle"):
             continue
+        check(isinstance(item.get("resolved"), str) and item["resolved"],
+              "npm lock omits resolved. Regenerate with registry URLs or supply an offline archive.")
+        check(isinstance(item.get("integrity"), str) and item["integrity"],
+              "npm lock omits integrity. Supply an HTTPS tarball with SHA-256, SHA-384 or SHA-512 integrity.")
         path, _, _ = npm_tarball(item["resolved"])
         algorithm, digest = integrity(item["integrity"])
         cache = f"_cacache/content-v2/{algorithm}/{digest[:2]}/{digest[2:4]}/{digest[4:]}"
@@ -475,6 +479,30 @@ def yarn_lock(stage, text):
             package[key] = value.strip('"')
 
 
+def pnpm_resolution(lines, index):
+    """Accept a single integrity field, including a formatter's wrapped YAML flow map."""
+    parts = [lines[index].split(":", 1)[1].strip()]
+    for offset in range(index + 1, len(lines)):
+        continuation = lines[offset]
+        if not continuation.strip() or continuation.lstrip().startswith("#"):
+            continue
+        if not continuation.startswith(("     ", "    \t")):
+            break
+        check(continuation.startswith("      "), "Unsupported pnpm resolution indentation.")
+        check(len(parts) < 4, "Unsupported pnpm resolution. Supply an offline archive.")
+        parts.append(continuation.strip())
+    # Match the entire mapping. Never ignore a second field, especially a custom tarball.
+    value = " ".join(parts).strip()
+    if value.startswith("{") and value.endswith("}"):
+        value = value[1:-1].strip().removesuffix(",").strip()
+    else:
+        check(len(parts) == 2 and not parts[0], "Expected a single pnpm integrity declaration.")
+    field = re.fullmatch(r"integrity: +([^, }]+)", value)
+    check(field, "Only standard pnpm tarballs with integrity are supported.")
+    integrity(field[1])
+    return field[1]
+
+
 def pnpm_packages(text):
     """Read all v9 documents, including separate package-manager and application maps."""
     parsed = {}
@@ -486,7 +514,8 @@ def pnpm_packages(text):
         current = None
         packages = False
         seen = False
-        for line in document.splitlines():
+        lines = document.splitlines()
+        for index, line in enumerate(lines):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if not line.startswith(" "):
@@ -501,13 +530,14 @@ def pnpm_packages(text):
                 key = re.fullmatch(rf"  ['\"]?({NPM_NAME})@({VERSION})['\"]?:", line)
                 check(key, "Unsupported pnpm package key. Use an offline archive for custom sources.")
                 current = parsed.setdefault(key.groups(), {})
+                resolved = False
                 check(len(parsed) <= MAX_FILES, "Too many locked pnpm packages.")
                 continue
             if line.startswith("    resolution:"):
-                value = re.fullmatch(r"    resolution: \{integrity: ([^, }]+)\}", line)
-                check(current is not None and value, "Only standard pnpm tarballs with integrity are supported.")
-                integrity(value[1])
-                check(current.setdefault("integrity", value[1]) == value[1], "Conflicting pnpm package digests.")
+                check(current is not None and not resolved, "Missing package or duplicate pnpm resolution.")
+                resolved = True
+                digest = pnpm_resolution(lines, index)
+                check(current.setdefault("integrity", digest) == digest, "Conflicting pnpm package digests.")
             if line.startswith(("    os:", "    cpu:")):
                 value = re.fullmatch(r"    (os|cpu): \[([a-zA-Z0-9_, !'\"-]+)\]", line)
                 check(current is not None and value, "Unsupported pnpm platform list.")
