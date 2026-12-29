@@ -143,7 +143,7 @@ test("预览分析完整草稿，采纳后由用户保存，执行只引用已�
         mode: "REQUIRED",
         ai: true,
         aiProvider: provider,
-        required: ["restart"],
+        required: ["restart", "install", "uninstall"],
     };
     const preview = {
         ...entry,
@@ -182,6 +182,11 @@ test("预览分析完整草稿，采纳后由用户保存，执行只引用已�
     const editor = await render();
     assert.match(editor, /接口响应/);
     assert.match(editor, /业务样本写入与读回/);
+    assert.match(editor, /候选包全新安装/);
+    assert.match(editor, /候选包卸载/);
+    assert.match(editor, /不会操作 NAS/);
+    assert.equal(checkLabel("install"), "候选包全新安装");
+    assert.equal(checkLabel("uninstall"), "候选包卸载");
     await state.save();
     assert.equal(state.dirty.value, false);
     await state.run("current");

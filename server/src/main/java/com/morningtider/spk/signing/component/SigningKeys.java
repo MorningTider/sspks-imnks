@@ -1,6 +1,7 @@
 package com.morningtider.spk.signing.component;
 
 import com.morningtider.spk.signing.dto.SigningDto.CertificateFile;
+import com.morningtider.spk.signing.dto.SigningDto.MasterKeySource;
 import com.morningtider.spk.signing.entity.SigningCertificateDo;
 import com.morningtider.spk.signing.exception.SigningErrorCode;
 import com.morningtider.spk.signing.exception.SigningException;
@@ -9,6 +10,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
@@ -46,6 +49,89 @@ public class SigningKeys {
     @Value("${SPK_SIGNING_MASTER_KEY:}")
     private String masterKey;
 
+    @Value("${SPK_SIGNING_MASTER_KEY_FILE:}")
+    private String explicitFile = "";
+
+    @Value("${spring.datasource.url:}")
+    private String databaseUrl = "";
+
+    private final byte[] reviewSalt = random.generateSeed(32);
+
+    /**
+     * 密钥来源与有效性，错误配置不能降级到自动生成。
+     *
+     * @return 可用于工作台的来源标记
+     */
+    public MasterKeySource source() {
+        if (masterKey != null && !masterKey.isEmpty()) return masterKey.matches("[0-9a-fA-F]{64}")
+            ? MasterKeySource.ENVIRONMENT
+            : MasterKeySource.INVALID;
+        try {
+            if (!explicitFile.isEmpty()) {
+                SigningKeyFile.read(Path.of(explicitFile));
+                return MasterKeySource.FILE;
+            }
+            Path file = SigningKeyFile.managed(databaseUrl);
+            if (Files.notExists(file.getParent(), LinkOption.NOFOLLOW_LINKS)) return MasterKeySource.MISSING;
+            SigningKeyFile.read(file);
+            return MasterKeySource.MANAGED;
+        } catch (IOException
+            | InvalidPathException
+            | UnsupportedOperationException
+            | SecurityException failure) {
+            return MasterKeySource.INVALID;
+        }
+    }
+
+    private String requireKey() {
+        if (masterKey != null && !masterKey.isEmpty()) {
+            if (!masterKey.matches("[0-9a-fA-F]{64}")) throw new SigningException(SigningErrorCode.KEY);
+            return masterKey;
+        }
+        try {
+            return SigningKeyFile.read(explicitFile.isEmpty()
+                    ? SigningKeyFile.managed(databaseUrl)
+                    : Path.of(explicitFile));
+        } catch (IOException
+            | InvalidPathException
+            | UnsupportedOperationException
+            | SecurityException failure) {
+            throw new SigningException(SigningErrorCode.KEY, failure);
+        }
+    }
+
+    /**
+     * 仅向未配置的受管路径排他写入一次主密钥。
+     */
+    public void generateMasterKey() {
+        if (source() != MasterKeySource.MISSING) throw new SigningException(SigningErrorCode.CHANGED);
+        try {
+            SigningKeyFile.create(SigningKeyFile.managed(databaseUrl), random);
+        } catch (IOException
+            | InvalidPathException
+            | UnsupportedOperationException
+            | SecurityException failure) {
+            throw new SigningException(SigningErrorCode.KEY_STORAGE, failure);
+        }
+    }
+
+    /**
+     * 把确认绑定到本进程读取的密钥及本次影响清单，重启或换密钥后要求重新核对。
+     *
+     * @param snapshot 当次预检的受影响清单
+     * @return 限本进程使用的预检标识
+     */
+    public String reviewId(String snapshot) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(reviewSalt);
+            digest.update(requireKey().getBytes(StandardCharsets.US_ASCII));
+            return HexFormat.of().formatHex(digest.digest(snapshot.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException failure) {
+            throw new SigningException(SigningErrorCode.KEY, failure);
+        }
+    }
+
     /**
      * 新证书的持久化材料。仅在服务内部使用。
      */
@@ -63,9 +149,23 @@ public class SigningKeys {
         return keys;
     }
 
+    /**
+     * 备份校验器仅使用运维进程配置的环境，禁止从备份目录自动选取密钥。
+     *
+     * @return 仅供离线验签的密钥组件
+     */
+    public static SigningKeys offlineFromEnvironment() {
+        SigningKeys keys = offline(System.getenv("SPK_SIGNING_MASTER_KEY"));
+        keys.explicitFile = System.getenv().getOrDefault("SPK_SIGNING_MASTER_KEY_FILE",
+            "");
+        return keys;
+    }
+
     /** 检查独立主密钥格式。 */
     public boolean configured() {
-        return masterKey != null && masterKey.matches("[0-9a-fA-F]{64}");
+        MasterKeySource current = source();
+        return (current != MasterKeySource.INVALID &&
+            current != MasterKeySource.MISSING);
     }
 
     /** 仅使用当前 JDK 自带工具。 */
@@ -80,7 +180,7 @@ public class SigningKeys {
      * @return 证书和私钥密文
      */
     public Generated create(String actor) {
-        if (!configured()) throw new SigningException(SigningErrorCode.KEY);
+        String encryptionKey = requireKey();
         if (!keytoolAvailable()) throw new SigningException(SigningErrorCode.KEYTOOL);
         byte[] entropy = new byte[32];
         random.nextBytes(entropy);
@@ -115,7 +215,7 @@ public class SigningKeys {
                 certificate(row);
                 byte[] pkcs8 = keys.getKey(ALIAS, password).getEncoded();
                 try {
-                    byte[] sealed = Encryptors.stronger(masterKey,
+                    byte[] sealed = Encryptors.stronger(encryptionKey,
                         fingerprint).encrypt(pkcs8);
                     byte[] proof = sign(row, sealed, der);
                     if (!verify(cert, der, proof)) throw new SigningException(SigningErrorCode.KEY);
@@ -226,10 +326,11 @@ public class SigningKeys {
      * @return 签名字节
      */
     public byte[] sign(SigningCertificateDo row, byte[] sealed, byte[] bytes) {
-        if (!configured() || sealed == null || sealed.length < 32) throw new SigningException(SigningErrorCode.KEY);
+        if (sealed == null || sealed.length < 32) throw new SigningException(SigningErrorCode.KEY);
         byte[] encoded = null;
         try {
-            encoded = Encryptors.stronger(masterKey, row.fingerprint()).decrypt(sealed);
+            encoded = Encryptors.stronger(requireKey(),
+                row.fingerprint()).decrypt(sealed);
             PrivateKey key = KeyFactory.getInstance(ALGORITHM).generatePrivate(new PKCS8EncodedKeySpec(encoded));
             Signature signer = Signature.getInstance(ALGORITHM);
             signer.initSign(key);

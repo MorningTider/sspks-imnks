@@ -242,6 +242,10 @@ const example = JSON.stringify(
             <fieldset class="requirements">
                 <legend>必测项</legend>
                 <p>
+                    全新安装会在独立容器中检查候选包安装脚本和首次启停。选择卸载会先执行全新安装，再检查卸载脚本。缺少脚本会标为未覆盖并阻止发布。两项演练都不会操作
+                    NAS。
+                </p>
+                <p>
                     选择“业务样本写入与读回”后，旧版需在请求体中写入
                     <code v-pre>{{
                         sample

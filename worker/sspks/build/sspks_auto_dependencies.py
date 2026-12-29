@@ -559,14 +559,23 @@ def pnpm_resolution(lines, index):
 
 
 def pnpm_packages(text):
-    """Read all v9 documents, including separate package-manager and application maps."""
+    """Read pnpm 6.0 and 9.0 lock formats without evaluating YAML tags or project code."""
     parsed = {}
     check(text.strip() and "lockfileVersion:" in text, "Missing pnpm lock version.")
     for document in re.split(r"^---[ \t]*\r?$", text, flags=re.M):
         if not document.strip():
             continue
-        check(re.search(r"^lockfileVersion: ['\"]?9\.0['\"]?\r?$", document, re.M), "Use a canonical pnpm v9 lock.")
+        versions = re.findall(r"^lockfileVersion:(.*)$", document, re.M)
+        version = len(versions) == 1 and re.fullmatch(r""" (['"]?)([69]\.0)\1\r?""", versions[0])
+        check(version, "Use a canonical pnpm 6.0 or 9.0 lock.")
+        # v6 stores peer sets on the package key. They select the dependency graph,
+        # not another tarball. Require a complete resolution on every variant.
+        coordinate = rf"({NPM_NAME})@({VERSION})"
+        if version[2] == "6.0":
+            coordinate = rf"/{coordinate}(?:\({NPM_NAME}@{VERSION}\))*"
+        key_pattern = re.compile(rf"""  (['"]?){coordinate}\1:""")
         current = None
+        resolved = False
         packages = False
         seen = False
         lines = document.splitlines()
@@ -574,6 +583,8 @@ def pnpm_packages(text):
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
             if not line.startswith(" "):
+                check(current is None or resolved, "Missing pnpm resolution.")
+                current = None
                 packages = line.startswith("packages:")
                 if packages:
                     check(not seen and line.strip() in ("packages:", "packages: {}"), "Unexpected pnpm package map.")
@@ -582,9 +593,10 @@ def pnpm_packages(text):
             if not packages:
                 continue
             if not line.startswith("    "):
-                key = re.fullmatch(rf"  ['\"]?({NPM_NAME})@({VERSION})['\"]?:", line)
+                check(current is None or resolved, "Missing pnpm resolution.")
+                key = key_pattern.fullmatch(line)
                 check(key, "Unsupported pnpm package key. Use an offline archive for custom sources.")
-                current = parsed.setdefault(key.groups(), {})
+                current = parsed.setdefault((key[2], key[3]), {})
                 resolved = False
                 check(len(parsed) <= MAX_FILES, "Too many locked pnpm packages.")
                 continue
@@ -598,6 +610,7 @@ def pnpm_packages(text):
                 check(current is not None and value, "Unsupported pnpm platform list.")
                 options = {part.strip(" '\"") for part in value[2].split(",")}
                 check(current.setdefault(value[1], options) == options, "Conflicting pnpm platform requirements.")
+        check(current is None or resolved, "Missing pnpm resolution.")
         check(seen or ("resolution:" not in document and "dependencies:" not in document), "Missing pnpm package map.")
     check(all("integrity" in data for data in parsed.values()), "Every pnpm package needs a public integrity digest.")
     return parsed

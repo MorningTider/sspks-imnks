@@ -160,6 +160,9 @@ onMounted(() => inspect());
             <p v-if="!current.enabled">
                 平台尚未启用签名。管理员可到「系统管理 → 套件签名」配置。
             </p>
+            <p v-if="current.sourceBlocked" class="error">
+                按当前来源策略无法补签，请通过允许的流水线重新构建。
+            </p>
             <p v-if="current.message">{{ current.message }}</p>
             <p>
                 库内 SHA-256 <code>{{ current.sha256 }}</code>
@@ -191,7 +194,9 @@ onMounted(() => inspect());
                 "
             >
                 此包不能下载、供源、验收、审批或发布。请先核对来源，并核验实际文件。{{
-                    !current.canSign ? "当前无法签发，请检查平台签名配置。" : ""
+                    !current.sourceBlocked && !current.canSign
+                        ? "当前无法签发，请检查平台签名配置。"
+                        : ""
                 }}
             </p>
             <form v-if="issue" @submit.prevent="sign">

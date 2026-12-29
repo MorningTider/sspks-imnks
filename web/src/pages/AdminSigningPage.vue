@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import {
     signingOverview,
+    generateSigningKey,
     initializeSigning,
     rotateCertificate,
     revokeCertificate,
@@ -30,6 +31,14 @@ const ready = computed(
     () => data.value?.masterKeyConfigured && data.value?.keytoolAvailable,
 );
 const understood = ref(false);
+const backedUp = ref(false);
+const canEnable = computed(
+    () =>
+        ready.value &&
+        backedUp.value &&
+        understood.value &&
+        !!data.value?.preflight?.reviewId,
+);
 const revoking = ref("");
 const reason = ref("");
 const busy = ref("");
@@ -50,6 +59,7 @@ function apply(result: SigningOverview) {
     now.value = Date.now();
     revision.value++;
     understood.value = false;
+    backedUp.value = false;
     resetRevoke();
 }
 async function run(label: string, action: () => Promise<void>) {
@@ -70,9 +80,30 @@ function refresh() {
         apply(await signingOverview()),
     );
 }
+function generate() {
+    const status = data.value;
+    if (!status || status.enabled || status.masterKeySource !== "MISSING")
+        return;
+    return run("正在服务端生成主密钥…", async () => {
+        if (
+            !(await confirmAdmin({
+                title: "生成签名主密钥",
+                message:
+                    "主密钥将保存在服务器的私有文件中，工作台不显示密钥，平台备份也不包含它。生成后请另行备份。此操作不会启用签名或中断供源。",
+                confirmLabel: "确认生成",
+            }))
+        )
+            return;
+        apply(await generateSigningKey());
+        notice.value =
+            "主密钥已生成。请在服务器上单独备份密钥文件，完成后再启用签名。";
+    });
+}
 function initialize() {
     const status = data.value;
-    if (!status || status.enabled || !ready.value || !understood.value) return;
+    const review = status?.preflight;
+    const reviewId = review?.reviewId;
+    if (!status || status.enabled || !canEnable.value || !reviewId) return;
     return run("正在启用独立签名…", async () => {
         if (
             !(await confirmAdmin({
@@ -80,12 +111,16 @@ function initialize() {
                 message:
                     "此操作无法关闭。当前有 " +
                     status.unsignedCount +
-                    " 个未签名制品。启用后，未签名、无效或证书已撤销的包将停止供源，并禁止下载、审批、发布和验收。未签名历史包须逐个核验后签发。",
+                    " 个未签名制品，其中 " +
+                    review.publishedCount +
+                    " 个已发布，" +
+                    review.blockedCount +
+                    " 个按当前来源策略无法补签。启用后立即停止供应未签名包，并禁止下载、审批、发布和验收。",
                 confirmLabel: "确认启用",
             }))
         )
             return;
-        apply(await initializeSigning());
+        apply(await initializeSigning(reviewId));
         notice.value =
             "已启用独立签名。请另存证书指纹，并逐个处理未签名历史包。";
     });
@@ -195,15 +230,71 @@ onMounted(refresh);
                         <dd>{{ data.revokedCount }}</dd>
                     </div>
                 </dl>
-                <p v-if="!data.masterKeyConfigured" class="error">
-                    请先在服务端配置独立的 SPK_SIGNING_MASTER_KEY，值为 64
-                    个十六进制字符。请将该密钥与数据库备份分开保管，勿填入工作台。
-                </p>
+                <div class="key-setup">
+                    <h3>签名主密钥</h3>
+                    <template
+                        v-if="
+                            !data.enabled && data.masterKeySource === 'MISSING'
+                        "
+                    >
+                        <p>
+                            在服务器生成并保存独立的主密钥。此步骤不会启用签名，现有套件照常供源。
+                        </p>
+                        <button
+                            type="button"
+                            :disabled="!!busy"
+                            @click="generate"
+                        >
+                            生成签名主密钥
+                        </button>
+                        <p>
+                            也可由运维人员配置环境变量
+                            <code>SPK_SIGNING_MASTER_KEY</code
+                            >，重启服务后刷新此页。
+                        </p>
+                    </template>
+                    <p
+                        v-else-if="!data.masterKeyConfigured"
+                        class="error"
+                        role="alert"
+                    >
+                        无法读取签名主密钥。请检查服务器上的密钥配置、文件归属和权限。已启用签名的实例需恢复原密钥。
+                    </p>
+                    <template v-else>
+                        <p v-if="data.masterKeySource === 'MANAGED'">
+                            已保存在服务器。请单独备份数据库所在目录下的
+                            <code>.sspks-signing/master.key</code
+                            >，恢复时由平台账号持有，目录权限 0700，文件权限
+                            0600。
+                        </p>
+                        <p v-else-if="data.masterKeySource === 'FILE'">
+                            已从运维指定的密钥文件加载。请单独备份该文件。
+                        </p>
+                        <p v-else>
+                            已从环境变量
+                            <code>SPK_SIGNING_MASTER_KEY</code>
+                            加载。请保留原始大小写并单独备份。
+                        </p>
+                        <p>
+                            平台备份不包含主密钥。请将副本保存在单独的加密存储中，恢复时使用同一份密钥。
+                        </p>
+                    </template>
+                </div>
                 <p v-if="!data.keytoolAvailable" class="error">
                     服务端无法使用 keytool，暂时不能生成或轮换证书。
                 </p>
                 <div v-if="!data.enabled" class="warning">
-                    <h3>启用前请核对历史包</h3>
+                    <h3>历史包预检</h3>
+                    <p v-if="data.preflight">
+                        本地有 {{ data.unsignedCount }} 个未签名制品，其中
+                        {{ data.preflight.publishedCount }}
+                        个已发布。第三方实时外链不受影响。
+                        预检只核对发布记录和来源策略，未读取实际文件。
+                    </p>
+                    <p v-if="data.preflight?.blockedCount" class="error">
+                        {{ data.preflight.blockedCount }}
+                        个制品受来源策略限制，无法直接补签。请在下方查看标记并通过合规流水线重新构建。
+                    </p>
                     <p>
                         开启后，新入库的 SPK
                         将自动签发。未签名、签名无效或证书已撤销的包将停止供源，也不能下载、验收、审批或发布。历史包不会自动补签。
@@ -215,13 +306,20 @@ onMounted(refresh);
                     <label class="choice"
                         ><input
                             type="checkbox"
+                            v-model="backedUp"
+                            :disabled="!data.masterKeyConfigured || !!busy"
+                        />我已单独备份签名主密钥</label
+                    >
+                    <label class="choice"
+                        ><input
+                            type="checkbox"
                             v-model="understood"
                             :disabled="!ready || !!busy"
                         />我已了解历史包将停止供源，启用后无法关闭</label
                     >
                     <button
                         type="button"
-                        :disabled="!!busy || !ready || !understood"
+                        :disabled="!!busy || !canEnable"
                         @click="initialize"
                     >
                         启用独立签名
@@ -393,6 +491,10 @@ onMounted(refresh);
     font-size: 1.55rem;
     font-weight: 700;
     margin: 3px 0 0;
+}
+.key-setup {
+    margin: 16px 0;
+    line-height: 1.55;
 }
 .warning {
     padding: 14px;

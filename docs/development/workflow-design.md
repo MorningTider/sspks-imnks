@@ -88,6 +88,24 @@ sequenceDiagram
 
 [后台轮询入口](../../server/src/main/java/com/morningtider/spk/upstream/scheduling/UpstreamWorkflowRunner.java)启用时，首次执行延迟 5 秒。运行推进、通知投递分别在上一轮完成后等待 3 秒，工作区周期调度和日历调度分别等待 5 秒。四个定时任务共享一个四线程执行器。单轮执行只选一条到期运行，线程数不能用来推导同时构建的任务数。页面改成每两秒刷新也不会加快编排、任务心跳或资源采样。
 
+## 批量登记与监控转换
+
+[批量接入页面](../../web/src/components/MonitorBatch.vue)先校验整份公开清单，再读取已有项目，按仓库地址去重。确认后，[客户端](../../web/src/api/monitorBatch.ts)按行调用以下接口。路径以 `/api/admin/upstream/projects` 为前缀。
+
+| 请求 | 生效范围与失败处理 |
+| --- | --- |
+| `POST /monitor` | 单个事务创建项目和每小时日历，流程只有 `RESOURCE(GIT)`。仓库已登记时返回 `0030083`，工作台跳过该行 |
+| `POST /{id}/candidate` | 立即检测并取得提交。此时项目和调度已保存，检测失败仍保留 |
+| `POST /{id}/analysis?commitSha=…` | 按固定提交分析入口。批量分析不传请求体，Compose 预览可传公开参数数组。客户端核对响应中的提交，失败时用已登记的项目 ID 重新检测 |
+
+批次内各行独立提交。监控节点只输出版本快照，不下载发行附件、构建或发布。当前批次重试只处理未完成的行。重新预览会按现有项目列表去重。
+
+[接入设置](../../web/src/components/ProjectAutomation.vue)使用 `POST /{id}/workflow/initialize`。只有尚无修订的项目或符合 [`isMonitorOnly`](../../server/src/main/java/com/morningtider/spk/upstream/component/UpstreamWorkflowGraph.java) 的检测预设允许初始化。后者须有日历、无额外入口，且去掉画布位置后只有预设的 Git 资源节点。服务端同时核对 `expectedRevision` 和最近检测的 `commitSha`。转换时保留原日历及版本筛选条件。重复初始化或修订冲突返回 `0030080`，候选改变返回 `0030007`。
+
+**审批默认值由调用入口决定。** 工作台转换已有监控时默认发送 `approvalMode: "MANUAL"`，源码构建和成品附件均需明确确认。新项目快速接入默认自动审批。[服务端](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowDefinitions.java)为兼容旧客户端，将省略该字段的请求按 `AUTO` 处理。初始化接口仅支持 `MANUAL` 和 `AUTO`。套件被锁定、受保护或已暂停自动发布时，两种模式都拒绝初始化，返回 `0030084`。
+
+[初始化事务](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/UpstreamWorkflowServiceImpl.java)包含适用的配方审批、保存启用的流程和按 `startNow` 选项首次入队。工作台提交 `startNow: true`。选择人工审批时，首次及后续运行通过校验后停在 `APPROVAL`，节点和运行均为 `WAITING`，制品保持 `DRAFT`。两种审批模式生成的 `PUBLISH` 都只接受审批通过的 `TRUE` 分支。
+
 ## 修订与运行快照
 
 [保存定义](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowDefinitions.java)时，客户端携带的修订与当前记录不符会被拒绝。服务端忽略画布位置比较步骤。仅调整位置、日历或启停定时检查时可以沿用修订，改变步骤语义则生成新修订。多个入口可以共用一份定义，指定入口只能选择无前置依赖的根节点。
@@ -291,9 +309,10 @@ Path(os.environ["SPK_OUTPUTS"]).write_text(json.dumps(outputs), encoding="utf-8"
 
 ## 修改后如何验证
 
-在仓库根目录运行 `bash tools/check.sh server`。重点核对以下回归场景。
+在仓库根目录运行 `bash tools/check.sh server`。接入页面的回归可在 `web/` 目录执行 `node --test tests/monitorBatch.test.mjs tests/upstreamMonitors.test.mjs`。重点核对以下场景。
 
-- [发布与编排集成测试](../../server/src/test/java/com/morningtider/spk/repository/DsmPublishingFlowTest.java)覆盖条件分支、审批拒绝、共享构建取消和检查期间修订变化。
+- [批量登记测试](../../web/tests/monitorBatch.test.mjs)覆盖清单校验、仓库去重、提交错配和失败重试。[接入设置测试](../../web/tests/upstreamMonitors.test.mjs)核对源码和成品两条路径的人工审批默认值、修订与首次入队请求。
+- [发布与编排集成测试](../../server/src/test/java/com/morningtider/spk/repository/DsmPublishingFlowTest.java)覆盖监控转换后等待人工审批、重复初始化、条件分支、审批拒绝、共享构建取消和检查期间修订变化。
 - [自动工具链流转测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/AutomaticToolchainFlowTest.java)覆盖版本兼容复用、变更派生、歧义、手动锁及 Worker 接收的实际步骤。[构建节点测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowBuildsTest.java)用于核对构建提交和输出。
 - [恢复规则测试](../../server/src/test/java/com/morningtider/spk/upstream/component/WorkflowRecoveryTest.java)覆盖补试间隔、次数与禁止重放的副作用。
 - [自动验证测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowVerificationTest.java)和[设备验收测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowAcceptanceTest.java)覆盖证据失效、不同草稿隔离、多架构部分失败和取消。设备测试使用隔离替身，真实 DSM 行为仍需现场验收。

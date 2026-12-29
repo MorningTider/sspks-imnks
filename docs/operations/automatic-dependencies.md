@@ -13,7 +13,7 @@
 | 步骤 | 工作目录中的输入 | 准备结果和约束 |
 | --- | --- | --- |
 | npm | `npm-shrinkwrap.json`、`package-lock.json` | v2 或 v3。npm 压缩包必须声明 HTTPS 地址和 SHA-256、384 或 512 的 SRI 摘要。按 npm 内容缓存布局写入，执行 `npm ci --offline`。 |
-| pnpm | `pnpm-lock.yaml` | v9 标准 `packages` 映射。读取分开声明工具和应用的多段锁文件，跳过明确不支持目标 Linux 架构的包，同一坐标出现矛盾的摘要或平台声明会停止。要求固定版本和 `resolution: {integrity: …}`。支持格式化工具换行的花括号写法和只含一个 integrity 的缩进块，拒绝重复声明及额外下载地址。核对公开版本的摘要和发布时间。容器内用本机回环只提供选中的版本、时间及压缩包，保留冻结安装和发布时间检查。自定义 tarball、Git 引用和特殊 YAML 写法需用归档。 |
+| pnpm | `pnpm-lock.yaml` | 锁文件格式 6.0、9.0 的标准 `packages` 映射。6.0 支持带精确版本的同级依赖组合，每种组合都要提供相同的文件摘要。读取分开声明工具和应用的多段锁文件，跳过明确不支持目标 Linux 架构的包，同一坐标出现矛盾的摘要或平台声明会停止。要求固定版本和 `resolution: {integrity: …}`。支持格式化工具换行的花括号写法和只含一个 integrity 的缩进块，拒绝重复声明及额外下载地址。核对公开版本的摘要和发布时间。容器内用本机回环只提供选中的版本、时间及压缩包，保留冻结安装和发布时间检查。自定义 tarball、Git 引用和特殊 YAML 写法需用归档。 |
 | Yarn | `yarn.lock` | 支持 Classic v1 和强 SRI 摘要。Yarn 公共域名的同路径文件从 npm 获取，写入离线镜像。Berry 需用归档，私有地址见[依赖源协议](dependency-sources.md#来源协议)。 |
 | Python | `uv.lock`、`requirements.lock`、`requirements.txt`、`pyproject.toml` | 优先采用 uv v1 或带 SHA-256 的精确需求。存在 `pyproject.toml` 时另行读取构建声明，容器内通过 pip 离线安装构建后端。没有锁文件时可解析静态运行时依赖。 |
 | pip | `requirements.lock`、`requirements.txt`、`uv.lock` | 同样校验 wheel。默认构建命令读取 requirements 文件。只有 uv 锁文件的项目请用 Python 模板。动态范围、环境标记、源码包和 VCS 依赖需转成目标平台的精确需求或用归档。 |

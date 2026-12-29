@@ -10324,27 +10324,7 @@ class DsmPublishingFlowTest {
         assertEquals("QUEUED", queued.state());
         assertEquals(config.revision(), queued.revision());
         assertEquals(detected.ref(), queued.ref());
-        Object downloader = ReflectionTestUtils.getField(assetImports,
-            "downloader");
-        ReflectionTestUtils.setField(assetImports,
-            "downloader",
-            new GithubAssetDownloader() {
-                @Override
-                public void download(UpstreamAssetDto asset,
-                    Path target) throws IOException {
-                    assertEquals(OFFICIAL_FILE, asset.name());
-                    Files.write(target, bytes);
-                }
-            });
-        try {
-            for (int index = 0; index < 4; index++) {
-                workflowService.executeNext();
-            }
-        } finally {
-            ReflectionTestUtils.setField(assetImports,
-                "downloader",
-                downloader);
-        }
+        runReleaseSteps(bytes);
         UpstreamWorkflowDto.Run published = workflowService.readRun(project,
             queued.id());
         assertEquals("SUCCEEDED", published.state());
@@ -10489,6 +10469,73 @@ class DsmPublishingFlowTest {
                 Integer.class,
                 project));
         assertNoSetupRecipes(project);
+    }
+
+    private void runReleaseSteps(byte[] bytes) {
+        Object downloader = ReflectionTestUtils.getField(assetImports,
+            "downloader");
+        ReflectionTestUtils.setField(assetImports,
+            "downloader",
+            new GithubAssetDownloader() {
+                @Override
+                public void download(UpstreamAssetDto asset,
+                    Path target) throws IOException {
+                    assertEquals(OFFICIAL_FILE, asset.name());
+                    Files.write(target, bytes);
+                }
+            });
+        try {
+            for (int index = 0; index < 4; index++) {
+                workflowService.executeNext();
+            }
+        } finally {
+            ReflectionTestUtils.setField(assetImports,
+                "downloader",
+                downloader);
+        }
+    }
+
+    @Test
+    @Transactional
+    void monitorCanRequireManualApprovalBeforePublication() throws Exception {
+        String project = createSetupMonitor(OFFICIAL_PATTERN);
+        byte[] bytes = spk("4.10.3.0-1", "DemoServer");
+        String digest =
+            "sha256:" +
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        setupVerificationTarget();
+        checkSetupRelease(project, digest, bytes.length, OFFICIAL_FILE);
+        UpstreamWorkflowDto monitor = workflowService.configuration(project);
+        String path =
+            "/api/admin/upstream/projects/" + project + "/workflow/initialize";
+        ObjectNode setup = (ObjectNode) objectMapper.readTree(officialSetup(monitor.revision(), digest, OFFICIAL_PATTERN));
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(setup.put("approvalMode", "AI").toString())).andExpect(status().isBadRequest());
+        assertEquals(monitor, workflowService.configuration(project));
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(setup.put("approvalMode", "MANUAL").toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.scheduled").value(true))
+            .andExpect(jsonPath("$.data.steps[2].settings.approval.mode").value("MANUAL"))
+            .andExpect(jsonPath("$.data.steps[3].kind").value("PUBLISH"));
+        assertEquals(monitor.calendar(),
+            workflowService.configuration(project).calendar());
+        mvc.perform(authenticatedPost(path, session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(setup.put("approvalMode", "AUTO").toString())).andExpect(status().isConflict());
+        assertEquals(1, workflowService.recent(project).size());
+        runReleaseSteps(bytes);
+        UpstreamWorkflowDto.Run pending = workflowService
+            .recent(project)
+            .getFirst();
+        assertEquals("WAITING", pending.state());
+        assertEquals("WAITING", pending.nodes().get(2).state());
+        assertEquals("DRAFT",
+            packageStore.find(pending.artifactId(), false).getState());
     }
 
     @Test

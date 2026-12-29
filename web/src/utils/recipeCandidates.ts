@@ -6,7 +6,7 @@ import {
     type ContainerInsight,
     type RecipeInputs,
 } from "./containerRecipes";
-import { request } from "../api/request";
+import { analyzeCommit } from "../api/buildTasks";
 import type { ToolRequirement } from "../api/toolchainResolution";
 import type { OnboardingRule, WorkflowScript } from "../api/upstreamWorkflow";
 
@@ -226,23 +226,11 @@ export async function analyzeCandidate(
     commit: string,
     options: RecipeInputs = {},
 ) {
-    const layout = await request<RepositoryLayout>(
-        "/api/admin/upstream/projects/" +
-            encodeURIComponent(id) +
-            "/analysis?" +
-            new URLSearchParams({ commitSha: commit }),
-        {
-            method: "POST",
-            ...(options.parameters?.length
-                ? {
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify(options.parameters),
-                  }
-                : {}),
-        },
+    const layout = await analyzeCommit<RepositoryLayout>(
+        id,
+        commit,
+        options.parameters,
     );
-    if (!layout || layout.commitSha !== commit)
-        throw new Error("固定提交已变化，请重新获取候选。");
     return {
         layout,
         items: candidates(layout, options),

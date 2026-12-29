@@ -87,6 +87,13 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(result, ({}, []))
         self.assertEqual([], self.gate.calls)
 
+    def test_fresh_install_has_disposable_services_without_upgrade_checkpoints(self):
+        with services.dependencies(self.gate, RUNNER, SAMPLE[:1], snapshots=False) as (env, records):
+            self.assertIn("POSTGRES_URL", env)
+            self.assertNotIn("SSPKS_CHECKPOINT", env)
+            self.assertEqual(["services.postgres"], [row["id"] for row in records])
+        self.assertEqual(self.gate.created, self.gate.deleted)
+
     def test_resolves_official_image_ids_and_disposes_in_reverse_order(self):
         with services.dependencies(self.gate, RUNNER, SAMPLE) as (env, records):
             self.assertEqual([row["id"] for row in records], ["services." + s["kind"] for s in SAMPLE])

@@ -123,6 +123,36 @@ class BackupTest(unittest.TestCase):
         self.create(fail=True)
         self.assertTrue(root.exists())
 
+    def test_signing_key_file_is_private_and_not_part_of_backup_or_drill(self):
+        self.sign("synthetic")
+        value = self.env.pop("SPK_SIGNING_MASTER_KEY")
+        folder = self.data.parent.resolve() / ".sspks-signing"
+        folder.mkdir(mode=0o700)
+        key = folder / "master.key"
+        key.write_text(value, encoding="ascii")
+        key.chmod(0o600)
+        # 仅 create 可按实时数据库路径发现密钥。恢复必须有单独的受信来源。
+        self.data = self.data.resolve()
+        report = self.create()
+        root = self.archive / report["name"]
+        self.assertFalse((root / folder.name).exists())
+        for file in root.rglob("*"):
+            if file.is_file():
+                self.assertNotIn(value.encode(), file.read_bytes())
+                self.assertNotIn(str(key).encode(), file.read_bytes())
+        options = ("--backup", root, "--output", self.output, "--digest", report["manifestSha256"])
+        self.command("preview", *options, fail=True)
+        self.env["SPK_SIGNING_MASTER_KEY_FILE"] = str(key)
+        self.command("preview", *options)
+        self.env["SPK_SIGNING_MASTER_KEY"] = value.lower()
+        self.command("preview", *options, fail=True)
+        del self.env["SPK_SIGNING_MASTER_KEY"]
+        key.chmod(0o644)
+        self.create(fail=True)
+        key.chmod(0o600)
+        self.command("drill", *options, "--admin", "tester")
+        self.assertFalse((self.output / folder.name).exists())
+
     def test_wal_credentials_and_isolated_drill(self):
         self.db.execute("INSERT INTO upstream_git_credentials(id,name,origin,username,encrypted_secret) "
                         "VALUES('c','sample','https://example.invalid','test',?)",

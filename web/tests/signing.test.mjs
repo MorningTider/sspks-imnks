@@ -40,6 +40,8 @@ const retired = {
 const initial = {
     enabled: false,
     masterKeyConfigured: true,
+    masterKeySource: "ENVIRONMENT",
+    preflight: { publishedCount: 2, blockedCount: 1, reviewId: "review-key" },
     keytoolAvailable: true,
     unsignedCount: 7,
     validCount: 0,
@@ -141,6 +143,49 @@ test("签名列表和详情的记录不能代替实际 SPK 文件核验", async 
     );
     assert.throws(() => checkRecord(row, row.artifactId, "1".repeat(64)));
 });
+test("生成主密钥不接收密钥值或路径，正式启用需要另行确认", async (t) => {
+    const calls = api(t, () => ({ ...initial, masterKeySource: "MANAGED" }));
+    const { state, render } = await view(admin);
+    for (const status of [
+        initial,
+        enabled,
+        { ...initial, masterKeyConfigured: false, masterKeySource: "INVALID" },
+        { ...enabled, masterKeyConfigured: false, masterKeySource: "MISSING" },
+    ]) {
+        state.apply(status);
+        await state.generate();
+        assert.doesNotMatch(await render(), /生成签名主密钥/);
+    }
+    state.apply({
+        ...initial,
+        masterKeyConfigured: false,
+        masterKeySource: "MISSING",
+    });
+    assert.match(await render(), /生成签名主密钥/);
+    const cancel = state.generate();
+    assert.match(confirm.pendingConfirmation.value.message, /不会启用签名/);
+    confirm.finishAdminConfirmation(false);
+    await cancel;
+    assert.equal(calls.length, 0);
+    const start = state.generate();
+    confirm.finishAdminConfirmation(true);
+    await start;
+    const page = await render();
+    assert.match(page, /\.sspks-signing\/master\.key/);
+    assert.match(page, /1 个制品受来源策略限制/);
+    assert.match(page, /2 个已发布/);
+    assert.doesNotMatch(page, /生成签名主密钥/);
+    state.understood.value = true;
+    await state.initialize();
+    assert.deepEqual(calls, [
+        {
+            url: base + "/master-key",
+            body: { confirmed: true },
+            method: "POST",
+        },
+    ]);
+    assert.equal(state.backedUp.value, false);
+});
 test("启用需有效环境、风险知悉及二次确认，取消不写入", async (t) => {
     const calls = api(t, () => enabled);
     const { state, render } = await view(admin);
@@ -155,6 +200,9 @@ test("启用需有效环境、风险知悉及二次确认，取消不写入", as
     assert.equal(calls.length, 0);
     state.apply(initial);
     state.understood.value = true;
+    await state.initialize();
+    assert.equal(calls.length, 0);
+    state.backedUp.value = true;
     const cancel = state.initialize();
     assert.match(confirm.pendingConfirmation.value.message, /7 个未签名/);
     confirm.finishAdminConfirmation(false);
@@ -166,7 +214,11 @@ test("启用需有效环境、风险知悉及二次确认，取消不写入", as
     assert.deepEqual(calls, [
         {
             url: base + "/initialize",
-            body: { confirmed: true },
+            body: {
+                confirmed: true,
+                backupConfirmed: true,
+                reviewId: "review-key",
+            },
             method: "POST",
         },
     ]);

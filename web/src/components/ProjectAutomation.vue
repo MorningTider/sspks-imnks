@@ -66,7 +66,7 @@ const props = withDefaults(
 );
 const emit = defineEmits<{
     close: [];
-    saved: [];
+    saved: [manual: boolean];
     configure: [];
     acceptance: [];
 }>();
@@ -86,6 +86,10 @@ const revisionVersion = computed(() =>
 );
 const blocked = ref(false);
 const expectedRevision = ref<string>();
+const manualApproval = ref(false);
+const flowName = computed(() =>
+    manualApproval.value ? "人工审批流水线" : "自动发布流水线",
+);
 const confirmed = ref(false);
 const schedule = ref("");
 const spks = ref<ReleaseAsset[]>([]);
@@ -377,6 +381,7 @@ async function load(quick = false) {
             blocked.value = true;
             return;
         }
+        manualApproval.value = !!workflow.monitorOnly;
         if (workflow.monitorOnly) {
             if (!workflow.revision)
                 throw new Error("请重新读取现有流水线的修订。");
@@ -813,6 +818,9 @@ async function initialize(release?: ReleaseSetup) {
                 : undefined,
             commitSha: commit.value,
             startNow: true,
+            approvalMode: manualApproval.value
+                ? ("MANUAL" as const)
+                : undefined,
             expectedRevision: expectedRevision.value,
             minute: expectedRevision.value ? undefined : props.minute,
         };
@@ -831,7 +839,7 @@ async function initialize(release?: ReleaseSetup) {
         const result = await initializeWorkflow(props.project.id, setup);
         if (!result?.scheduled || !result.revision)
             throw new Error("没有收到调度启用结果，请刷新后核对。");
-        emit("saved");
+        emit("saved", manualApproval.value);
     } catch (e) {
         error.value = e instanceof Error ? e.message : "创建失败。";
     } finally {
@@ -861,9 +869,26 @@ onMounted(() => load(props.quick));
                 <p v-if="expectedRevision">
                     当前项目只检查版本。确认后将沿用原检查时间（{{
                         schedule
-                    }}），启用自动发布，并将首次运行立即加入队列。
+                    }}），并将首次运行立即加入队列。
                 </p>
                 <p v-else>{{ schedule }}检查上游，发现新版本时运行流水线。</p>
+                <label>
+                    发布审批
+                    <select
+                        v-model="manualApproval"
+                        :disabled="busy"
+                        @change="confirmed = false"
+                    >
+                        <option :value="true">人工审批</option>
+                        <option :value="false">自动审批</option>
+                    </select>
+                    <small v-if="manualApproval"
+                        >首次和后续版本通过校验后，都要由审批人确认才能发布到套件源。</small
+                    >
+                    <small v-else
+                        >每次校验和自动审批通过后，立即发布到套件源。</small
+                    >
+                </label>
                 <label v-if="profiles.length">
                     校验目标
                     <select
@@ -916,7 +941,8 @@ onMounted(() => load(props.quick));
             </template>
             <ReleaseSpkSetup
                 v-if="releaseMode"
-                :key="profileKey"
+                :key="profileKey + String(manualApproval)"
+                :manual-approval="manualApproval"
                 :assets="spks"
                 :tag="version"
                 :saved-pattern="project.releaseAssetSuffix"
@@ -1293,7 +1319,9 @@ onMounted(() => load(props.quick));
                             <pre>{{ info }}</pre>
                         </details>
                         <p>
-                            首次运行立即入队。流水线依次执行构建、组包、自动验收、自动审批和发布。发布保护仍生效。
+                            首次运行立即入队。流水线依次执行构建、组包和自动验收，通过{{
+                                manualApproval ? "人工" : "自动"
+                            }}审批后发布。发布保护仍生效。
                         </p>
                         <template v-if="managedTool(item.template)">
                             <p>
@@ -1324,13 +1352,17 @@ onMounted(() => load(props.quick));
                                     expectedRevision
                                         ? "将当前版本检查升级为"
                                         : "启用"
-                                }}自动发布流水线。</span
+                                }}{{ flowName }}。</span
                             >
                             <span v-else-if="review?.issues.length"
-                                >我已核对待确认项、配方、运行依赖和再分发权限，确认启用自动发布流水线。</span
+                                >我已核对待确认项、配方、运行依赖和再分发权限，确认启用{{
+                                    flowName
+                                }}。</span
                             >
                             <span v-else
-                                >我已核对配方和再分发权限，确认将当前版本检查升级为自动发布流水线。</span
+                                >我已核对配方和再分发权限，确认将当前版本检查升级为{{
+                                    flowName
+                                }}。</span
                             >
                         </label>
                         <button
@@ -1348,7 +1380,11 @@ onMounted(() => load(props.quick));
                                     !fixedImage.test(localEnvironment.image))
                             "
                         >
-                            启用自动发布并立即构建
+                            {{
+                                manualApproval
+                                    ? "启用人工审批并立即构建"
+                                    : "启用自动发布并立即构建"
+                            }}
                         </button>
                     </template>
                 </fieldset>

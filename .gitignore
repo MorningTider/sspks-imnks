@@ -9,6 +9,7 @@
 *.sqlite-shm
 *.log
 /.env
+.sspks-signing/
 
 # Local review and detailed notes (deployment guidance lives in README).
 /INDEX_UPDATE.md

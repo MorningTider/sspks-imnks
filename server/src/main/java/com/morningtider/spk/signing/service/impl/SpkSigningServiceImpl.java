@@ -3,6 +3,8 @@ package com.morningtider.spk.signing.service.impl;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
+import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.signing.component.ArtifactManifest;
@@ -12,8 +14,10 @@ import com.morningtider.spk.signing.dto.SigningDto.Artifact;
 import com.morningtider.spk.signing.dto.SigningDto.Certificate;
 import com.morningtider.spk.signing.dto.SigningDto.CertificateFile;
 import com.morningtider.spk.signing.dto.SigningDto.Detached;
+import com.morningtider.spk.signing.dto.SigningDto.MasterKeySource;
 import com.morningtider.spk.signing.dto.SigningDto.Overview;
 import com.morningtider.spk.signing.dto.SigningDto.Page;
+import com.morningtider.spk.signing.dto.SigningDto.Preflight;
 import com.morningtider.spk.signing.entity.SigningCertificateDo;
 import com.morningtider.spk.signing.entity.SigningItemDo;
 import com.morningtider.spk.signing.exception.SigningErrorCode;
@@ -67,11 +71,26 @@ public class SpkSigningServiceImpl implements SpkSigningService {
     }
 
     @Override
-    public Overview initialize(String actor, boolean confirmed) {
+    @Transactional
+    public Overview generateMasterKey(String actor, boolean confirmed) {
         confirm(actor, confirmed);
         if (enabled()) throw changed();
+        keys.generateMasterKey();
+        return overview();
+    }
+
+    @Override
+    public Overview initialize(String actor,
+        boolean confirmed,
+        boolean backupConfirmed,
+        String reviewId) {
+        confirm(actor, confirmed);
+        if (enabled()) throw changed();
+        if (!backupConfirmed || reviewId == null || reviewId.isBlank()) throw new SigningException(SigningErrorCode.BACKUP);
         Generated first = keys.create(actor);
         transactions.executeWithoutResult(tx -> {
+            if (enabled() ||
+                !reviewId.equals(preflight(records.items(), true).reviewId())) throw changed();
             if (records.initialize(first.certificate().createdAt()) != 1) throw changed();
             if (records.insertCertificate(first.certificate(),
                     first.sealed()) != 1) throw changed();
@@ -244,6 +263,44 @@ public class SpkSigningServiceImpl implements SpkSigningService {
             .requireOriginAllowed(SpkArtifactDto.from(artifact), null);
     }
 
+    private boolean sourceBlocked(SpkArtifactDo artifact) {
+        try {
+            sources
+                .getObject()
+                .requireOriginAllowed(SpkArtifactDto.from(artifact), null);
+            return false;
+        } catch (ArtifactException failure) {
+            if (!ArtifactErrorCode.SPK_SOURCE_BLOCKED.getCode().equals(failure.getErrorCode())) throw failure;
+            return true;
+        }
+    }
+
+    // 与历史补签共用来源检查。预检不在读事务中遍历磁盘，真实字节由逐件核验及补签重新读取。
+    private Preflight preflight(List<SigningItemDo> rows, boolean configured) {
+        int published = 0;
+        int blocked = 0;
+        StringBuilder snapshot = new StringBuilder();
+        for (SigningItemDo row : rows) {
+            SpkArtifactDo artifact = artifacts.selectById(row.artifactId());
+            if (artifact == null) throw changed();
+            boolean denied = sourceBlocked(artifact);
+            if (denied) blocked++;
+            if ("PUBLISHED".equals(artifact.getState())) published++;
+            snapshot
+                .append(row.artifactId())
+                .append(':')
+                .append(row.sha256())
+                .append(':')
+                .append(artifact.getState())
+                .append(':')
+                .append(denied)
+                .append('\n');
+        }
+        return new Preflight(published,
+            blocked,
+            configured ? keys.reviewId(snapshot.toString()) : null);
+    }
+
     @Override
     @Transactional
     public Artifact sign(SpkFileVerification file,
@@ -321,7 +378,8 @@ public class SpkSigningServiceImpl implements SpkSigningService {
         Catalog catalog = new Catalog();
         Map<String, Long> totals = new HashMap<>();
         Map<String, Long> usage = new HashMap<>();
-        for (SigningItemDo row : records.items()) {
+        List<SigningItemDo> rows = records.items();
+        for (SigningItemDo row : rows) {
             totals.merge(catalog.statusOf(row), 1L, Long::sum);
             if (row.certificateId() != null) usage.merge(row.certificateId(),
                 1L,
@@ -343,8 +401,14 @@ public class SpkSigningServiceImpl implements SpkSigningService {
                     c.reason(),
                     usage.getOrDefault(c.id(), 0L)))
             .toList();
+        MasterKeySource source = keys.source();
+        boolean configured =
+            source != MasterKeySource.INVALID &&
+            source != MasterKeySource.MISSING;
         return new Overview(catalog.required,
-            keys.configured(),
+            configured,
+            source,
+            catalog.required ? null : preflight(rows, configured),
             keys.keytoolAvailable(),
             catalog.activeId(),
             certificates,
@@ -403,7 +467,11 @@ public class SpkSigningServiceImpl implements SpkSigningService {
             SigningCertificateDo cert = byId.get(row.certificateId());
             boolean mismatch = "MISMATCH".equals(integrity);
             String status = mismatch ? "INVALID" : statusOf(row);
+            boolean sourceDenied =
+                (!required || "UNSIGNED".equals(status)) &&
+                sourceBlocked(artifacts.selectById(row.artifactId()));
             boolean canSign =
+                !sourceDenied &&
                 required &&
                 active != null &&
                 active.expiresAt() >= System.currentTimeMillis() &&
@@ -437,6 +505,7 @@ public class SpkSigningServiceImpl implements SpkSigningService {
                 row.sizeBytes(),
                 integrity,
                 canSign,
+                sourceDenied,
                 cert == null ? null : cert.status());
         }
     }

@@ -587,6 +587,7 @@ export interface ReleaseSetup {
 }
 
 type WorkflowSetup = {
+    approvalMode?: "MANUAL" | "AUTO";
     target?: InventoryProfile;
     commitSha: string;
     startNow: boolean;

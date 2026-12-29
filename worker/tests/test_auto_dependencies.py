@@ -234,6 +234,27 @@ class AutoDependenciesTest(unittest.TestCase):
         with self.assertRaisesRegex(DependencyArchiveError,"locked SHA-256"):
             self.stage("cmake",toolchainLock=lock)
 
+    def test_pnpm_v6_scoped_keys_and_peer_variants_use_the_same_integrity(self):
+        resolution = "    resolution: {integrity: " + sri(self.tarball) + "}\n"
+        lock = "lockfileVersion: '6.0'\npackages:\n"
+        for key in ("/example@1.0.0", "/example@1.0.0(@scope/peer@1.2.3)(other@2.0.0-rc.1)"):
+            lock += "  " + key + ":\n" + resolution
+        self.pnpm()
+        self.add("pnpm-lock.yaml", lock)
+        root = self.stage("pnpm")
+        self.assertEqual((root / ("registry" + self.resource)).read_bytes(), self.tarball)
+        scoped = lock.replace("/example@", "/@org/other@")
+        self.assertEqual(list(auto.pnpm_packages(scoped)), [("@org/other", "1.0.0")])
+        for invalid in [lock.replace("6.0", "9.0"), lock.replace("6.0", "8.0"),
+                        lock.replace("packages:", "lockfileVersion: '9.0'\npackages:"),
+                        lock.replace("(@scope/peer@1.2.3)", "(file:local)"),
+                        lock.replace("(@scope/peer@1.2.3)", "(@scope/peer@latest)"),
+                        lock.replace(sri(self.tarball), sri(b"changed"), 1),
+                        lock.replace("integrity:", "tarball: elsewhere, integrity:", 1),
+                        lock.removesuffix(resolution)]:
+            with self.subTest(invalid=invalid), self.assertRaises(DependencyArchiveError):
+                auto.pnpm_packages(invalid)
+
     def test_pnpm_prettier_flow_and_block_integrity_resolution(self):
         lock = self.pnpm()
         checksum = sri(self.tarball)

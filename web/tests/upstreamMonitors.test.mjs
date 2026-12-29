@@ -279,7 +279,7 @@ test("旧监控用原前缀和时间，明确确认后才提交当前修订及�
     assert.match(html, /每小时第 37 分/);
     assert.match(html, /synology-/);
     assert.match(html, /首次运行立即加入队列/);
-    assert.match(html, /确认将当前版本检查升级为自动发布流水线/);
+    assert.match(html, /人工审批/);
     assert.match(html, /<button type="submit" disabled/);
     await state.initialize();
     assert.equal(calls.length, 5);
@@ -292,6 +292,7 @@ test("旧监控用原前缀和时间，明确确认后才提交当前修订及�
     assert.equal(url, setupPath);
     assert.equal(method, "POST");
     assert.equal(body.expectedRevision, monitor.revision);
+    assert.equal(body.approvalMode, "MANUAL");
     assert.equal(body.startNow, true);
     assert.equal(body.commitSha, tagCandidate.commitSha);
     assert.match(body.recipe.packageInfo, /version="1\.2\.3"/);
@@ -454,6 +455,7 @@ test("已有指定规则的 Release 监控沿用规则和修订，完全跳过�
             startNow: true,
             commitSha: candidate.commitSha,
             expectedRevision: monitor.revision,
+            approvalMode: "MANUAL",
             target: inventoryArm,
             release: {
                 packageId: "MyApp",

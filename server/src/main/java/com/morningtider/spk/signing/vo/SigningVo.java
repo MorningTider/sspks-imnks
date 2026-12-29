@@ -7,8 +7,13 @@ public final class SigningVo {
 
     private SigningVo() {}
 
+    /** 只请求服务端自行生成，不接受调用方传入的密钥或路径。 */
+    public record Generate(boolean confirmed) {}
+
     /** 首次开启后，历史包必须补签才能供源。 */
-    public record Initialize(boolean confirmed) {}
+    public record Initialize(boolean confirmed,
+        boolean backupConfirmed,
+        String reviewId) {}
 
     /** 管理员核对操作的证书标识。 */
     public record Change(String certificateId,

@@ -32,7 +32,13 @@ public enum SigningErrorCode implements ServiceCode {
         HttpStatus.BAD_REQUEST,
         "请明确确认操作，撤销时需填写不超过 200 个字符的原因"),
     MISSING("0200009", HttpStatus.NOT_FOUND, "未找到指定证书或制品"),
-    PAGE("0200010", HttpStatus.BAD_REQUEST, "请检查签名状态筛选和分页范围");
+    PAGE("0200010", HttpStatus.BAD_REQUEST, "请检查签名状态筛选和分页范围"),
+    KEY_STORAGE("0200011",
+        HttpStatus.CONFLICT,
+        "无法安全保存主密钥，请检查数据库所在目录、文件权限和磁盘空间，刷新后再试"),
+    BACKUP("0200012",
+        HttpStatus.BAD_REQUEST,
+        "请确认已单独备份主密钥并核对历史包");
 
     private final String code;
     private final HttpStatus status;

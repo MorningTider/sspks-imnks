@@ -281,6 +281,8 @@ class VerificationTool {
         for (JsonNode required : policy.path("required")) {
             if (!passed.contains(required.asText())) return false;
         }
+        // 卸载只能在候选包全新安装并完成首次启停后验收，升级基线的安装记录不能代替。
+        if (passed.contains("uninstall") && !passed.contains("install")) return false;
         if (("REQUIRED".equals(policy.path("mode").asText()) ||
                 !policy.path("entrypoint").isEmpty()) &&
             !passed.contains("process")) return false;

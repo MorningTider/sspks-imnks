@@ -134,6 +134,90 @@ mv "$SYNOPKG_PKGVAR/staged" "$SYNOPKG_PKGVAR/upgraded"
     def execute(self):
         return {item["id"]: item for item in runtime.run(self.plan, self.state)}
 
+    def configure_candidate(self):
+        self.plan.update(required=["uninstall"], packageId="fresh-app", entrypoint=["bin/serve"])
+        (self.target / "bin").mkdir()
+        (self.target / "bin/version").write_text("2-1")
+        executable(self.target / "bin/serve", f"#!{sys.executable} -B\n" + APP.replace(
+            'assert (data / "upgraded").read_text() == "1-1"', 'assert not (data / "upgraded").exists()'))
+        executable(self.scripts / "preinst", """#!/bin/sh
+set -eu
+test "$SYNOPKG_PKG_STATUS" = INSTALL
+test "$SYNOPKG_PKGVER" = "2-1"
+test -z "${SYNOPKG_OLD_PKGVER-}"
+test ! -e "$SYNOPKG_PKGVAR/catalog.db"
+test ! -e "$SYNOPKG_PKGVAR/upgraded"
+touch "$SYNOPKG_PKGVAR/started"
+""")
+        executable(self.scripts / "postinst", """#!/bin/sh
+set -eu
+test -f "$SYNOPKG_PKGVAR/started"
+mkdir "$SYNOPKG_PKGVAR/config"
+printf enabled >"$SYNOPKG_PKGVAR/config/app.ini"
+""")
+        executable(self.scripts / "preuninst", """#!/bin/sh
+set -eu
+test "$SYNOPKG_PKG_STATUS" = UNINSTALL
+test -s "$SYNOPKG_PKGVAR/catalog.db"
+touch "$SYNOPKG_PKGVAR/removing"
+""")
+        executable(self.scripts / "postuninst", """#!/bin/sh
+set -eu
+test -f "$SYNOPKG_PKGVAR/removing"
+touch "$SYNOPKG_PKGVAR/removed"
+""")
+
+    def candidate(self):
+        rows = runtime.run(self.plan, self.state, candidate=True)
+        checked, retry = sandbox.decode(json.dumps(rows), self.plan, candidate=True)
+        self.assertFalse(runtime.listening(self.plan["port"]))
+        return {row["id"]: row for row in checked}, retry
+
+    def test_uninstall_implies_clean_candidate_install_and_stop(self):
+        self.configure_candidate()
+        rows, retry = self.candidate()
+        self.assertEqual({"install": "PASSED", "uninstall": "PASSED"},
+                         {key: row["status"] for key, row in rows.items()})
+        self.assertTrue((self.state / "data/removed").exists())
+        self.assertIsNone(retry)
+        with self.assertRaisesRegex(ValueError, "incomplete-report"):
+            sandbox.decode(json.dumps([rows["uninstall"]]), self.plan, candidate=True)
+
+    def test_install_only_never_runs_uninstall(self):
+        self.configure_candidate()
+        self.plan.update(required=["install"])
+        rows, _ = self.candidate()
+        self.assertEqual(["install"], list(rows))
+        self.assertEqual("PASSED", rows["install"]["status"])
+        self.assertFalse((self.state / "data/removing").exists())
+
+    def test_missing_hook_is_uncovered_and_cannot_pass(self):
+        self.configure_candidate()
+        (self.scripts / "postuninst").unlink()
+        rows, retry = self.candidate()
+        self.assertEqual("PASSED", rows["install"]["status"])
+        self.assertEqual("UNCOVERED", rows["uninstall"]["status"])
+        self.assertIn("postuninst", rows["uninstall"]["detail"])
+        self.assertIsNone(retry)
+
+    def test_failed_install_skips_uninstall(self):
+        self.configure_candidate()
+        executable(self.scripts / "postinst", "#!/bin/sh\nexit 1\n")
+        rows, retry = self.candidate()
+        self.assertEqual("FAILED", rows["install"]["status"])
+        self.assertEqual("SKIPPED", rows["uninstall"]["status"])
+        self.assertIsNone(retry)
+
+    def test_uninstall_protection_is_a_non_retryable_failure(self):
+        self.configure_candidate()
+        executable(self.scripts / "preuninst", "#!/bin/sh\necho private-content >&2\nexit 1\n")
+        rows, retry = self.candidate()
+        self.assertEqual("PASSED", rows["install"]["status"])
+        self.assertEqual("FAILED", rows["uninstall"]["status"])
+        self.assertFalse((self.state / "data/removed").exists())
+        self.assertNotIn("private-content", json.dumps(rows))
+        self.assertIsNone(retry)
+
     def test_service_migrates_samples_and_restores_old_database(self):
         rows = self.execute()
         self.assertEqual(len(rows), len(runtime.SUCCESS) + 5)

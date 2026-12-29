@@ -22,6 +22,12 @@ PREVIOUS, TARGET = Path("/previous"), Path("/target")
 PHASES = ("SEED", "VERIFY", "AFTER", "RESTART", "RESTORE")
 STAGE_LABELS = {
     "INSTALL": "模拟安装",
+    "PREINST": "候选包安装前脚本",
+    "POSTINST": "候选包安装后脚本",
+    "FIRST_START": "候选包首次启动",
+    "FIRST_STOP": "候选包首次停止",
+    "PREUNINST": "候选包卸载前脚本",
+    "POSTUNINST": "候选包卸载后脚本",
     "SEED": "升级前",
     "BACKUP": "备份",
     "UPGRADE": "执行升级脚本",
@@ -47,7 +53,17 @@ SUCCESS = {
     "backup": "临时数据目录备份已还原，内容摘要和旧版启动检查通过",
     "api": "已执行全部声明的接口检查",
 }
+CANDIDATE_SUCCESS = {
+    "install": "候选包已在独立容器中执行安装前后脚本，首次启动、就绪与停止检查通过",
+    "uninstall": "候选包卸载前后脚本均执行成功，未残留服务进程或指定端口监听",
+}
+MISSING_HOOKS = {
+    "install": "候选包缺少 preinst 或 postinst，无法验证全新安装",
+    "uninstall": "候选包缺少 preuninst 或 postuninst，无法验证卸载",
+}
 FAILURE = {
+    "install": "安装脚本、首次启动、就绪或停止检查失败",
+    "uninstall": "卸载保护已阻止操作、卸载脚本失败或服务仍在运行",
     "process": "应用安装、进程状态或启停检查失败",
     "tcp": "本机端口未按预期监听或释放",
     "http": "健康接口未在启动时限内直接返回 HTTP 2xx。请核对路径、端口及登录跳转",
@@ -58,6 +74,13 @@ FAILURE = {
     "backup": "数据目录不适合备份或还原内容不一致",
     "api": "接口步骤配置、请求或响应断言未通过",
 }
+
+
+def candidate_checks(plan):
+    required = plan.get("required", [])
+    if "uninstall" in required:
+        return ("install", "uninstall")
+    return ("install",) if "install" in required else ()
 
 
 def require(condition):
@@ -351,7 +374,7 @@ class Service:
     def hook(self, root, name, status, action=None, scripts=None):
         script = Path(str(scripts or root) + "-scripts") / name
         if not os.path.lexists(script) and action is None:
-            return
+            return False
         require(script.is_file() and not script.is_symlink())
         args = [str(script)] + ([action] if action else [])
         result = subprocess.run(args, cwd=root, env=self.environment(root, status),
@@ -359,6 +382,7 @@ class Service:
         if action == "status":
             return result.returncode == 0
         require(result.returncode == 0)
+        return True
 
     def alive(self):
         if self.child is not None:
@@ -388,6 +412,16 @@ class Service:
         time.sleep(0.2)
         wait_for(self.alive, self.seconds, "START_TIMEOUT")
 
+    def ready(self, report, *, candidate=False):
+        if self.port:
+            if not candidate:
+                report.current = "tcp"
+            wait_for(lambda: listening(self.port), self.seconds)
+            if health := self.plan.get("healthPath"):
+                if not candidate:
+                    report.current = "http"
+                wait_for(lambda: self.client.request("GET", health, {}, None, None), self.seconds)
+
     def stop(self):
         if self.active is None:
             return
@@ -411,24 +445,24 @@ class Service:
 
 
 class Report:
-    def __init__(self):
+    def __init__(self, keys):
         self.stage = "INSTALL"
         self.current = "process"
         self.rows = {}
-        for key in SUCCESS:
+        for key in keys:
             self.set(key, "SKIPPED", "前序检查未完成")
 
     def set(self, key, status, detail):
         self.rows[key] = {"id": key, "status": status, "detail": detail}
 
     def passed(self, key):
-        self.set(key, "PASSED", SUCCESS[key])
+        self.set(key, "PASSED", CANDIDATE_SUCCESS[key] if key in CANDIDATE_SUCCESS else SUCCESS[key])
 
     def missing(self, key, reason):
         self.set(key, "UNCOVERED", reason)
 
     def failed(self, code=None):
-        if code == "PORT_BUSY":
+        if code == "PORT_BUSY" and "tcp" in self.rows:
             self.current = "tcp"
         category = self.current.split(".", 1)[0]
         self.set(category, "FAILED", FAILURE[category])
@@ -438,6 +472,41 @@ class Report:
         if self.current != category:
             self.set(self.current, "FAILED", FAILURE[category])
             self.rows[self.current]["stage"] = self.stage
+
+
+def exercise_candidate(plan, state, report):
+    """Run the candidate on empty storage, independent of the upgrade baseline and its services."""
+    report.stage, report.current = "PREINST", "install"
+    data = state / "data"
+    data.mkdir(mode=0o700)
+    service = Service(plan, data, Client(plan.get("port")))
+    before = live_pids()
+    def hooks(key, names):
+        report.current = key
+        for name in names:
+            report.stage = name.upper()
+            if not service.hook(TARGET, name, key.upper()):
+                report.missing(key, MISSING_HOOKS[key])
+                return False
+        return True
+
+    if not hooks("install", ("preinst", "postinst")):
+        return
+    report.stage = "FIRST_START"
+    try:
+        service.start(TARGET)
+        service.ready(report, candidate=True)
+        require(service.alive())
+        report.stage = "FIRST_STOP"
+    finally:
+        service.stop()
+    wait_for(lambda: not live_pids() - before, 15)
+    report.passed("install")
+    if "uninstall" in report.rows:
+        if not hooks("uninstall", ("preuninst", "postuninst")):
+            return
+        require(not live_pids() - before and not (service.port and listening(service.port)))
+        report.passed("uninstall")
 
 
 def exercise(plan, state, report):
@@ -471,12 +540,7 @@ def exercise(plan, state, report):
         report.current = "restart" if "RESTART" in phases else "process"
         try:
             service.start(root)
-            if service.port:
-                report.current = "tcp"
-                wait_for(lambda: listening(service.port), service.seconds)
-                if health:
-                    report.current = "http"
-                    wait_for(lambda: client.request("GET", health, {}, None, None), service.seconds)
+            service.ready(report)
             for name in phases:
                 for step in checks:
                     if step["phase"] == name:
@@ -545,11 +609,14 @@ def exercise(plan, state, report):
             report.passed(key)
 
 
-def run(plan: dict, state: Path) -> list[dict]:
+def run(plan: dict, state: Path, *, candidate=False) -> list[dict]:
     """Use only scratch data and synthetic credentials. Never return raw diagnostics."""
-    report = Report()
+    report = Report(candidate_checks(plan) if candidate else SUCCESS)
     try:
-        exercise(plan, state, report)
+        if candidate:
+            exercise_candidate(plan, state, report)
+        else:
+            exercise(plan, state, report)
     except Retryable as retry:
         report.failed(retry.args[0])
     except Exception:

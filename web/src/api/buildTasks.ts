@@ -465,6 +465,33 @@ export function deleteBuildTask(id: string) {
     });
 }
 
+/** 固定提交放在查询参数中。请求体只允许可选的 Compose 参数数组。 */
+export async function analyzeCommit<T extends { commitSha: string }>(
+    id: string,
+    commit: string,
+    parameters?: string[],
+) {
+    const layout = await request<T>(
+        projectsPath +
+            "/" +
+            encodeURIComponent(id) +
+            "/analysis?" +
+            new URLSearchParams({ commitSha: commit }),
+        {
+            method: "POST",
+            ...(parameters?.length
+                ? {
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify(parameters),
+                  }
+                : {}),
+        },
+    );
+    if (!layout || layout.commitSha !== commit)
+        throw new Error("固定提交已变化，请重新获取候选。");
+    return layout;
+}
+
 export function latestBuildCandidate(id: string, refresh = false) {
     return request<BuildCandidate>(
         projectsPath + "/" + encodeURIComponent(id) + "/candidate",

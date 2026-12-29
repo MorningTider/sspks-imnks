@@ -165,7 +165,12 @@ class ReleaseChannelTest {
         SpkArtifactDto legacyDraft = packages.upload(file("1.0-2", "x86_64"),
             "admin");
         SpkFileVerification previous = packages.verifyFile(id);
-        String cert = signing.initialize("admin", true).activeCertificateId();
+        String cert = signing
+            .initialize("admin",
+                true,
+                true,
+                signing.overview().preflight().reviewId())
+            .activeCertificateId();
         assertTrue(packages.list(true).isEmpty());
         assertTrue(packages.reservedPackageIds().contains("fixture"));
         assertEquals(2, packages.listForAdmin().size());
@@ -211,7 +216,12 @@ class ReleaseChannelTest {
     void signingFailureRollsBackTheNewPackageAndItsFile() throws Exception {
         Path directory = storage.resolve("spks");
         List<String> before = files(directory);
-        String cert = signing.initialize("admin", true).activeCertificateId();
+        String cert = signing
+            .initialize("admin",
+                true,
+                true,
+                signing.overview().preflight().reviewId())
+            .activeCertificateId();
         SpkArtifactDto valid = approved("1.0-1");
         jdbc.update("UPDATE spk_signing_certificates SET ciphertext = randomblob(64) WHERE id = ?",
             cert);
@@ -235,7 +245,10 @@ class ReleaseChannelTest {
 
     @Test
     void damagedBytesCannotBeServedFromACachedIndexOrReplacedByDuplicateUpload() throws Exception {
-        signing.initialize("admin", true);
+        signing.initialize("admin",
+            true,
+            true,
+            signing.overview().preflight().reviewId());
         SpkArtifactDto fallback = approved("1.0-1");
         packages.state(fallback.getId(), "PUBLISHED", "admin");
         MockMultipartFile original = file("1.0-2", "x86_64");

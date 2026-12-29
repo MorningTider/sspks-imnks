@@ -56,13 +56,27 @@ public interface SpkSigningService {
     Overview overview();
 
     /**
+     * 管理员确认后生成主密钥，不创建证书或切换供源策略。
+     *
+     * @param actor 操作管理员
+     * @param confirmed 管理员已明确确认
+     * @return 最新签名状态
+     */
+    Overview generateMasterKey(String actor, boolean confirmed);
+
+    /**
      * 首次启用并生成自签证书。
      *
      * @param actor 操作管理员
      * @param confirmed 管理员已明确确认
+     * @param backupConfirmed 已单独备份主密钥
+     * @param reviewId 管理员核对过的预检标识
      * @return 初始化后的签名状态
      */
-    Overview initialize(String actor, boolean confirmed);
+    Overview initialize(String actor,
+        boolean confirmed,
+        boolean backupConfirmed,
+        String reviewId);
 
     /**
      * 保留旧证书，移除已退役私钥，签发新证书。

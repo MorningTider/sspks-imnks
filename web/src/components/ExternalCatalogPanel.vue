@@ -24,6 +24,7 @@ import {
 } from "../utils/targetProfile";
 import { modelArchitecture } from "../utils/dsmTarget";
 import ExternalFeedPanel from "./ExternalFeedPanel.vue";
+import FeedCoveragePanel from "./FeedCoveragePanel.vue";
 import ExternalHealthPanel from "./ExternalHealthPanel.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import AdminPagination from "./AdminPagination.vue";
@@ -85,6 +86,10 @@ function searchSources() {
 const configurationNotice = ref("");
 const defaultTarget = useTargetProfile();
 const feedPanel = ref<InstanceType<typeof ExternalFeedPanel>>();
+const coveragePanel = ref<InstanceType<typeof FeedCoveragePanel>>();
+function showCoverage() {
+    return coveragePanel.value?.show();
+}
 const healthPanel = ref<InstanceType<typeof ExternalHealthPanel>>();
 function configureHealth(source: ExternalSourceConfiguration) {
     healthPanel.value?.configure(source);
@@ -537,6 +542,9 @@ async function importPackage(remote: boolean) {
             <div class="row-actions">
                 <button type="button" class="secondary" @click="showFeeds">
                     预览聚合
+                </button>
+                <button type="button" class="secondary" @click="showCoverage">
+                    核对已安装套件
                 </button>
                 <button type="button" class="secondary" @click="openUpload">
                     上传目录 JSON
@@ -1188,6 +1196,7 @@ async function importPackage(remote: boolean) {
         @saved="feedSaved"
     />
     <ExternalHealthPanel ref="healthPanel" />
+    <FeedCoveragePanel ref="coveragePanel" />
 </template>
 
 <style scoped>

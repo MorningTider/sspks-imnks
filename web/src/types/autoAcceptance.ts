@@ -2,6 +2,8 @@ export type AcceptancePhase =
     "SEED" | "VERIFY" | "AFTER" | "RESTART" | "RESTORE";
 export type AcceptanceService = "postgres" | "mysql" | "redis" | "rabbitmq";
 export type AcceptanceModule =
+    | "install"
+    | "uninstall"
     | "process"
     | "http"
     | "tcp"

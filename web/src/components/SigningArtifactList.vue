@@ -86,7 +86,11 @@ watch(() => props.refreshKey, refresh);
                         <td>
                             <strong>{{
                                 signatureStates[row.status]
-                            }}</strong><br /><small v-if="row.certificateStatus"
+                            }}</strong><br />
+                            <small v-if="row.sourceBlocked" class="error"
+                                >来源受限，需重新构建</small
+                            >
+                            <small v-if="row.certificateStatus"
                                 >证书{{
                                     certificateStates[row.certificateStatus]
                                 }}</small

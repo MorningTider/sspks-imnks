@@ -20,6 +20,12 @@ export interface SigningCertificate {
 export interface SigningOverview {
     enabled: boolean;
     masterKeyConfigured: boolean;
+    masterKeySource: "ENVIRONMENT" | "MISSING" | "MANAGED" | "FILE" | "INVALID";
+    preflight: {
+        publishedCount: number;
+        blockedCount: number;
+        reviewId: string | null;
+    } | null;
     keytoolAvailable: boolean;
     activeCertificateId: string | null;
     certificates: SigningCertificate[];
@@ -47,6 +53,7 @@ export interface ArtifactSignature {
     activeFingerprint: string | null;
     integrity: "MATCH" | "MISMATCH" | "UNKNOWN";
     canSign: boolean;
+    sourceBlocked: boolean;
 }
 interface ArtifactPage {
     items: ArtifactSignature[];
@@ -81,8 +88,14 @@ async function call<T>(path: string, body?: object) {
     return data;
 }
 export const signingOverview = () => call<SigningOverview>("");
-export const initializeSigning = () =>
-    call<SigningOverview>("/initialize", { confirmed: true });
+export const generateSigningKey = () =>
+    call<SigningOverview>("/master-key", { confirmed: true });
+export const initializeSigning = (reviewId: string) =>
+    call<SigningOverview>("/initialize", {
+        confirmed: true,
+        backupConfirmed: true,
+        reviewId,
+    });
 export const rotateCertificate = (certificateId: string) =>
     call<SigningOverview>("/rotate", { certificateId, confirmed: true });
 export const revokeCertificate = (certificateId: string, reason: string) =>

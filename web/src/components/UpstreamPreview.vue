@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ContextActionMenu from "./ContextActionMenu.vue";
 import ProjectAutomation from "./ProjectAutomation.vue";
+import MonitorBatch from "./MonitorBatch.vue";
 import OnboardingReview from "./OnboardingReview.vue";
 import { onboardingReview, type ReviewSource } from "../utils/onboardingReview";
 import UpstreamSpkPattern from "./UpstreamSpkPattern.vue";
@@ -19,6 +20,7 @@ import {
     type GitCredential,
 } from "../api/gitCredentials";
 import {
+    analyzeCommit,
     deleteBuildProject,
     type BuildCandidate as Candidate,
     type ReleaseAsset as Asset,
@@ -344,10 +346,12 @@ function closeAutomation() {
     quick.value = false;
     setupMinute.value = undefined;
 }
-function automationSaved() {
+function automationSaved(manual: boolean) {
     projectNotice.value =
         setupProject.value?.name +
-        " 已启用定时检查和自动发布，首次运行已入队。";
+        (manual
+            ? " 已启用定时检查和人工审批，首次运行已入队。"
+            : " 已启用定时检查和自动发布，首次运行已入队。");
     closeAutomation();
 }
 const failures = ref<CheckFailure[]>([]);
@@ -662,10 +666,7 @@ async function analyzeCandidate() {
     busy.value = true;
     analysisError.value = "";
     try {
-        const report = await request<RepositoryAnalysis>(analysisPath(id), {
-            method: "POST",
-            body: new URLSearchParams({ commitSha: commit }),
-        });
+        const report = await analyzeCommit<RepositoryAnalysis>(id, commit);
         if (generation === analysisGeneration) analysis.value = report;
     } catch (failure) {
         if (generation === analysisGeneration) {
@@ -1089,6 +1090,7 @@ onMounted(loadCredentials);
             </button>
             <p role="status" v-if="forgeNotice">{{ forgeNotice }}</p>
         </details>
+        <MonitorBatch @created="loadProjectPage()" />
         <form
             class="git-fields"
             :data-mode="quickMode"

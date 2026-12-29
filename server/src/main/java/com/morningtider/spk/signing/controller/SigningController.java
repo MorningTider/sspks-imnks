@@ -12,6 +12,7 @@ import com.morningtider.spk.signing.dto.SigningDto.Overview;
 import com.morningtider.spk.signing.dto.SigningDto.Page;
 import com.morningtider.spk.signing.service.SpkSigningService;
 import com.morningtider.spk.signing.vo.SigningVo.Change;
+import com.morningtider.spk.signing.vo.SigningVo.Generate;
 import com.morningtider.spk.signing.vo.SigningVo.Initialize;
 import com.morningtider.spk.signing.vo.SigningVo.Issue;
 import jakarta.annotation.Resource;
@@ -48,6 +49,19 @@ public class SigningController {
     }
 
     /**
+     * 仅在服务端首次生成持久密钥，不启用强制签名。
+     *
+     * @param actor 操作管理员
+     * @param request 生成确认
+     * @return 签发状态和历史包影响
+     */
+    @PostMapping("/master-key")
+    public Result<Overview> generate(Principal actor,
+        @RequestBody Generate request) {
+        return ResultUtils.success(signatures.generateMasterKey(actor.getName(), request.confirmed()));
+    }
+
+    /**
      * 开启强制签名。
      *
      * @param actor 操作管理员
@@ -57,7 +71,10 @@ public class SigningController {
     @PostMapping("/initialize")
     public Result<Overview> initialize(Principal actor,
         @RequestBody Initialize request) {
-        return ResultUtils.success(signatures.initialize(actor.getName(), request.confirmed()));
+        return ResultUtils.success(signatures.initialize(actor.getName(),
+                request.confirmed(),
+                request.backupConfirmed(),
+                request.reviewId()));
     }
 
     /**

@@ -157,6 +157,10 @@ class SpkSigningTest {
     void defaultOffAndCredentialProtection() throws Exception {
         SpkArtifactDto original = fixture("1");
         assertFalse(signing.enabled());
+        assertEquals("ENVIRONMENT",
+            signing.overview().masterKeySource().name());
+        request(post(ROOT + "/master-key"), Map.of("confirmed", true), 409);
+        assertFalse(Files.exists(temp.resolve(".sspks-signing")));
         signing.signOnIngest(original);
         assertTrue(signing.available(original));
         assertEquals(0,
@@ -186,10 +190,15 @@ class SpkSigningTest {
         assertThrows(SigningException.class, () ->
             SigningKeys.offline("").create("admin"));
         assertFalse(signing.enabled());
-        String cert = signing.initialize("admin", true).activeCertificateId();
+        String cert = signing
+            .initialize("admin",
+                true,
+                true,
+                signing.overview().preflight().reviewId())
+            .activeCertificateId();
         assertNotNull(cert);
         assertThrows(SigningException.class, () ->
-            signing.initialize("admin", true));
+            signing.initialize("admin", true, true, null));
         SigningCertificateDo row = records.certificate(cert);
         byte[] sealed = records.sealed(cert);
         assertTrue(sealed.length > 48);
@@ -208,7 +217,12 @@ class SpkSigningTest {
         SpkArtifactDto artifact = fixture("1");
         String route = ROOT + "/artifacts/" + artifact.getId();
         JsonNode state = request(post(ROOT + "/initialize"),
-            Map.of("confirmed", true),
+            Map.of("confirmed",
+                true,
+                "backupConfirmed",
+                true,
+                "reviewId",
+                signing.overview().preflight().reviewId()),
             200);
         String certId = state.path("activeCertificateId").asText();
         assertEquals(1, state.path("unsignedCount").asInt());
@@ -292,7 +306,12 @@ class SpkSigningTest {
 
     @Test
     void rotationKeepsHistoricalVerificationUntilRevokedWithoutSilentResigning() throws Exception {
-        String id = signing.initialize("admin", true).activeCertificateId();
+        String id = signing
+            .initialize("admin",
+                true,
+                true,
+                signing.overview().preflight().reviewId())
+            .activeCertificateId();
         SpkArtifactDto first = fixture("a");
         SpkArtifactDto second = fixture("b");
         signing.signOnIngest(first);
@@ -340,7 +359,12 @@ class SpkSigningTest {
 
     @Test
     void tamperingAndUntrustedSourcesFailClosed() throws Exception {
-        String certId = signing.initialize("admin", true).activeCertificateId();
+        String certId = signing
+            .initialize("admin",
+                true,
+                true,
+                signing.overview().preflight().reviewId())
+            .activeCertificateId();
         SpkArtifactDto artifact = fixture("stable");
         SpkArtifactDto manual = fixture("manual");
         signing.signOnIngest(artifact);

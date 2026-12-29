@@ -109,7 +109,8 @@ public class UpstreamWorkflowController {
         String expectedRevision,
         UpstreamWorkflowSetupDto.Release release,
         Integer minute,
-        DsmTarget.Profile target) {}
+        DsmTarget.Profile target,
+        UpstreamWorkflowSetupDto.ApprovalMode approvalMode) {}
 
     /**
      * 根据已确认的源码配方或发行附件启用定时发布流程。
@@ -132,7 +133,8 @@ public class UpstreamWorkflowController {
             setup.expectedRevision(),
             setup.release(),
             setup.minute(),
-            setup.target());
+            setup.target(),
+            setup.approvalMode());
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.initialize(projectId, draft, principal.getName())));
     }
 

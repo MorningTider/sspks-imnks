@@ -217,6 +217,23 @@ class VerificationToolTest {
     }
 
     @Test
+    void verifiesCleanCandidateInstallBeforeAcceptingUninstall() throws IOException {
+        String policy = "{\"required\":[\"uninstall\"]}";
+        Files.writeString(script, WRITER);
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.readTree(policy), verified, false));
+        String uninstall =
+            "report['checks'].append(dict(id='uninstall',status='PASSED',detail='ok'))";
+        modifiedReport(uninstall);
+        assertThrows(VerificationException.class, () ->
+            upgrade.invoke(mapper.readTree(policy), verified, false));
+        modifiedReport(uninstall +
+                "\nreport['checks'].append(dict(id='install',status='PASSED',detail='ok'))");
+        assertEquals("PASSED",
+            upgrade.invoke(mapper.readTree(policy), verified, false).status());
+    }
+
+    @Test
     void rejectsContradictoryOrIncompleteRuntimeEvidence() throws IOException {
         for (String changes : List.of("report['checks']=report['checks'][:1]",
             "report['checks'].pop(2)",

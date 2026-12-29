@@ -277,7 +277,7 @@ def checkpoints(gate, runner, active, env, records):
 
 
 @contextmanager
-def dependencies(gate, container: str, services: list[dict]):
+def dependencies(gate, container: str, services: list[dict], *, snapshots=True):
     """Start verified dependencies and expose ephemeral connection details only to the isolated app."""
     result, records, active = {}, [], {}
     with ExitStack() as stack:
@@ -309,5 +309,5 @@ def dependencies(gate, container: str, services: list[dict]):
             raise ValueError(stage) from None
         if "POSTGRES_URL" in result or "MYSQL_URL" in result:
             result["DATABASE_URL"] = result.get("POSTGRES_URL") or result["MYSQL_URL"]
-        with checkpoints(gate, container, active, result, records):
+        with checkpoints(gate, container, active if snapshots else {}, result, records):
             yield result, records

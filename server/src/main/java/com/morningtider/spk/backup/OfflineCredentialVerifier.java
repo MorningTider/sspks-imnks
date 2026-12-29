@@ -79,13 +79,17 @@ public final class OfflineCredentialVerifier {
             }
             decrypt(item, key);
         }
-        if (request.signing() != null) verifySigning(request.signing(),
-            System.getenv("SPK_SIGNING_MASTER_KEY"));
+        if (request.signing() != null) verifySigningRecords(request.signing(),
+            SigningKeys.offlineFromEnvironment());
     }
 
     // 恢复时保留已撤销的历史签名证据。允许供源的范围由接口演练按当前信任策略另行核实。
     static void verifySigning(Signing signing, String masterKey) {
-        SigningKeys keys = SigningKeys.offline(masterKey);
+        verifySigningRecords(signing, SigningKeys.offline(masterKey));
+    }
+
+    private static void verifySigningRecords(Signing signing,
+        SigningKeys keys) {
         Map<String, Issuer> issuers = new HashMap<>();
         int active = 0;
         for (Certificate entry : signing.certificates()) {

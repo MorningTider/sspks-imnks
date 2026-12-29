@@ -29,9 +29,25 @@ public final class SigningDto {
         String certificatePem,
         String publicKeyPem) {}
 
+    /** 只标识密钥来源，不提供密钥、密钥摘要或文件绝对路径。 */
+    public enum MasterKeySource {
+        MISSING,
+        ENVIRONMENT,
+        MANAGED,
+        FILE,
+        INVALID,
+    }
+
+    /** 首次启用将停止供应的本地包，按当前来源策略预判补签资格。 */
+    public record Preflight(int publishedCount,
+        int blockedCount,
+        String reviewId) {}
+
     /** 统计只覆盖可操作的在线制品。 */
     public record Overview(boolean enabled,
         boolean masterKeyConfigured,
+        MasterKeySource masterKeySource,
+        Preflight preflight,
         boolean keytoolAvailable,
         String activeCertificateId,
         List<Certificate> certificates,
@@ -58,6 +74,7 @@ public final class SigningDto {
         long sizeBytes,
         String integrity,
         boolean canSign,
+        boolean sourceBlocked,
         String certificateStatus) {}
 
     /** 后台分页清单。 */

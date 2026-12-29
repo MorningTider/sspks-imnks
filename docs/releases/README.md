@@ -8,6 +8,13 @@
 
 平台与 Worker 一起更新后，使用[跨模块检查](../development/README.md#跨模块回归)核对版本匹配、发行附件、验收组合与自动发布。平台启动时自动创建依赖下载统计表，旧版 Worker 可以继续上报原有日志，升级后有实际下载的任务才产生新统计。按[依赖源操作说明](../operations/dependency-sources.md)区分连通性与实际下载结果。升级不会自动修改已保存的审批设备、第三方目标矩阵或已审批的模板修订。
 
+### 签名、源覆盖和上游接入
+
+- 更新服务端、工作台和 Worker 后，先在测试库检查[独立签名](../platform/artifact-signing.md)。旧调用方调用签名初始化接口 `/initialize` 时，需同时提交 `backupConfirmed` 和最新预检的 `reviewId`。生成密钥与启用签名分开操作。平台备份不包含 `.sspks-signing/`，需单独保存原密钥并演练恢复。
+- 在[第三方套件源](../platform/sources.md)核对已安装套件。对照设备快照的时间、型号和 DSM 版本，逐项检查缺失项和版本差异，再评估能否撤下旧源。
+- [批量接入](../projects/usage.md)仅添加版本监控。将已有监控转换为完整流水线时，工作台默认人工审批。旧接口省略审批方式仍使用自动审批。升级不会改变已保存的流水线。
+- [自动验收](../verification/automatic-acceptance.md)支持要求全新安装和卸载。先核对项目的验收策略和 Worker 版本，确认必测步骤实际执行。pnpm 6 格式锁文件仍需符合[依赖完整性要求](../operations/automatic-dependencies.md)。
+
 ## 发行前
 
 1. 核对目标提交、构建环境和[测试结果](../development/architecture.md#构建和测试)。运行文档、Worker 和部署检查。保留版本、提交、支持的安装方式和未完成项。

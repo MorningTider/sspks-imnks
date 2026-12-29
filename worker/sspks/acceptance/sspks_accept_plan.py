@@ -9,7 +9,7 @@ from urllib.parse import unquote
 
 
 PHASES = ("SEED", "VERIFY", "AFTER", "RESTART", "RESTORE")
-MODULES = {"archive", "process", "tcp", "http", "files", "sqlite", "api", "upgrade",
+MODULES = {"archive", "install", "uninstall", "process", "tcp", "http", "files", "sqlite", "api", "upgrade",
            "restart", "backup", "services", "business"}
 SERVICES = {"postgres", "mysql", "redis", "rabbitmq"}
 METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE"}

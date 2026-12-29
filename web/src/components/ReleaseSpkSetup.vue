@@ -9,6 +9,7 @@ const props = defineProps<{
     assets: ReleaseAsset[];
     savedPattern?: string | null;
     busy: boolean;
+    manualApproval?: boolean;
 }>();
 const emit = defineEmits<{ enable: [release: ReleaseSetup] }>();
 
@@ -135,7 +136,7 @@ function enable() {
             </label>
             <p>
                 首次运行立即入队。之后按相同规则获取新版 SPK，校验摘要和套件
-                ID，自动审批通过后发布。
+                ID，{{ manualApproval ? "人工" : "自动" }}审批通过后发布。
             </p>
             <label class="confirm">
                 <input
@@ -144,10 +145,16 @@ function enable() {
                     required
                     :disabled="!!issue || !validId"
                 />
-                我已核对来源和架构，确认有权再分发此套件并启用自动发布。
+                我已核对来源和架构，确认有权再分发此套件并启用{{
+                    manualApproval ? "人工审批" : "自动发布"
+                }}。
             </label>
             <button type="submit" :disabled="!!issue || !validId || !confirmed">
-                启用自动发布并立即运行
+                {{
+                    manualApproval
+                        ? "启用人工审批并立即运行"
+                        : "启用自动发布并立即运行"
+                }}
             </button>
         </fieldset>
     </form>

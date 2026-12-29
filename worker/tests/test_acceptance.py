@@ -87,6 +87,22 @@ esac
         self.assertEqual(18901, result["plan"]["port"])
         self.assertEqual("/health", result["plan"]["checks"][0]["path"])
         self.assertNotIn("PASSED", [item["status"] for item in result["checks"][1:]])
+        self.assertTrue({"install", "uninstall"}.isdisjoint(result["capabilities"]))
+
+    def test_candidate_checks_are_opt_in_and_preview_never_runs_hooks(self):
+        result = self.verify({"required": ["uninstall"]}, "--preview")
+        states = {item["id"]: item["status"] for item in result["checks"]}
+        self.assertEqual("SKIPPED", states["install"])
+        self.assertEqual("SKIPPED", states["uninstall"])
+
+    def test_static_archive_cannot_satisfy_a_candidate_install(self):
+        (self.app.scripts / "start-stop-status").unlink()
+        self.artifact, self.digest = self.spk("static", self.app.target, self.app.scripts)
+        result = self.verify({"required": ["install", "uninstall"]}, code=2)
+        states = {item["id"]: item["status"] for item in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("UNCOVERED", states["install"])
+        self.assertEqual("UNCOVERED", states["uninstall"])
 
     def test_preview_reads_native_directory_from_guarded_original_service(self):
         wrapped = self.app.scripts / "sspks-original-start-stop-status"
@@ -193,6 +209,34 @@ echo "$SPK_DATA_DIR/catalog.db"
         self.assertIn("business", {item["id"] for item in result["checks"] if item["status"] == "PASSED"})
 
     @integration
+    def test_incomplete_install_hooks_block_upgrade_and_disclose_missing_coverage(self):
+        result = self.verify(dict(self.plan, required=["uninstall"]), code=2)
+        states = {item["id"]: item["status"] for item in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("UNCOVERED", states["install"])
+        self.assertEqual("SKIPPED", states["uninstall"])
+        self.assertEqual("FAILED", states["coverage"])
+        self.assertNotIn("PASSED", [states.get("upgrade"), states.get("restart")])
+
+    @integration
+    def test_candidate_hooks_run_in_their_own_container_before_upgrade(self):
+        app = self.app
+        app.configure_candidate()
+        fixture.executable(app.target / "service", "#!/usr/local/bin/python3 -B\n" +
+                           fixture.APP.replace('if version == "2-1":',
+                                               'if version == "2-1" and not (data / "started").exists():'))
+        with (app.scripts / "postuninst").open("a") as script:
+            script.write("touch /tmp/uninstalled\n")
+        with (app.scripts / "preupgrade").open("a") as script:
+            script.write("test ! -e /tmp/uninstalled\n")
+        self.artifact, self.digest = self.spk("lifecycle", app.target, app.scripts)
+        result = self.verify(dict(self.plan, required=["uninstall", "files", "business"]))
+        self.assertEqual("CROSS", result["scope"])
+        self.assertEqual("PASSED", result["status"], result["checks"])
+        passed = {item["id"] for item in result["checks"] if item["status"] == "PASSED"}
+        self.assertTrue({"install", "uninstall", "process", "files", "business", "upgrade", "restart"} <= passed)
+
+    @integration
     def test_zero_config_runs_discovered_service_and_health(self):
         result = self.verify({})
         states = {item["id"]: item["status"] for item in result["checks"]}
@@ -283,6 +327,7 @@ class PolicyTest(unittest.TestCase):
     def test_bounded_and_local(self):
         first = dict(id="read", path="/read", phase="VERIFY")
         for invalid in ({"port": True}, {"startupSeconds": 125}, {"retries": 3}, {"script": "ls"},
+                        {"required": ["install", "install"]}, {"candidateOnly": True},
                         {"entrypoint": ["../old"]}, {"sqlitePaths": ["/etc/database"]},
                         {"services": [dict(kind="mysql", version="latest")]}, {"required": ["any"]},
                         {"checks": [first, first]}, {"checks": [dict(first, path="//external")]},

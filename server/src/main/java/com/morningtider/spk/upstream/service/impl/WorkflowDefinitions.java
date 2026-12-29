@@ -434,7 +434,11 @@ class WorkflowDefinitions {
             packages.automaticPublicationPaused(packageId)) {
             throw new UpstreamException(UpstreamErrorCode.SETUP_PUBLICATION_BLOCKED);
         }
-        Approval approval = new Approval(Approval.Mode.AUTO,
+        Approval.Mode mode =
+            setup.approvalMode() == UpstreamWorkflowSetupDto.ApprovalMode.MANUAL
+                ? Approval.Mode.MANUAL
+                : Approval.Mode.AUTO;
+        Approval approval = new Approval(mode,
             packageId,
             null,
             null,

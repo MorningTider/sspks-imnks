@@ -9,7 +9,7 @@ import sys
 import time
 
 
-def inside():
+def inside(*, candidate):
     import importlib.util
     live = {flag.parent.name for flag in Path("/sys/class/net").glob("*/flags")
             if int(flag.read_text().strip(), 16) & 1}
@@ -27,18 +27,22 @@ def inside():
     with open(os.devnull, "wb") as sink:
         os.dup2(sink.fileno(), 1)
         os.dup2(sink.fileno(), 2)
-        rows = module.run(input_data, state)
+        rows = module.run(input_data, state, candidate=candidate)
     with os.fdopen(result, "w") as stream:
         json.dump(rows, stream, ensure_ascii=False)
 
 
-def decode(raw, plan):
-    from sspks.acceptance.sspks_accept_runtime import SUCCESS, FAILURE, STAGE_LABELS
+def decode(raw, plan, *, candidate=False):
+    from sspks.acceptance.sspks_accept_runtime import (
+        CANDIDATE_SUCCESS, FAILURE, MISSING_HOOKS, STAGE_LABELS, SUCCESS, candidate_checks,
+    )
 
     if len(raw) > 128 * 1024:
         raise ValueError("invalid-report")
     checks = json.loads(raw)
-    allowed = set(SUCCESS) | {"api." + step["id"] for step in plan.get("checks", [])}
+    success = CANDIDATE_SUCCESS if candidate else SUCCESS
+    allowed = set(candidate_checks(plan)) if candidate else (
+        set(SUCCESS) | {"api." + step["id"] for step in plan.get("checks", [])})
     done, retry = set(), None
     for item in checks:
         key, status = item["id"], item["status"]
@@ -53,9 +57,11 @@ def decode(raw, plan):
             label = STAGE_LABELS[stage] + " · " if stage else ""
             item["detail"] = label + FAILURE[key.split(".")[0]]
         elif status == "PASSED":
-            item["detail"] = SUCCESS.get(key, "接口响应符合预期")
+            item["detail"] = success.get(key, "接口响应符合预期")
         elif status == "SKIPPED":
             item["detail"] = "前序检查未完成"
+        elif candidate:
+            item["detail"] = MISSING_HOOKS[key]
         elif item["detail"] not in {"旧版未产生可恢复的文件", "未指定监听端口", "未指定端口或健康检查路径",
                                     "未指定持久化路径", "未指定 SQLite 数据库", "没有可执行的接口步骤"}:
             item["detail"] = "未取得足够的运行证据"
@@ -130,6 +136,7 @@ def resolve_runner(gate, platform, spec):
 
 
 def run(gate, plan, previous, target, work, architecture):
+    from sspks.acceptance.sspks_accept_runtime import candidate_checks
     from sspks.acceptance.sspks_app_probe import mount
     from sspks.acceptance.sspks_accept_services import dependencies
 
@@ -141,25 +148,37 @@ def run(gate, plan, previous, target, work, architecture):
     shim.chmod(0o555)
     options = ["--network", "none", "--init", "--cpus=2", "--log-driver=none", "--platform", "linux/" + architecture, "--user", f"{uid}:{gid}",
                "--tmpfs", "/var/packages:rw,nosuid,nodev,noexec,mode=1777,size=16m", "--env", "SSPKS_TEST=isolated"]
-    for folder, dest in ((previous, "/previous"), (target, "/target")):
-        options.extend(mount(folder / "payload", dest))
-        options.extend(mount(folder / "scripts", dest + "-scripts"))
+    options.extend(mount(target / "payload", "/target"))
+    options.extend(mount(target / "scripts", "/target-scripts"))
     options.extend(mount(shim, "/usr/bin/python3"))
     options.extend(mount(here / "sspks_accept_runtime.py", "/runtime.py"))
     options.extend(mount(Path(__file__), "/gate.py"))
     started = time.monotonic()
-    with gate.container(*options, "--entrypoint", "/bin/sleep", image, "885",
-                        scratch="/tmp:rw,nosuid,nodev,exec,mode=1777,size=1536m") as container:
-        with dependencies(gate, container, plan.get("services", [])) as (env, records):
-            raw = gate.docker("exec", "-i", container, "/usr/local/bin/python3", "-IBS", "/gate.py", "--inside",
-                              timeout=max(1, int(840 - (time.monotonic() - started))),
-                              data=json.dumps(dict(plan, serviceEnv=env), ensure_ascii=False))
-            checks, retry = decode(raw, plan)
-        if records:
+
+    def execute(*, candidate):
+        with gate.container(*options, "--entrypoint", "/bin/sleep", image, "885",
+                            scratch="/tmp:rw,nosuid,nodev,exec,mode=1777,size=1536m") as container:
+            with dependencies(gate, container, plan.get("services", []), snapshots=not candidate) as (env, records):
+                raw = gate.docker("exec", "-i", container, "/usr/local/bin/python3", "-IBS", "/gate.py",
+                                  "--candidate" if candidate else "--inside",
+                                  timeout=max(1, int(840 - (time.monotonic() - started))),
+                                  data=json.dumps(dict(plan, serviceEnv=env), ensure_ascii=False))
+                checks, retry = decode(raw, plan, candidate=candidate)
+        if records and not candidate:
             checks.extend(records)
             checks.append({"id": "services", "status": "PASSED", "detail": "临时服务已完成独立读写检查"})
         return checks, retry
 
+    fresh = []
+    if candidate_checks(plan):
+        fresh, retry = execute(candidate=True)
+        if any(item["status"] != "PASSED" for item in fresh):
+            return fresh, retry
+    options.extend(mount(previous / "payload", "/previous"))
+    options.extend(mount(previous / "scripts", "/previous-scripts"))
+    checks, retry = execute(candidate=False)
+    return fresh + checks, retry
 
-if __name__ == "__main__" and sys.argv[1:] == ["--inside"]:
-    inside()
+
+if __name__ == "__main__" and sys.argv[1:] in (["--inside"], ["--candidate"]):
+    inside(candidate=sys.argv[1] == "--candidate")

@@ -175,7 +175,7 @@ def signing_snapshot(db, tables):
     return {"certificates": certificates, "history": [dict(zip(columns, row)) for row in rows]}
 
 
-def validate_secrets(db, tables, jar, user, storage):
+def validate_secrets(db, tables, jar, user, storage, live_database):
     secrets = []
     for group, (table, column, context) in SECRETS.items():
         if table in tables:
@@ -193,6 +193,13 @@ def validate_secrets(db, tables, jar, user, storage):
         env = {key: value for key, value in os.environ.items()
                if (key.startswith("SPK_") and key.endswith("_MASTER_KEY"))
                or key in {"PATH", "JAVA_HOME", "SSPKS_DRILL_PASSWORD"}}
+        if signing and not env.get("SPK_SIGNING_MASTER_KEY"):
+            # 只允许 create 从受信的实时数据库定位密钥。隔离恢复须由运维环境单独提供，禁止信任备份目录。
+            key_file = os.environ.get("SPK_SIGNING_MASTER_KEY_FILE")
+            if not key_file and live_database:
+                key_file = str(live_database.absolute().parent / ".sspks-signing/master.key")
+            if key_file:
+                env["SPK_SIGNING_MASTER_KEY_FILE"] = key_file
         # 仅执行操作者提供的已安装服务端 JAR，绝不执行备份目录中的程序。
         command = ["java", "-Dloader.main=com.morningtider.spk.backup.OfflineCredentialVerifier",
                    "-cp", str(jar.resolve()), "org.springframework.boot.loader.launch.PropertiesLauncher"]
@@ -230,7 +237,7 @@ def metadata(path):
     return {"bytes": normal_file(path).stat().st_size, "sha256": sha(path)}
 
 
-def inspect(root, jar, digest=None, user=None, full=True, check_downloads=False):
+def inspect(root, jar, digest=None, user=None, full=True, check_downloads=False, live_database=None):
     manifest = read_json(root / "manifest.json")
     require(isinstance(manifest, dict) and isinstance(manifest.get("files"), dict), "备份清单格式错误")
     actual = sha(root / "manifest.json")
@@ -261,7 +268,7 @@ def inspect(root, jar, digest=None, user=None, full=True, check_downloads=False)
             if full:
                 require(sha(path) == info["sha256"], "制品文件校验失败")
         if jar:
-            counts["credentials"] = validate_secrets(db, tables, jar, user, root / "artifacts" if check_downloads else None)
+            counts["credentials"] = validate_secrets(db, tables, jar, user, root / "artifacts" if check_downloads else None, live_database)
     return {"name": manifest["name"], "manifestSha256": actual,
             "bytes": sum(info["bytes"] for info in files.values()), "counts": counts}
 
@@ -328,7 +335,7 @@ def create(args):
             check.write(sha(work / "manifest.json") + "\n")
             check.flush()
             os.fsync(check.fileno())
-        report = inspect(work, args.jar)
+        report = inspect(work, args.jar, live_database=data)
         final = root / name
         work.rename(final)
         remove_expired(root, final, args.keep)

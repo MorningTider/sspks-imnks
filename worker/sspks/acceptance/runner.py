@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from sspks.acceptance import sspks_accept_discovery as discovery
 from sspks.acceptance.sspks_accept_openapi import anonymous_groups
 from sspks.acceptance.sspks_accept_plan import MODULES, SERVICES, encoded, fingerprint, parse, read_policy, require
+from sspks.acceptance.sspks_accept_runtime import candidate_checks
 from sspks.acceptance import sspks_accept_sandbox as sandbox
 from sspks.acceptance import sspks_app_probe as extensions
 from sspks.upgrade import sspks_upgrade_contract as store
@@ -29,6 +30,8 @@ HINTS = {
     "READY_TIMEOUT": "服务未就绪，请核对端口和健康检查路径。",
     "api": "核对接口阶段、响应状态和变量提取字段。",
     "process": "核对启动脚本、运行环境及服务权限。",
+    "install": "核对候选包的安装脚本、空数据目录初始化和首次启动条件。",
+    "uninstall": "核对候选包卸载脚本、服务停止情况与持久化目录的卸载保护。",
     "backup": "核对备份数据及还原后的旧版启动结果。",
     "sqlite": "检查迁移前后的表和外键，保留原始数据库。",
     "upgrade": "检查升级脚本、迁移状态和待处理副本。",
@@ -56,6 +59,7 @@ def failure(report, key, message):
 def classify(report, plan, needs_runtime):
     states = {item["id"]: item["status"] for item in report["checks"]}
     required = set(plan.get("required", []))
+    required.update(candidate_checks(plan))
     if plan.get("mode") == "REQUIRED":
         required.update(("process", "restart"))
     if needs_runtime:
@@ -163,6 +167,7 @@ def prepare(report, policy, rows, startup, extra, dedicated):
         caps.update(("extension", "process", "restart", "backup", "upgrade"))
     if runnable:
         caps.update(("process", "restart", "upgrade", "backup"))
+        caps.update(candidate_checks(plan))
         if business_checks(plan.get("checks", [])):
             caps.add("business")
         elif "checks" not in policy and any(r["kind"] == "resource" for r in rows):
@@ -285,6 +290,9 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     extra = package in extensions.active_extensions()
     supplemental = dedicated or extra
     runnable, explicit = prepare(report, policy, rows, startup, extra, dedicated)
+    if not runnable:
+        for module in candidate_checks(policy):
+            check(report, module, "UNCOVERED", "没有可在独立容器中启动候选包的服务入口")
     if dedicated:
         try:
             present = delivery_evidence(target / "payload", contracts[package], version)

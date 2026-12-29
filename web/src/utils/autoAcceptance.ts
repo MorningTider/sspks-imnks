@@ -9,6 +9,8 @@ import type {
 
 export const moduleLabels: Record<AcceptanceModule, string> = {
     archive: "安装包结构",
+    install: "候选包全新安装",
+    uninstall: "候选包卸载",
     upgrade: "升级",
     backup: "备份恢复",
     process: "服务进程",
