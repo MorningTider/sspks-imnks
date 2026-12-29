@@ -13,7 +13,7 @@ import {
     phaseLabels,
 } from "../utils/autoAcceptance";
 
-const props = defineProps<{ providers: string[] }>();
+const props = defineProps<{ providers: string[]; shared?: boolean }>();
 const model = defineModel<string>({ required: true });
 const raw = ref(false);
 const draft = computed(() => {
@@ -385,45 +385,51 @@ const example = JSON.stringify(
             </details>
             <details>
                 <summary>
-                    业务场景与 AI · {{ draft.checks?.length || 0 }} 个接口检查
+                    业务场景<template v-if="!shared">与 AI</template> ·
+                    {{ draft.checks?.length || 0 }} 个接口检查
                 </summary>
-                <label class="check">
-                    <input
-                        type="checkbox"
-                        :checked="draft.ai"
-                        :disabled="!draft.ai && !providers.length"
-                        @change="toggleAi"
-                    />
-                    使用 AI 生成业务场景
-                </label>
-                <label v-if="draft.ai" class="field"
-                    >已启用的模型服务
-                    <select :value="draft.aiProvider" @change="chooseProvider">
-                        <option
-                            v-if="
-                                draft.aiProvider &&
-                                !providers.includes(draft.aiProvider)
-                            "
+                <template v-if="!shared">
+                    <label class="check">
+                        <input
+                            type="checkbox"
+                            :checked="draft.ai"
+                            :disabled="!draft.ai && !providers.length"
+                            @change="toggleAi"
+                        />
+                        使用 AI 生成业务场景
+                    </label>
+                    <label v-if="draft.ai" class="field"
+                        >已启用的模型服务
+                        <select
                             :value="draft.aiProvider"
-                            disabled
+                            @change="chooseProvider"
                         >
-                            当前服务已停用
-                        </option>
-                        <option
-                            v-for="name in providers"
-                            :key="name"
-                            :value="name"
-                        >
-                            {{ name }}
-                        </option>
-                    </select>
-                </label>
-                <p v-if="!providers.length">
-                    暂无可用模型服务，仍可自动分析和手动配置接口检查。
-                </p>
-                <p v-else>
-                    正式验收时可按项目特征生成场景，特征未变时复用。预览不会调用模型。
-                </p>
+                            <option
+                                v-if="
+                                    draft.aiProvider &&
+                                    !providers.includes(draft.aiProvider)
+                                "
+                                :value="draft.aiProvider"
+                                disabled
+                            >
+                                当前服务已停用
+                            </option>
+                            <option
+                                v-for="name in providers"
+                                :key="name"
+                                :value="name"
+                            >
+                                {{ name }}
+                            </option>
+                        </select>
+                    </label>
+                    <p v-if="!providers.length">
+                        暂无可用模型服务，仍可自动分析和手动配置接口检查。
+                    </p>
+                    <p v-else>
+                        正式验收时可按项目特征生成场景，特征未变时复用。预览不会调用模型。
+                    </p>
+                </template>
                 <div
                     v-for="(item, index) in draft.checks"
                     :key="index"

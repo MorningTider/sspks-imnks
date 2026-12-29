@@ -6,6 +6,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from tests import legacy_declarations
 from unittest.mock import patch
 
 from sspks.acceptance import sspks_app_probe as runner
@@ -106,6 +107,7 @@ class ProfileTests(unittest.TestCase):
             self.fail("unknown group accepted")
 
     def test_migration_profiles_are_selected_by_contract_not_package_name(self):
+        legacy_declarations.install(self)
         table, script = contracts.runtime()
         original = next(iter(table.values()))
         options = copy.deepcopy(runner.CONFIGURATION["migrations"][original["verifier"]])

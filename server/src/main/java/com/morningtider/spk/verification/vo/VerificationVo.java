@@ -2,6 +2,7 @@ package com.morningtider.spk.verification.vo;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.verification.dto.VerificationDto;
+import com.morningtider.spk.verification.dto.VerificationTemplateDto;
 import java.util.List;
 
 /**
@@ -11,6 +12,33 @@ public final class VerificationVo {
 
     private VerificationVo() {}
 
+    /** 模板摘要或完整修订，列表不包含策略正文。 */
+    public record Template(String id,
+        long revision,
+        String name,
+        String actor,
+        long createdAt,
+        String approvedBy,
+        Long approvedAt,
+        JsonNode policy) {
+        /**
+         * 映射模板及审批状态。
+         *
+         * @param value 模板修订
+         * @return 界面数据
+         */
+        public static Template from(VerificationTemplateDto value) {
+            return new Template(value.id(),
+                value.revision(),
+                value.name(),
+                value.actor(),
+                value.createdAt(),
+                value.approvedBy(),
+                value.approvedAt(),
+                value.policy());
+        }
+    }
+
     /**
      * 项目验收总览。
      */
@@ -19,7 +47,8 @@ public final class VerificationVo {
         VerificationDto.Artifact artifact,
         List<String> providers,
         List<Report> reports,
-        boolean available) {
+        boolean available,
+        List<VerificationTemplateDto.History> history) {
         /**
          * 转换项目设置及最近报告。
          *
@@ -32,7 +61,8 @@ public final class VerificationVo {
                 value.artifact(),
                 value.providers(),
                 value.reports().stream().map(Report::from).toList(),
-                value.available());
+                value.available(),
+                value.history());
         }
     }
 

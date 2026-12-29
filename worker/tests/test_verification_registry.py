@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from tests import legacy_declarations
 from unittest.mock import patch
 
 from sspks.acceptance.sspks_app_probe import extensions
@@ -14,6 +15,7 @@ from sspks.upgrade import sspks_upgrade_contract as store
 
 class RegistryTest(unittest.TestCase):
     def setUp(self):
+        legacy_declarations.install(self)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()

@@ -11,12 +11,15 @@ import com.morningtider.spk.verification.dto.VerificationDto.Findings;
 import com.morningtider.spk.verification.dto.VerificationDto.Overview;
 import com.morningtider.spk.verification.dto.VerificationDto.Report;
 import com.morningtider.spk.verification.dto.VerificationDto.Target;
+import com.morningtider.spk.verification.dto.VerificationTemplateDto.Reference;
 import com.morningtider.spk.verification.entity.VerificationReportDo;
 import com.morningtider.spk.verification.exception.VerificationErrorCode;
 import com.morningtider.spk.verification.exception.VerificationException;
 import com.morningtider.spk.verification.mapper.VerificationMapper;
 import com.morningtider.spk.verification.mapper.VerificationMapper.Policy;
+import com.morningtider.spk.verification.mapper.VerificationTemplateMapper;
 import com.morningtider.spk.verification.service.VerificationService;
+import com.morningtider.spk.verification.service.VerificationTemplateService;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import java.time.Duration;
@@ -45,6 +48,12 @@ public class VerificationServiceImpl implements VerificationService {
     private VerificationMapper records;
 
     @Resource
+    private VerificationTemplateService templates;
+
+    @Resource
+    private VerificationTemplateMapper history;
+
+    @Resource
     private VerificationTool tool;
 
     @Resource
@@ -69,23 +78,22 @@ public class VerificationServiceImpl implements VerificationService {
             records.artifact(project, null),
             planner.providers(project),
             records.reports(project).stream().map(this::report).toList(),
-            tool.available());
+            tool.available(),
+            history.history(project));
     }
 
     @Override
     public Overview save(String project,
         long revision,
         JsonNode policy,
-        String actor) {
+        String actor,
+        Reference source) {
         check(project, revision);
-        ObjectNode validated = validated(project, policy);
-        if (records.save(project,
-                revision,
-                validated.toString(),
-                actor,
-                System.currentTimeMillis()) != 1) {
-            throw new VerificationException(VerificationErrorCode.CHANGED);
-        }
+        templates.capture(project,
+            revision,
+            validated(project, policy),
+            source,
+            actor);
         return read(project);
     }
 

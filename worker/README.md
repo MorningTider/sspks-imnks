@@ -15,10 +15,10 @@
 ## 新项目如何接入
 
 1. 在项目和流水线中配置版本来源、构建节点、权限、依赖、生命周期和验收策略。源码与产物只提供待验证的输入。
-2. 复用受信协议时，可以在运维目录中增补两份声明。将该目录的真实绝对路径通过 `SPK_ACCEPTANCE_CONFIG` 分发给平台和所有 Worker。只允许运维人员写入，不能使用项目目录、软链接或任务传来的路径。两个文件都必须存在，没有新增内容的文件写 `{}`。在测试环境校验后同步更新，并重新加载相关进程。
-3. [应用验收](../docs/verification/upgrade-risk-review.md)通过 `acceptance-extensions.json` 的 `bindings` 关联 `profiles`。例如，已有队列服务协议兼容时可追加 `{"bindings":{"example-client":"queue"}}`。要验证不同接口，另建 profile 并声明请求、样本和断言。
+2. 常规验收优先使用[平台模板](../docs/verification/templates.md)。需要[额外受信协议](../docs/verification/trusted-bindings.md)时，可以在运维目录中增补两份声明。将该目录的真实绝对路径通过 `SPK_ACCEPTANCE_CONFIG` 分发给平台和所有 Worker。只允许运维人员写入，不能使用项目目录、软链接或任务传来的路径。两个文件都必须存在，没有新增内容的文件写 `{}`。在测试环境校验后同步更新，并重新加载相关进程。
+3. [应用验收](../docs/verification/upgrade-risk-review.md)通过 `acceptance-extensions.json` 的 `bindings` 关联 `profiles`。例如，在已安装 queue 规则且协议兼容时可追加 `{"bindings":{"example-client":"queue"}}`。要验证不同接口，另建 profile 并声明请求、样本和断言。
 4. [结构迁移验收](../docs/verification/schema-verification.md)通过 `upgrade-contracts.json` 的 `verifier` 关联 `migrations`。该协议目前面向带迁移日志的 PostgreSQL 应用。同一 ID 只能选一种附加验收入口。基础验收仍按项目策略执行。
-5. 不覆盖内置规则，不根据套件名、仓库地址或业务字段选择代码路径。新协议须有明确的参数、证据及拒绝条件。参见[工程规范](../AGENTS.md)。
+5. 不覆盖已迁入的规则，不根据套件名、仓库地址或业务字段选择代码路径。新协议须有明确的参数、证据及拒绝条件。参见[工程规范](../AGENTS.md)。
 
 ## 验证与发行
 
@@ -31,7 +31,7 @@ python3 -B -m unittest discover -s deploy -p test_upgrade_distribution.py
 (cd worker && SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest tests.test_acceptance tests.test_native_automation tests.test_probe_profiles)
 ```
 
-新增运行文件时，同步更新按路径排序的 [runtime.list](runtime.list)。macOS 和 systemd 发行脚本按清单复制整个目录结构。服务端从同一目录打包规则和架构映射。安装后在平台 JAR 同级目录运行 `python3 -B sspks_upgrade_contract.py --check-runtime` 核对文件并逐条加载声明。切换前排空任务，回滚时使用同一批次的 JAR、Worker、配置和前端文件。
+新增运行文件时，同步更新按路径排序的 [runtime.list](runtime.list)。macOS 和 systemd 发行脚本按清单复制整个目录结构。服务端从同一目录打包空白基线和架构映射。升级时迁入旧安装声明。安装后在平台 JAR 同级目录运行 `python3 -B sspks_upgrade_contract.py --check-runtime` 核对文件并逐条加载声明。切换前排空任务，回滚时使用同一批次的 JAR、Worker、配置和前端文件。
 
 ## 进程和配置归属
 

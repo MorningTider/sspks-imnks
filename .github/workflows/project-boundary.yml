@@ -1,0 +1,16 @@
+name: Project boundary
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  project-boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check generic runtime and migration boundaries
+        run: |
+          python3 -B -m unittest deploy.tests.test_worker_generic
+          cd worker
+          python3 -B -m unittest tests.test_verification_registry tests.test_policy_migration

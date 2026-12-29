@@ -1,6 +1,6 @@
 # 自动构建与工具链复核设计
 
-[手册首页](../README.md) · [开发与验证](README.md) · [网络与目录运维](../operations/network.md) · [Worker 手册](../operations/worker.md)
+[手册首页](../README.md) · [开发与验证](README.md) · [接入复核与验收建议](onboarding-review.md) · [网络与目录运维](../operations/network.md) · [Worker 手册](../operations/worker.md)
 
 新增上游时，平台按固定提交中各工作目录的声明识别模板、版本要求和构建目标。例如同一个仓库内的前端与后端可有独立模板、镜像和依赖锁。项目名称和仓库地址只用于识别来源。相同工具声明在相同架构、预设和目录范围下使用同一套匹配规则。
 

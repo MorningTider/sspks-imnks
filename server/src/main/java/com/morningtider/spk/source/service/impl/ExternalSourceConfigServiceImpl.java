@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -227,8 +228,8 @@ public class ExternalSourceConfigServiceImpl
         ExternalSourceConfigDo source = find(id);
         String stored = mapper.findMatrix(id);
         if (stored == null) {
-            return List.of(new ExternalCatalogTargetDto("synology_geminilake_920+",
-                    "geminilake",
+            return List.of(new ExternalCatalogTargetDto(DsmTarget.DEFAULT.unique(),
+                    DsmTarget.DEFAULT.arch(),
                     source.getFirmware()));
         }
         try {

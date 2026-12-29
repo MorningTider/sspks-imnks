@@ -157,7 +157,10 @@ public enum DeviceErrorCode implements ServiceCode {
         "无法确认采集脚本升级结果。请重新检查版本，并核对最近一次完整清单"),
     COLLECTOR_OCCUPIED("0100055",
         HttpStatus.CONFLICT,
-        "设备正在验收，请在验收结束后再维护采集脚本");
+        "设备正在验收，请在验收结束后再维护采集脚本"),
+    SUPPLY_CHANGED("0100056",
+        HttpStatus.CONFLICT,
+        "设备快照、供源版本或影响范围已变化，请刷新供源状态并重新确认");
 
     private final String code;
     private final HttpStatus status;

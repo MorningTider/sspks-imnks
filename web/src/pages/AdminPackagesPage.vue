@@ -361,7 +361,7 @@ function unlist(item: AdminArtifact) {
                             {{ versionRows ? "状态" : "该版本状态" }}
                         </th>
                         <th v-if="review && selectedPackage" scope="col">
-                            DS920+ 实机
+                            旧版实机验收
                             <small v-if="data?.runtimeFirmware"
                                 >DSM {{ data.runtimeFirmware }}</small
                             >
@@ -465,7 +465,7 @@ function unlist(item: AdminArtifact) {
                         </td>
                         <td
                             v-if="review && selectedPackage"
-                            data-label="DS920+ 实机"
+                            data-label="旧版实机验收"
                         >
                             {{ runtimeResult(item.id) }}
                         </td>

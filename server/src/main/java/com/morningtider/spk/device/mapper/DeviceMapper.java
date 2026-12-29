@@ -1,6 +1,7 @@
 package com.morningtider.spk.device.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.device.entity.DeviceDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -64,4 +65,12 @@ public interface DeviceMapper extends BaseMapper<DeviceDo> {
      * @return 去重后的架构代号，空串表示有设备尚未同步或上次同步失败
      */
     List<String> enabledArchitectures();
+
+    /**
+     * 查询启用设备的有效清单投影，不读取设备名称、连接参数或包列表。
+     *
+     * @param now 当前毫秒时间戳
+     * @return 机型、架构和固件组合，缺测设备保留空项
+     */
+    List<DsmTarget.Profile> enabledTargets(@Param("now") long now);
 }

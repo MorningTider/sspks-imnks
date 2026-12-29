@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from sspks.acceptance.sspks_probe_steps import backup_directory
 from sspks.acceptance.sspks_probe_http import Client
-from sspks.acceptance.sspks_app_probe import EXTENSIONS
+from tests.legacy_declarations import EXTENSIONS
 
 
 PROFILE = EXTENSIONS["MoviePilot"]

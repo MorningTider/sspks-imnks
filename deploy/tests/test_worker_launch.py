@@ -1,11 +1,13 @@
 """Check pool installation without touching system services or an existing account."""
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -125,9 +127,15 @@ class WorkerLaunchTest(unittest.TestCase):
         preflight = script[script.index("prepare_pool() {"):script.index("\nsudo -v")]
         rollback = script[script.index("previous=$(mktemp"):script.index("\nstop_service worker\n")]
         with tempfile.TemporaryDirectory(prefix="Worker upgrade ") as directory:
-            app, stage = Path(directory) / "app", Path(directory) / "release"
+            root = Path(directory).resolve()
+            app, stage = root / "app", root / "release"
             stage.mkdir()
-            (stage / "runtime").symlink_to(ROOT / "worker")
+            shutil.copytree(ROOT / "worker", stage / "runtime",
+                            ignore=shutil.ignore_patterns("tests", "__pycache__"))
+            (app / "runtime").mkdir(parents=True)
+            with ZipFile(app / "runtime/platform.jar", "w") as jar:
+                for name in ("acceptance-extensions.json", "upgrade-contracts.json"):
+                    jar.write(ROOT / "worker/tests/fixtures/legacy" / name, "BOOT-INF/classes/" + name)
             (app / "venv/bin").mkdir(parents=True)
             (app / "venv/bin/python").symlink_to(sys.executable)
             subprocess.run([sys.executable, "-B", str(stage / "runtime/build-worker.py"),
@@ -147,7 +155,8 @@ class WorkerLaunchTest(unittest.TestCase):
                 self.assertFalse(list(app.glob(".pool-launch.*")))
                 return result
 
-            self.assertEqual(0, run(1).returncode)
+            check = run(1)
+            self.assertEqual(0, check.returncode, check.stderr)
             self.assertEqual(42, run(0).returncode)
             # Platform copy already exists when preparing the second script fails.
             (app / "run-worker.sh").write_text('app="$1"\n')

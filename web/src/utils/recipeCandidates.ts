@@ -1,4 +1,5 @@
 import { toolsByTemplate } from "./toolVersions";
+import type { ReviewSource } from "./onboardingReview";
 import type { StepExecutor } from "../api/buildTasks";
 import {
     containerCandidates,
@@ -36,7 +37,7 @@ export interface RecipeCandidate {
     incomplete?: boolean;
     port?: string;
 }
-interface RepositoryLayout {
+interface RepositoryLayout extends ReviewSource {
     onboardingMatches?: OnboardingMatch[] | null;
     commitSha: string;
     buildLocations: {
@@ -146,11 +147,17 @@ export function candidates(
                     /^dist\/s?bin\/[a-zA-Z0-9_][a-zA-Z0-9_-]{0,79}$/.test(
                         output,
                     );
-                const launch = binary
-                    ? "./" + binary
-                    : installed
-                      ? "./" + output
-                      : undefined;
+                const launch =
+                    template === "go" &&
+                    templates.length === 1 &&
+                    !checks?.length &&
+                    entries?.includes("func main()")
+                        ? "./dist/app"
+                        : binary
+                          ? "./" + binary
+                          : installed
+                            ? "./" + output
+                            : undefined;
                 return [
                     {
                         template,
@@ -228,6 +235,7 @@ export async function analyzeCandidate(
     if (!layout || layout.commitSha !== commit)
         throw new Error("固定提交已变化，请重新获取候选。");
     return {
+        layout,
         items: candidates(layout, options),
         nodes: layout.analysisTruncated
             ? []

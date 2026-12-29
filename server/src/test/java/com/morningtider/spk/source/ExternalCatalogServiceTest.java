@@ -95,6 +95,13 @@ class ExternalCatalogServiceTest {
         assertEquals("fixture", merged.get(2).arch());
         assertEquals(List.of(third), merged.get(2).targets());
 
+        ExternalCatalogTargetDto generic = new ExternalCatalogTargetDto("synology_x86_64_lab.2+",
+            "x86_64",
+            "7.4-90080");
+        assertEquals(List.of(generic),
+            service.validateMatrix("https://packages.example/dsm",
+                List.of(generic)));
+
         ExternalCatalogTargetDto invalid = new ExternalCatalogTargetDto("synology_geminilake_920+",
             "fixture",
             "7.2-72806");

@@ -13,6 +13,7 @@ import { formatDateTime } from "../utils/dateTime";
 const props = defineProps<{
     entry: AcceptanceReport;
     preview: boolean;
+    readOnly?: boolean;
     autoRefresh?: boolean;
     busy: boolean;
     canRun: boolean;
@@ -182,6 +183,7 @@ function adopt() {
                 <summary>验收计划</summary>
                 <pre>{{ JSON.stringify(report.plan, null, 2) }}</pre>
                 <button
+                    v-if="!readOnly"
                     type="button"
                     class="secondary"
                     :disabled="busy || (preview && entry.status !== 'PREVIEW')"

@@ -2,6 +2,7 @@ package com.morningtider.spk.artifact.component;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
+import com.morningtider.spk.artifact.dto.TrustedBindingDto;
 import com.morningtider.spk.artifact.entity.SpkArtifactDo;
 import com.morningtider.spk.artifact.entity.SpkOriginDo;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
@@ -12,6 +13,7 @@ import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkVersion;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -25,10 +27,11 @@ import java.util.List;
 import java.util.Map;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.system.ApplicationHome;
 import org.springframework.stereotype.Component;
 
 /**
- * 根据平台随服务交付的声明核对升级材料。制品本身不能添加、关闭或放宽项目的验收要求。
+ * 根据部署时保留的受信声明核对升级材料。制品本身不能添加、关闭或放宽项目的验收要求。
  */
 @Component
 public class SpkUpgradeRelease {
@@ -42,6 +45,10 @@ public class SpkUpgradeRelease {
     @Value("${SPK_ACCEPTANCE_CONFIG:}")
     private String configDirectory;
 
+    @Value("${SPK_ACCEPTANCE_BASELINE:}")
+    private String baselineDirectory;
+
+    private List<TrustedBindingDto> bindings;
     private Map<String, Contract> contracts;
     private final LinkedHashMap<Identity, Evidence> verified =
         new LinkedHashMap<>();
@@ -51,7 +58,35 @@ public class SpkUpgradeRelease {
      */
     @PostConstruct
     public void load() {
-        contracts = UpgradeDeclarations.load(configDirectory);
+        File source = new ApplicationHome(SpkUpgradeRelease.class).getSource();
+        Path baseline = null;
+        if (source != null && source.isFile()) {
+            Path directory = source.toPath().toAbsolutePath().getParent();
+            // 单机发行包的 JAR 和 Worker 必须读取同一份安装基线。独立容器使用持久卷。
+            if (Files.exists(directory.resolve("sspks"),
+                    LinkOption.NOFOLLOW_LINKS)) {
+                baseline = directory.resolve("sspks/config");
+            } else if ("platform.jar".equals(source.getName()) &&
+                (baselineDirectory == null || baselineDirectory.isBlank())) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID);
+            }
+        }
+        if (baseline == null &&
+            baselineDirectory != null &&
+            !baselineDirectory.isBlank()) baseline = Path.of(baselineDirectory);
+        UpgradeDeclarations.Loaded loaded = UpgradeDeclarations.load(baseline,
+            configDirectory);
+        contracts = loaded.contracts();
+        bindings = loaded.bindings();
+    }
+
+    /**
+     * 返回启动时已核实的套件绑定。
+     *
+     * @return 安装基线和运维补充项的只读列表
+     */
+    public List<TrustedBindingDto> bindings() {
+        return bindings;
     }
 
     /**

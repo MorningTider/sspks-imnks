@@ -2,8 +2,16 @@ import { ref, onMounted } from "vue";
 import { request } from "../api/request";
 
 export type TargetArchitecture = "x86_64" | "armv8";
-interface TargetProfile {
+export interface InventoryProfile {
     model: string;
+    arch: string;
+    firmware: string;
+}
+export interface TargetProfile {
+    model: string;
+    profiles: InventoryProfile[];
+    legacyModel: string;
+    legacyTarget: { unique: string; arch: string };
     firmware: string;
     architecture: TargetArchitecture | null;
 }

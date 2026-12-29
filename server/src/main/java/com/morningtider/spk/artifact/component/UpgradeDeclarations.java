@@ -3,6 +3,7 @@ package com.morningtider.spk.artifact.component;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease.Contract;
+import com.morningtider.spk.artifact.dto.TrustedBindingDto;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import java.io.IOException;
@@ -10,15 +11,18 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.core.io.ClassPathResource;
 
 /**
- * 只合并平台发行包和运维目录提供的声明。按完整条目追加，不能通过覆盖子字段放宽已发布的验收要求。
+ * 只合并安装时迁移的受信基线和运维目录提供的声明。按完整条目追加，不能通过覆盖子字段放宽已发布的验收要求。
  */
 final class UpgradeDeclarations {
 
@@ -30,26 +34,43 @@ final class UpgradeDeclarations {
 
     private UpgradeDeclarations() {}
 
+    record Loaded(Map<String, Contract> contracts,
+        List<TrustedBindingDto> bindings) {}
+
     /**
      * 启动时一次性关联套件与验证器，失败时阻止服务带着不完整的审批条件启动。
      *
+     * @param baseline 安装目录的基线，开发环境使用空白基线
      * @param configured 可选的受信增量目录
-     * @return 以套件标识为键的验收约束
+     * @return 生效的契约及只读摘要
      */
-    static Map<String, Contract> load(String configured) {
+    static Loaded load(Path baseline, String configured) {
         try {
-            ObjectNode contracts = read(null, CONTRACTS);
-            ObjectNode extensions = read(null, EXTENSIONS);
-            require(!contracts.isEmpty());
+            if (baseline != null) require(baseline.isAbsolute() && baseline.toRealPath().equals(baseline));
+            ObjectNode manifest = read(baseline, "baseline.json", null);
+            require(manifest.size() == 2);
+            ObjectNode contracts = read(baseline,
+                CONTRACTS,
+                text(manifest.path(CONTRACTS)));
+            ObjectNode extensions = read(baseline,
+                EXTENSIONS,
+                text(manifest.path(EXTENSIONS)));
+            verifyExtensions(extensions, contracts);
+            Set<String> installed = new HashSet<>(contracts.properties().stream().map(Map.Entry::getKey).toList());
+            extensions
+                .path("bindings")
+                .fieldNames()
+                .forEachRemaining(installed::add);
             if (configured != null && !configured.isEmpty()) {
                 Path directory = Path.of(configured);
                 require(directory.isAbsolute() &&
                         Files.isDirectory(directory,
                             LinkOption.NOFOLLOW_LINKS) &&
                         directory.toRealPath().equals(directory));
-                append(contracts, read(directory, CONTRACTS));
+                append(contracts, read(directory, CONTRACTS, null));
                 for (Map.Entry<String, JsonNode> group : read(directory,
-                    EXTENSIONS).properties()) {
+                    EXTENSIONS,
+                    null).properties()) {
                     append(object(extensions.path(group.getKey())),
                         object(group.getValue()));
                 }
@@ -62,7 +83,29 @@ final class UpgradeDeclarations {
                     resolve(object(entry.getValue()),
                         extensions.path("migrations")));
             }
-            return Map.copyOf(rules);
+            List<TrustedBindingDto> summaries = new ArrayList<>();
+            for (Map.Entry<String, JsonNode> binding : extensions
+                .path("bindings")
+                .properties()) {
+                String key = binding.getKey();
+                String name = text(binding.getValue());
+                JsonNode profile = extensions.path("profiles").path(name);
+                summaries.add(new TrustedBindingDto(key,
+                        name,
+                        text(profile.path("phase")),
+                        profile.path("platform").asText("linux/amd64"),
+                        installed.contains(key) ? "BASELINE" : "OPERATOR",
+                        profile.has("postgres") ? "POSTGRES" : "HTTP"));
+            }
+            rules.forEach((key, rule) ->
+                summaries.add(new TrustedBindingDto(key,
+                        rule.verifier(),
+                        "upgrade",
+                        rule.platform(),
+                        installed.contains(key) ? "BASELINE" : "OPERATOR",
+                        "MIGRATION")));
+            summaries.sort(Comparator.comparing(TrustedBindingDto::packageId));
+            return new Loaded(Map.copyOf(rules), List.copyOf(summaries));
         } catch (IOException | IllegalArgumentException invalid) {
             throw new ArtifactException(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID,
                 invalid);
@@ -70,14 +113,17 @@ final class UpgradeDeclarations {
     }
 
     private static ObjectNode read(Path directory,
-        String file) throws IOException {
+        String file,
+        String expected) throws IOException {
         Path path = directory == null ? null : directory.resolve(file);
         if (path != null) require(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS));
         try (InputStream input = path == null
                 ? new ClassPathResource(file).getInputStream()
                 : Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
             byte[] content = input.readNBytes(MAX_BYTES + 1);
-            require(content.length <= MAX_BYTES);
+            require(content.length <= MAX_BYTES &&
+                    (expected == null ||
+                        expected.equals(DigestUtils.sha256Hex(content))));
             return object(UpgradeArchive.JSON.readTree(content));
         }
     }

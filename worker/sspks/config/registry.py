@@ -1,9 +1,12 @@
 """Load the distribution and optional operator-only verification declarations."""
+import hashlib
 import json
 import os
 import re
 from pathlib import Path
 
+LIMIT = 4 << 20
+BASELINE = "baseline.json"
 CONTRACTS = "upgrade-contracts.json"
 EXTENSIONS = "acceptance-extensions.json"
 BUNDLED = Path(__file__).resolve().parent
@@ -16,11 +19,19 @@ def _unique(pairs):
     return result
 
 
-def _read(directory, name):
+def content(directory, name):
     path = directory / name
-    if not path.is_file() or path.is_symlink() or path.stat().st_size > 4 << 20:
+    if not path.is_file() or path.is_symlink() or path.stat().st_size > LIMIT:
         raise ValueError("Missing trusted verification file")
-    value = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+    return path.read_bytes()
+
+
+def _read(directory, name):
+    return _decode(content(directory, name))
+
+
+def _decode(raw):
+    value = json.loads(raw, object_pairs_hook=_unique)
     if not isinstance(value, dict):
         raise ValueError("Invalid verification declarations")
     return value
@@ -44,10 +55,32 @@ def architecture(value):
     return matches[0] if len(matches) == 1 else None
 
 
+def baseline_bytes(directory):
+    """Read both files as one version. A damaged installation must never act like a new install."""
+    manifest = _read(directory, BASELINE)
+    if (set(manifest) != {CONTRACTS, EXTENSIONS} or
+            not all(isinstance(value, str) for value in manifest.values())):
+        raise ValueError("Invalid verification manifest")
+    files = {name: content(directory, name) for name in manifest}
+    if any(hashlib.sha256(raw).hexdigest() != manifest[name] for name, raw in files.items()):
+        raise ValueError("Verification baseline mismatch")
+    return files
+
+
+def baseline(directory):
+    files = baseline_bytes(directory)
+    contracts = _decode(files[CONTRACTS])
+    groups = _decode(files[EXTENSIONS])
+    try:
+        _validate(contracts, groups)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Incomplete verification baseline") from exc
+    return contracts, groups
+
+
 def load_config():
     """Allow new bindings only. The source tree, SPK and job environment cannot select these files."""
-    contracts = _read(BUNDLED, CONTRACTS)
-    extensions = _read(BUNDLED, EXTENSIONS)
+    contracts, extensions = baseline(BUNDLED)
     configured = os.environ.get("SPK_ACCEPTANCE_CONFIG")
     if configured:
         directory = Path(configured)

@@ -21,6 +21,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git python3 \
 RUN mkdir -p /app/data && chown 10001:10001 /app/data
 COPY deploy/tools/sspks_backup.py /app/sspks_backup.py
 COPY --from=server /build/target/spk-platform-*.jar /app/platform.jar
+COPY deploy/compose/acceptance.py /app/acceptance.py
+COPY worker/sspks/config/ /app/tools/sspks/config/
+COPY worker/sspks/acceptance/ /app/tools/sspks/acceptance/
 USER 10001:10001
 EXPOSE 8090
-ENTRYPOINT ["java", "-jar", "/app/platform.jar"]
+ENTRYPOINT ["python3", "-IB", "/app/acceptance.py"]

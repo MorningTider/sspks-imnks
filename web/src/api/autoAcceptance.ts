@@ -3,6 +3,10 @@ import type {
     AcceptanceOverview,
     AcceptancePolicy,
     AcceptanceReport,
+    AcceptanceTemplate,
+    TemplateSummary,
+    TemplateReference,
+    TemplateContent,
 } from "../types/autoAcceptance";
 
 function endpoint(projectId: string) {
@@ -29,10 +33,11 @@ export function saveAutoAcceptance(
     projectId: string,
     revision: number,
     policy: AcceptancePolicy,
+    template?: TemplateReference,
 ) {
     return request<AcceptanceOverview>(
         endpoint(projectId),
-        json("PUT", { revision, policy }),
+        json("PUT", { revision, policy, template }),
     );
 }
 
@@ -56,5 +61,47 @@ export function runAutoAcceptance(
     return request<AcceptanceReport>(
         endpoint(projectId) + "/run",
         json("POST", { revision, artifactId }),
+    );
+}
+
+export function readPolicyRevision(projectId: string, revision: number) {
+    return request<AcceptancePolicy>(
+        endpoint(projectId) + "/revisions/" + revision,
+    );
+}
+
+const templates = "/api/admin/verification-templates";
+function versionPath(version: TemplateReference) {
+    return (
+        templates +
+        "/" +
+        encodeURIComponent(version.id) +
+        "/" +
+        version.revision
+    );
+}
+export function listAcceptanceTemplates() {
+    return request<TemplateSummary[]>(templates);
+}
+export function readAcceptanceTemplate(version: TemplateReference) {
+    return request<AcceptanceTemplate>(versionPath(version));
+}
+export function saveAcceptanceTemplate(
+    content: TemplateContent,
+    base?: TemplateReference,
+) {
+    return request<AcceptanceTemplate>(
+        base ? templates + "/" + encodeURIComponent(base.id) : templates,
+        json(base ? "PUT" : "POST", {
+            name: content.name,
+            policy: content.policy,
+            revision: base?.revision ?? 0,
+        }),
+    );
+}
+export function approveAcceptanceTemplate(version: TemplateReference) {
+    return request<AcceptanceTemplate>(
+        versionPath(version) + "/approve",
+        json("POST", {}),
     );
 }

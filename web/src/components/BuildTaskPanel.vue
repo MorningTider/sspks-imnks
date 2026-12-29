@@ -2849,7 +2849,8 @@ usePolling(
                 <tbody>
                     <tr>
                         <th scope="row">
-                            {{ defaultTarget?.model ?? "目标机型" }} · DSM
+                            {{ defaultTarget?.model ?? "目标机型" }} ·
+                            平台校验基线 DSM
                             {{ defaultTarget?.firmware ?? "未读取" }}
                         </th>
                         <td v-for="(_, state) in states" :key="state">

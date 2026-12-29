@@ -13,7 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 正式源、历史回退和设备预览共用的候选选择规则。回退仅替换旧入口的匹配集，
+ * 正式源、历史回退和设备预览共用的候选选择规则。回退仅替换经确认目标的匹配集，
  * 下架对所有机型生效，其他机型独占的制品仍参与后续供源。
  */
 public final class DsmSupplyPolicy {
@@ -101,16 +101,18 @@ public final class DsmSupplyPolicy {
     }
 
     /**
-     * 沿用旧入口的回退范围，已发布列表可同时包含其他机型的包。
+     * 按本次指定机型确定回退范围，已发布列表可同时包含其他机型的包。
      *
      * @param published 按创建时间和 ID 倒序排列的已发布数字版本
-     * @param selected 已核验且适用于旧入口的目标
-     * @param firmware 旧入口使用的平台验收固件
+     * @param selected 已核验且适用于目标机型的目标
+     * @param firmware 所选目标的固件
+     * @param machine 所选机型和架构
      * @return 全局下架范围及切换后的完整目录
      */
     public static Rollback rollback(List<Candidate> published,
         Candidate selected,
-        String firmware) {
+        String firmware,
+        DsmTarget machine) {
         List<Candidate> removed = new ArrayList<>();
         List<Candidate> remaining = new ArrayList<>();
         List<Candidate> checks = new ArrayList<>();
@@ -118,9 +120,7 @@ public final class DsmSupplyPolicy {
         checks.add(selected);
         for (Candidate candidate : published) {
             if (selected.artifact().getId().equals(candidate.artifact().getId())) continue;
-            if (compatible(candidate.index().info(),
-                    firmware,
-                    DsmTarget.DEFAULT)) {
+            if (compatible(candidate.index().info(), firmware, machine)) {
                 int order = SpkVersion.compare(candidate.artifact().getVersion(),
                     selected.artifact().getVersion());
                 if (order > 0) {

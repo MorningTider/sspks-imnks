@@ -99,7 +99,11 @@ class SystemdRollbackTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         (self.home / "web").mkdir()
-        self.old = {"platform.jar": "working jar", "revision": "old", "build-worker.py": "old worker",
+        with ZipFile(self.home / "platform.jar", "w") as jar:
+            for name in ("upgrade-contracts.json", "acceptance-extensions.json"):
+                jar.write(WORKER / "tests/fixtures/legacy" / name, "BOOT-INF/classes/" + name)
+        self.old_jar = (self.home / "platform.jar").read_bytes()
+        self.old = {"revision": "old", "build-worker.py": "old worker",
                     "build-spk.sh": "old script", "web/index.html": "old web"}
         for name, data in self.old.items():
             (self.home / name).write_text(data)
@@ -116,6 +120,7 @@ class SystemdRollbackTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
         else:
             self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.old_jar, (self.home / "platform.jar").read_bytes())
             for name, data in self.old.items():
                 self.assertEqual((self.home / name).read_text(), data, name)
         return result
@@ -159,7 +164,10 @@ class SystemdRollbackTests(unittest.TestCase):
 
     def test_success_sets_package_and_entry_permissions(self):
         self.upgrade()
-        self.assertEqual(next(self.home.glob("release.*/previous.jar")).read_text(), "working jar")
+        self.assertEqual(next(self.home.glob("release.*/previous.jar")).read_bytes(), self.old_jar)
+        for name in ("upgrade-contracts.json", "acceptance-extensions.json", "baseline.json"):
+            self.assertEqual((WORKER / "tests/fixtures/legacy" / name).read_bytes(),
+                             (self.home / "sspks/config" / name).read_bytes())
         for directory in (self.home / "sspks").rglob("*"):
             expected = 0o755 if directory.is_dir() or directory.suffix == ".sh" else 0o644
             self.assertEqual(directory.stat().st_mode & 0o777, expected, str(directory))

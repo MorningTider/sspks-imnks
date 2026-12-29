@@ -17,6 +17,8 @@ import {
     type ExternalPackage,
     type ExternalSourceConfiguration,
 } from "../api/externalSources";
+import InventoryTargetPicker from "./InventoryTargetPicker.vue";
+import { useTargetProfile } from "../utils/targetProfile";
 import ExternalFeedPanel from "./ExternalFeedPanel.vue";
 import ExternalHealthPanel from "./ExternalHealthPanel.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -67,6 +69,7 @@ function searchSources() {
     return loadSourcePage(1);
 }
 const configurationNotice = ref("");
+const defaultTarget = useTargetProfile();
 const feedPanel = ref<InstanceType<typeof ExternalFeedPanel>>();
 const healthPanel = ref<InstanceType<typeof ExternalHealthPanel>>();
 function configureHealth(source: ExternalSourceConfiguration) {
@@ -77,7 +80,9 @@ function configureFeed(source: ExternalSourceConfiguration) {
 }
 function showFeeds() {
     feedPanel.value?.showPreview(
-        sourcePage.value?.items[0]?.firmware ?? "7.4-90080",
+        sourcePage.value?.items[0]?.firmware ??
+            defaultTarget.value?.firmware ??
+            "",
     );
 }
 async function feedSaved(message: string) {
@@ -229,15 +234,7 @@ async function restoreMatrix() {
 }
 
 function resetMatrix() {
-    matrixTargets.value = firmware.value
-        ? [
-              {
-                  unique: "synology_geminilake_920+",
-                  arch: "geminilake",
-                  firmware: firmware.value,
-              },
-          ]
-        : [];
+    matrixTargets.value = [];
     matrixError.value = "";
     matrixNotice.value = "";
 }
@@ -648,7 +645,12 @@ async function importPackage(remote: boolean) {
                     }}
                 </h2>
                 <p v-if="view !== 'upload'">
-                    {{ sourceUrl }} · DS920+ · DSM {{ firmware }}
+                    {{ sourceUrl }} ·
+                    <template v-if="matrixActive">按目标矩阵查询</template>
+                    <template v-else
+                        >{{ defaultTarget?.legacyModel ?? "旧版目标" }} · DSM
+                        {{ firmware }}</template
+                    >
                 </p>
             </div>
             <div class="row-actions">
@@ -713,7 +715,7 @@ async function importPackage(remote: boolean) {
                 />
             </label>
             <label>
-                DS920+ 的 DSM 版本
+                {{ defaultTarget?.legacyModel ?? "旧版目标" }} 的 DSM 版本
                 <input
                     v-model.trim="editingFirmware"
                     pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
@@ -782,6 +784,10 @@ async function importPackage(remote: boolean) {
     </p>
     <details v-if="activeSource" class="card">
         <summary>DSM 目标矩阵</summary>
+        <p>
+            填入清单只更新表单。查询时会将各行的机型、架构和 DSM
+            版本发送给此套件源。
+        </p>
         <p v-if="loadingMatrix" role="status">正在读取目标矩阵…</p>
         <form @submit.prevent="queryMatrix">
             <fieldset
@@ -791,17 +797,28 @@ async function importPackage(remote: boolean) {
                 :disabled="busy || loadingMatrix || importing"
             >
                 <legend>目标 {{ index + 1 }}</legend>
+                <InventoryTargetPicker
+                    :profiles="defaultTarget?.profiles"
+                    @select="
+                        (p) =>
+                            Object.assign(target, {
+                                unique: p.model,
+                                arch: p.arch,
+                                firmware: p.firmware,
+                            })
+                    "
+                />
                 <label
                     >机型标识<input
                         v-model.trim="target.unique"
                         required
-                        maxlength="82"
+                        maxlength="114"
                 /></label>
                 <label
                     >架构<input
                         v-model.trim="target.arch"
                         required
-                        maxlength="32"
+                        maxlength="40"
                 /></label>
                 <label
                     >DSM 版本<input
@@ -1099,7 +1116,11 @@ async function importPackage(remote: boolean) {
             <dd>{{ packageDetail.downloadUrl }}</dd>
         </dl>
     </AdminFormDialog>
-    <ExternalFeedPanel ref="feedPanel" @saved="feedSaved" />
+    <ExternalFeedPanel
+        :target="defaultTarget"
+        ref="feedPanel"
+        @saved="feedSaved"
+    />
     <ExternalHealthPanel ref="healthPanel" />
 </template>
 

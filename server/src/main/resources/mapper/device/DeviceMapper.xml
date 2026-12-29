@@ -67,4 +67,16 @@
         END
         FROM spk_devices WHERE enabled = 1
     </select>
+    <select id="enabledTargets" resultType="com.morningtider.spk.artifact.support.DsmTarget$Profile">
+        WITH targets AS (
+            SELECT CASE WHEN last_sync_at BETWEEN #{now} - 300000 AND #{now}
+                    AND last_attempt_at IS NOT NULL AND error IS NULL AND json_valid(snapshot_json)
+                THEN snapshot_json ELSE '{}' END AS snapshot
+            FROM spk_devices WHERE enabled = 1
+        )
+        SELECT DISTINCT coalesce(json_extract(snapshot,'$.model'), '') AS model,
+               coalesce(json_extract(snapshot,'$.architecture'), '') AS arch,
+               coalesce(json_extract(snapshot,'$.dsmVersion'), '') AS firmware
+        FROM targets ORDER BY model, arch, firmware
+    </select>
 </mapper>

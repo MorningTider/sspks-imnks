@@ -21,6 +21,8 @@ case "$*" in
             touch "$CALLS.failed"
             exit 1
         fi ;;
+    "cp previous:/app/platform.jar -") tar -cf - -T /dev/null ;;
+    "compose -f compose.yaml run --rm --no-deps -T platform --previous") cat >/dev/null ;;
     "image save -o "*) echo fixture > "$4" ;;
     "compose -f compose.yaml config --quiet"|"info --format "*|"image tag "*|\
 "compose -f compose.yaml stop platform"|"compose -f compose.yaml build platform"|\
@@ -81,6 +83,8 @@ class DeployCliTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         calls = self.calls.read_text()
         self.assertLess(calls.index("image tag sha256:old"), calls.index("build platform"))
+        self.assertLess(calls.index("cp previous:/app/platform.jar"), calls.index("up --no-build"))
+        self.assertIn("platform --previous", calls)
         self.assertIn("--wait --wait-timeout 180 platform", calls)
         self.assertNotIn(" down", calls)
 

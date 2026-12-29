@@ -242,7 +242,13 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
     @Override
     public List<SpkArtifactDto> listCompatible(String firmware) {
-        return publishedCandidates(findCompatible(firmware, packages.list(true)))
+        return listCompatible(firmware, DsmTarget.DEFAULT);
+    }
+
+    @Override
+    public List<SpkArtifactDto> listCompatible(String firmware,
+        DsmTarget target) {
+        return publishedCandidates(readCandidates(packages.list(true), firmware, target))
             .stream()
             .map(Candidate::artifact)
             .toList();
@@ -263,16 +269,55 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         String artifactId,
         String expectedVersion,
         String actor) {
+        return restore(firmware,
+            packageId,
+            artifactId,
+            expectedVersion,
+            actor,
+            DsmTarget.DEFAULT,
+            null);
+    }
+
+    @Override
+    public void rollbackForDevice(String firmware,
+        String packageId,
+        String artifactId,
+        String expectedVersion,
+        String actor,
+        DsmTarget machine,
+        List<String> expectedRemoved) {
+        if (machine == null ||
+            machine.unique() == null ||
+            expectedRemoved == null ||
+            expectedRemoved.isEmpty()) throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
+        restore(firmware,
+            packageId,
+            artifactId,
+            expectedVersion,
+            actor,
+            machine,
+            expectedRemoved);
+    }
+
+    private String restore(String firmware,
+        String packageId,
+        String artifactId,
+        String expectedVersion,
+        String actor,
+        DsmTarget machine,
+        List<String> expectedRemoved) {
         SpkArtifactDto target = packages.find(artifactId, false);
         if (!packageId.equals(target.getPackageId()) ||
             DsmSupplyPolicy.ineligible(target) != null) {
             throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
         }
         List<SpkArtifactDto> published = packages.publishedVersions(packageId);
-        List<Candidate> candidates = findCompatible(firmware, published);
+        List<Candidate> candidates = readCandidates(published,
+            firmware,
+            machine);
         Candidate current = candidates
             .stream()
-            .reduce(this::latestVersion)
+            .reduce((a, b) -> DsmSupplyPolicy.latest(a, b, machine))
             .orElse(null);
         String targetVersion = target.getVersion();
         if (current == null ||
@@ -286,9 +331,7 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
         try {
             index = artifactIndex.read(verification.file(),
                 verification.sha256());
-            if (!DsmSupplyPolicy.compatible(index.info(),
-                    firmware,
-                    DsmTarget.DEFAULT)) {
+            if (!DsmSupplyPolicy.compatible(index.info(), firmware, machine)) {
                 throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
             }
         } catch (IOException exception) {
@@ -298,11 +341,20 @@ public class DsmRepositoryServiceImpl implements DsmRepositoryService {
 
         Rollback plan = DsmSupplyPolicy.rollback(candidates,
             new Candidate(target, index),
-            firmware);
+            firmware,
+            machine);
+        if (expectedRemoved != null &&
+            !expectedRemoved.equals(plan
+                    .removed()
+                    .stream()
+                    .map(item -> item.artifact().getId())
+                    .toList())) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_ROLLBACK_INVALID);
+        }
         String offeredVersion = plan
             .remaining()
             .stream()
-            .reduce(this::latestVersion)
+            .reduce((a, b) -> DsmSupplyPolicy.latest(a, b, machine))
             .orElseThrow()
             .artifact()
             .getVersion();

@@ -204,6 +204,7 @@ class AutomaticToolchainFlowTest {
             List.of(),
             List.of(),
             false,
+            0,
             List.of());
         when(analysis.preview("p", COMMIT, List.of())).thenReturn(report);
     }

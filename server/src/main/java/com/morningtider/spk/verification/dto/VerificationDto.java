@@ -76,5 +76,6 @@ public final class VerificationDto {
         Artifact artifact,
         List<String> providers,
         List<Report> reports,
-        boolean available) {}
+        boolean available,
+        List<VerificationTemplateDto.History> history) {}
 }

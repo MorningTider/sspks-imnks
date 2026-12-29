@@ -308,6 +308,7 @@ class ContainerAutomationTest {
             List.of(),
             List.of(),
             false,
+            0,
             List.of());
     }
 

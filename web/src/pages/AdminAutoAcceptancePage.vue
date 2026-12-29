@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import SuggestedChecks from "../components/SuggestedChecks.vue";
+import TrustedBindingsPanel from "../components/TrustedBindingsPanel.vue";
 import RefreshInterval from "../components/RefreshInterval.vue";
-import { onMounted } from "vue";
+import { onMounted, ref, watch } from "vue";
+import AcceptanceTemplatesPanel from "../components/AcceptanceTemplatesPanel.vue";
 import AutoAcceptancePolicy from "../components/AutoAcceptancePolicy.vue";
 import AutoAcceptanceReport from "../components/AutoAcceptanceReport.vue";
 import { useAutoAcceptance } from "../utils/useAutoAcceptance";
@@ -11,6 +14,11 @@ const props = defineProps<{ initialProjectId?: string }>();
 const emit = defineEmits<{ track: [project: string, run: string] }>();
 const {
     interval,
+    current,
+    reference,
+    useTemplate,
+    restore,
+    detach,
     paused,
     projects,
     projectId,
@@ -43,6 +51,24 @@ function track(runId: string) {
 }
 function runLatest() {
     return run(overview.value?.artifact?.id);
+}
+const templatesOpened = ref(false);
+const templateDirty = ref(false);
+const revisionToRestore = ref(0);
+function recordUnsaved(changed: boolean) {
+    templateDirty.value = changed;
+}
+watch(screen, (active) => {
+    if (active === "templates") templatesOpened.value = true;
+});
+watch(overview, () => {
+    revisionToRestore.value = 0;
+});
+function loadHistory() {
+    const entry = overview.value?.history?.find(
+        (row) => row.revision === revisionToRestore.value,
+    );
+    if (entry) return restore(entry);
 }
 onMounted(refresh);
 </script>
@@ -81,6 +107,7 @@ onMounted(refresh);
                     刷新
                 </button>
                 <button
+                    v-if="screen !== 'templates' && screen !== 'bindings'"
                     type="button"
                     class="secondary"
                     :disabled="
@@ -94,6 +121,7 @@ onMounted(refresh);
                     预览计划
                 </button>
                 <button
+                    v-if="screen !== 'templates' && screen !== 'bindings'"
                     type="button"
                     :disabled="!canRun || !overview?.artifact"
                     @click="runLatest"
@@ -120,6 +148,10 @@ onMounted(refresh);
                     ></span
                 >
                 <span>策略修订 {{ overview.revision }}</span>
+                <span v-if="current?.templateId"
+                    >基于 {{ current.templateName }} · 模板修订
+                    {{ current.templateRevision }}</span
+                >
                 <span>{{
                     overview.policy.mode === "REQUIRED"
                         ? "要求启动和重启"
@@ -142,9 +174,10 @@ onMounted(refresh);
             <p v-if="problem" class="error" role="alert">{{ problem }}</p>
         </template>
     </section>
-    <section v-if="overview" class="card auto-content">
+    <section class="card auto-content">
         <div class="row-actions tabs">
             <button
+                v-if="overview"
                 type="button"
                 class="secondary"
                 :aria-pressed="screen === 'reports'"
@@ -153,12 +186,29 @@ onMounted(refresh);
                 验收报告 · {{ overview.reports.length }}
             </button>
             <button
+                v-if="overview"
                 type="button"
                 class="secondary"
                 :aria-pressed="screen === 'policy'"
                 @click="select('policy')"
             >
                 验收策略{{ dirty ? " · 未保存" : "" }}
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                :aria-pressed="screen === 'templates'"
+                @click="select('templates')"
+            >
+                验收模板{{ templateDirty ? " · 未保存" : "" }}
+            </button>
+            <button
+                type="button"
+                class="secondary"
+                :aria-pressed="screen === 'bindings'"
+                @click="select('bindings')"
+            >
+                受信绑定
             </button>
             <button
                 v-if="preview"
@@ -170,8 +220,82 @@ onMounted(refresh);
                 计划预览
             </button>
         </div>
-        <template v-if="screen === 'policy'">
+        <TrustedBindingsPanel v-if="screen === 'bindings'" />
+        <AcceptanceTemplatesPanel
+            v-if="templatesOpened"
+            v-show="screen === 'templates'"
+            :project-draft="overview ? draft : undefined"
+            :project-id="projectId"
+            :revision="overview?.revision"
+            :artifact="overview?.available ? overview.artifact : null"
+            :disabled="busy"
+            @apply="useTemplate"
+            @dirty="recordUnsaved"
+        />
+        <template v-if="overview && screen === 'policy'">
             <fieldset class="editor" :disabled="busy">
+                <div class="row-actions">
+                    <span v-if="reference"
+                        >草稿引用 {{ reference.name }} · 修订
+                        {{ reference.revision }}，允许修改参数并增加检查。</span
+                    >
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="select('templates')"
+                    >
+                        选择验收模板
+                    </button>
+                    <button
+                        v-if="reference"
+                        type="button"
+                        class="secondary"
+                        @click="detach"
+                    >
+                        解除引用
+                    </button>
+                </div>
+                <div
+                    v-if="(overview.history?.length ?? 0) > 1"
+                    class="row-actions"
+                >
+                    <label class="history"
+                        >历史策略
+                        <select v-model="revisionToRestore">
+                            <option :value="0">选择项目历史修订</option>
+                            <option
+                                v-for="row in overview.history?.slice(1)"
+                                :key="row.revision"
+                                :value="row.revision"
+                            >
+                                修订 {{ row.revision }} ·
+                                {{
+                                    row.templateName
+                                        ? row.templateName +
+                                          " v" +
+                                          row.templateRevision
+                                        : "独立策略"
+                                }}
+                                · {{ row.actor }} ·
+                                {{ formatDateTime(row.createdAt) }}
+                            </option>
+                        </select>
+                    </label>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="!revisionToRestore"
+                        @click="loadHistory"
+                    >
+                        载入历史策略
+                    </button>
+                </div>
+                <SuggestedChecks
+                    :key="projectId"
+                    :project-id="projectId"
+                    :disabled="busy"
+                    v-model="draft"
+                />
                 <AutoAcceptancePolicy
                     v-model="draft"
                     :providers="overview.providers"
@@ -202,7 +326,11 @@ onMounted(refresh);
                 </div>
             </fieldset>
         </template>
-        <template v-else>
+        <template
+            v-else-if="
+                overview && (screen === 'reports' || screen === 'preview')
+            "
+        >
             <label
                 v-if="screen === 'reports' && overview.reports.length"
                 class="history"

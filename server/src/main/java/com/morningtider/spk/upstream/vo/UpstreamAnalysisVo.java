@@ -23,6 +23,7 @@ public record UpstreamAnalysisVo(String commitSha,
     List<String> pythonDependencies,
     List<String> unknowns,
     boolean analysisTruncated,
+    int gitlinkCount,
     List<OnboardingMatch> onboardingMatches) {
     /**
      * 映射固定提交的分析内容。
@@ -85,6 +86,7 @@ public record UpstreamAnalysisVo(String commitSha,
             result.pythonDependencies(),
             result.unknowns(),
             result.analysisTruncated(),
+            result.gitlinkCount(),
             result.onboardingMatches());
     }
 

@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.controller;
 
 import com.morningtider.spk.ai.component.AiRecipePricing;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.build.component.BuildDependencyMirrorClient;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto.Mirror;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -195,13 +196,28 @@ public class PlatformController {
      */
     @GetMapping("/admin/platform/settings/target")
     public Result<Target> target() {
-        return ResultUtils.success(new Target("DS920+",
+        List<DsmTarget.Profile> profiles =
+            platformSettingsService.targetProfiles();
+        String model = profiles.isEmpty()
+            ? "暂无有效机型"
+            : profiles.size() == 1
+              ? profiles.getFirst().model()
+              : "多个设备目标";
+        return ResultUtils.success(new Target(model,
                 platformSettingsService.acceptanceFirmware(),
-                platformSettingsService.targetArchitecture()));
+                platformSettingsService.targetArchitecture(),
+                profiles,
+                DsmTarget.LEGACY_MODEL,
+                DsmTarget.DEFAULT));
     }
 
-    /** 静态校验的兼容机型不参与新项目架构推断。 */
-    public record Target(String model, String firmware, String architecture) {}
+    /** firmware 是平台设置值，profiles 分别记录有效设备清单中的实际固件。 */
+    public record Target(String model,
+        String firmware,
+        String architecture,
+        List<DsmTarget.Profile> profiles,
+        String legacyModel,
+        DsmTarget legacyTarget) {}
 
     /** 当前仍需处理的异常。 */
     @GetMapping("/admin/platform/settings/warnings")
@@ -280,10 +296,10 @@ public class PlatformController {
     /**
      * 查询平台健康状态。
      *
-     * @return 服务状态、目标机型及 DSM 验证状态
+     * @return 服务状态、适用平台及 DSM 验证状态。公开接口不提供已登记设备信息
      */
     @GetMapping("/health")
     public Result<PlatformHealthVo> health() {
-        return ResultUtils.success(new PlatformHealthVo("UP", "DS920+", targetDsm));
+        return ResultUtils.success(new PlatformHealthVo("UP", "DSM", targetDsm));
     }
 }

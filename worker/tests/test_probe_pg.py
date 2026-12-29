@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from sspks.acceptance import sspks_probe_pg as pg
-from sspks.acceptance.sspks_app_probe import EXTENSIONS
+from tests.legacy_declarations import EXTENSIONS
 
 OPTIONS = EXTENSIONS["postgresql18"]["postgres"]
 

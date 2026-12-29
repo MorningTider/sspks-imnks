@@ -66,12 +66,34 @@ public class DeviceController {
      *
      * @param id 设备标识
      * @param artifactId 历史制品标识
+     * @param deviceTarget 为真时按该设备的机型和固件选择回退范围
      * @return 仅基于本地正式源和最近快照的预测
      */
     @GetMapping("/{id}/supply-preview/{artifactId}")
     public Result<DeviceSupplyVo> supplyPreview(@PathVariable String id,
-        @PathVariable String artifactId) {
-        return ResultUtils.success(DeviceSupplyVo.from(supply.preview(id, artifactId)));
+        @PathVariable String artifactId,
+        @RequestParam(defaultValue = "false") boolean deviceTarget) {
+        return ResultUtils.success(DeviceSupplyVo.from(deviceTarget
+                    ? supply.devicePreview(id, artifactId)
+                    : supply.preview(id, artifactId)));
+    }
+
+    /**
+     * 按已确认设备目标切换全局供源，不触发设备操作。
+     *
+     * @param id 已登记设备
+     * @param artifactId 旧版制品
+     * @param confirmation 管理员预览的变更标识
+     * @param principal 已认证的管理员
+     * @return 操作结果
+     */
+    @PostMapping("/{id}/supply-rollback/{artifactId}")
+    public Result<Void> rollbackSupply(@PathVariable String id,
+        @PathVariable String artifactId,
+        @RequestParam String confirmation,
+        Principal principal) {
+        supply.rollback(id, artifactId, confirmation, principal.getName());
+        return ResultUtils.success();
     }
 
     /**

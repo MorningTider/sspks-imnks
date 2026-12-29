@@ -9,7 +9,7 @@ from unittest.mock import patch
 from sspks.packaging import sspks_package as package
 from sspks.upgrade import sspks_upgrade as upgrade
 from sspks.upgrade import sspks_upgrade_rehearsal as rehearsal
-from sspks.upgrade.sspks_upgrade_contract import MIGRATIONS
+from tests.legacy_declarations import MIGRATIONS
 
 
 POINTER = {"pointer": "upgrade-guard.json", "pointerField": "copy.configurationBackup", "parent": "backups",

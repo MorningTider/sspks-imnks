@@ -73,7 +73,7 @@ const entry = {
     },
 };
 
-async function mount(t, responses, initialProjectId = projects[1].id) {
+function mockRequests(t, responses) {
     const calls = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
         if (url === "/api/public/csrf")
@@ -90,6 +90,11 @@ async function mount(t, responses, initialProjectId = projects[1].id) {
         const next = responses.shift();
         return next instanceof Response ? next : Response.json({ data: next });
     });
+    return calls;
+}
+
+async function mount(t, responses, initialProjectId = projects[1].id) {
+    const calls = mockRequests(t, responses);
     let state;
     const wrapper = {
         ...Page,
@@ -407,4 +412,261 @@ test("计划补齐遗漏字段并保留本项目场景、验收门槛与 AI 设�
         { checks: [first, first] },
     ])
         assert.ok(policyProblem(policy, [provider]));
+});
+
+test("已审批模板复制后允许覆盖端口、绑定精确修订，模板变更不影响项目；可载入历史策略", async (t) => {
+    const origin = {
+        id: "shared",
+        revision: 3,
+        name: "Web 服务",
+        approvedBy: "reviewer",
+        policy: { required: ["http"], port: 8080 },
+    };
+    const stored = {
+        ...overview,
+        revision: 3,
+        policy: { required: ["http"], port: 8090, ai: false },
+        history: [
+            {
+                revision: 3,
+                templateId: "shared",
+                templateRevision: 3,
+                templateName: "Web 服务",
+            },
+            { revision: 2 },
+        ],
+    };
+    const { state, calls, render } = await mount(t, [
+        projects,
+        overview,
+        stored,
+        overview.policy,
+    ]);
+    await state.useTemplate(origin);
+    assert.equal(state.dirty.value, true);
+    assert.equal(state.screen.value, "policy");
+    assert.match(await render(), /Web 服务/);
+    state.draft.value = JSON.stringify({
+        ...JSON.parse(state.draft.value),
+        port: 8090,
+    });
+    await state.save();
+    assert.deepEqual(calls.at(-1), [
+        endpoint,
+        "PUT",
+        {
+            revision: 2,
+            policy: stored.policy,
+            template: { id: "shared", revision: 3 },
+        },
+    ]);
+    assert.equal(state.dirty.value, false);
+    await state.restore(stored.history[1]);
+    assert.deepEqual(calls.at(-1), [
+        endpoint + "/revisions/2",
+        "GET",
+        undefined,
+    ]);
+    assert.equal(JSON.parse(state.draft.value).mode, "AUTO");
+    assert.equal(state.dirty.value, true);
+    assert.equal(state.reference.value, undefined);
+    assert.equal(origin.policy.port, 8080);
+});
+
+test("模板导出只保留名称和声明，拒绝导入审批状态、额外字段和模型凭据", async () => {
+    const { parseBundle, exportBundle } = await vite.ssrLoadModule(
+        "/src/utils/acceptanceTemplates.ts",
+    );
+    const template = {
+        name: "HTTP",
+        policy: { required: ["http"] },
+        id: "secret",
+        actor: "admin",
+        approvedBy: "reviewer",
+        revision: 3,
+    };
+    const exported = exportBundle(template);
+    assert.deepEqual(JSON.parse(exported), {
+        schemaVersion: 1,
+        name: "HTTP",
+        policy: template.policy,
+    });
+    assert.deepEqual(parseBundle(exported), {
+        name: "HTTP",
+        policy: template.policy,
+    });
+    for (const invalid of [
+        { approvedBy: "evil" },
+        { schemaVersion: 2 },
+        { policy: { aiProvider: "private" } },
+        { policy: { foo: "bar" } },
+        { policy: { port: -1 } },
+    ]) {
+        assert.throws(() =>
+            parseBundle(
+                JSON.stringify({ ...JSON.parse(exported), ...invalid }),
+            ),
+        );
+    }
+});
+
+test("模板库支持预览、审批、引用和从旧版本回滚为待审批修订", async (t) => {
+    const { default: Panel } = await vite.ssrLoadModule(
+        "/src/components/AcceptanceTemplatesPanel.vue",
+    );
+    const { finishAdminConfirmation } = await vite.ssrLoadModule(
+        "/src/utils/adminConfirmation.ts",
+    );
+    const library = "/api/admin/verification-templates";
+    const first = {
+        id: "shared",
+        name: "Web 服务",
+        revision: 1,
+        policy: { required: ["http"], port: 8080 },
+    };
+    const approved = { ...first, approvedBy: "reviewer" };
+    const second = {
+        ...first,
+        revision: 2,
+        policy: { ...first.policy, port: 9090 },
+    };
+    const calls = mockRequests(t, [
+        [],
+        { ...entry, status: "PREVIEW" },
+        first,
+        approved,
+        second,
+        approved,
+        { ...first, revision: 3 },
+    ]);
+    const applied = [];
+    let state;
+    const app = createRenderer({
+        createComment: () => ({}),
+        insert() {},
+        remove() {},
+    }).createApp({
+        setup(_, ctx) {
+            state = Panel.setup(
+                {
+                    projectId: projects[1].id,
+                    revision: overview.revision,
+                    artifact: overview.artifact,
+                    projectDraft: JSON.stringify(overview.policy),
+                    disabled: false,
+                },
+                {
+                    ...ctx,
+                    emit(event, value) {
+                        if (event === "apply") applied.push(value);
+                    },
+                },
+            );
+            return () => null;
+        },
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    t.after(() => app.unmount());
+    app.mount({});
+    await setImmediate();
+    assert.deepEqual(calls, [[library, "GET", undefined]]);
+    state.name.value = first.name;
+    state.policy.value = JSON.stringify(first.policy);
+    await nextTick();
+    await state.previewTemplate();
+    assert.equal(state.preview.value.status, "PREVIEW");
+    assert.deepEqual(calls.at(-1), [
+        endpoint + "/preview",
+        "POST",
+        { revision: 2, artifactId: "current", policy: first.policy },
+    ]);
+    await state.save();
+    assert.deepEqual(calls.at(-1), [
+        library,
+        "POST",
+        { revision: 0, name: first.name, policy: first.policy },
+    ]);
+    assert.equal(state.preview.value, undefined);
+    state.apply();
+    assert.equal(applied.length, 0);
+    const approval = state.approve();
+    finishAdminConfirmation(true);
+    await approval;
+    assert.deepEqual(calls.at(-1), [library + "/shared/1/approve", "POST", {}]);
+    state.apply();
+    assert.deepEqual(applied, [approved]);
+    state.policy.value = JSON.stringify(second.policy);
+    await state.save();
+    assert.deepEqual(calls.at(-1), [
+        library + "/shared",
+        "PUT",
+        { revision: 1, name: second.name, policy: second.policy },
+    ]);
+    await state.choose({ target: { value: "shared/1" } });
+    const rollback = state.save();
+    finishAdminConfirmation(true);
+    await rollback;
+    assert.deepEqual(calls.at(-1), [
+        library + "/shared",
+        "PUT",
+        { revision: 2, name: first.name, policy: first.policy },
+    ]);
+    assert.equal(state.selected.value.revision, 3);
+    assert.equal(state.selected.value.approvedBy, undefined);
+    assert.equal(state.problem.value, "");
+});
+
+test("受信绑定按来源和协议筛选，刷新失败时清除旧结果，全程只读", async (t) => {
+    const { default: Panel } = await vite.ssrLoadModule(
+        "/src/components/TrustedBindingsPanel.vue",
+    );
+    const endpoint = "/api/admin/verification-bindings";
+    const rows = [
+        {
+            packageId: "service-a",
+            rule: "health",
+            platform: "linux/arm64",
+            phase: "verify",
+            protocol: "HTTP",
+            source: "OPERATOR",
+        },
+        {
+            packageId: "service-b",
+            rule: "database",
+            platform: "linux/amd64",
+            phase: "upgrade",
+            protocol: "MIGRATION",
+            source: "BASELINE",
+        },
+    ];
+    const calls = mockRequests(t, [rows, new Response("", { status: 503 }), []]);
+    let state;
+    const app = createRenderer({
+        createComment: () => ({}),
+        insert() {},
+        remove() {},
+    }).createApp({
+        setup(_, ctx) {
+            state = Panel.setup({}, ctx);
+            return () => null;
+        },
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    t.after(() => app.unmount());
+    app.mount({});
+    await setImmediate();
+    assert.equal(state.matches.value.length, 2);
+    for (const query of ["数据库迁移", "升级迁入", "SERVICE-B"]) {
+        state.filter.value = query;
+        assert.deepEqual(state.matches.value, [rows[1]]);
+    }
+    state.filter.value = "部署追加";
+    assert.deepEqual(state.matches.value, [rows[0]]);
+    await state.refresh();
+    assert.ok(state.error.value);
+    assert.equal(state.rows.value.length, 0);
+    await state.refresh();
+    assert.equal(state.error.value, "");
+    assert.equal(state.matches.value.length, 0);
+    assert.deepEqual(calls, Array(3).fill([endpoint, "GET", undefined]));
 });

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import InventoryTargetPicker from "./InventoryTargetPicker.vue";
+import type { InventoryProfile, TargetProfile } from "../utils/targetProfile";
 import { modelArchitecture } from "../utils/dsmTarget";
 import {
     readFeed,
@@ -13,6 +15,7 @@ import FeedAdapterFields from "./FeedAdapterFields.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import AdminPagination from "./AdminPagination.vue";
 
+const props = defineProps<{ target?: TargetProfile }>();
 const emit = defineEmits<{ saved: [message: string] }>();
 const open = ref(false);
 const source = ref<ExternalSourceConfiguration>();
@@ -22,7 +25,7 @@ const rule = ref<FeedRule>();
 const allow = ref("");
 const deny = ref("");
 const firmware = ref("");
-const unique = ref("synology_geminilake_920+");
+const unique = ref("");
 const preview = ref<FeedPreview>();
 const query = ref("");
 const page = ref(1);
@@ -114,12 +117,18 @@ function refresh() {
         preview.value = result;
     });
 }
+function fillTarget(profile: InventoryProfile) {
+    unique.value = profile.model;
+    firmware.value = profile.firmware;
+    clearPreview();
+}
 function showPreview(initial: string) {
     source.value = undefined;
+    unique.value = props.target?.legacyTarget?.unique ?? "";
     firmware.value = initial;
     query.value = "";
     open.value = true;
-    if (initial) return refresh();
+    if (initial && unique.value) return refresh();
     preview.value = undefined;
     error.value = "";
 }
@@ -211,10 +220,19 @@ defineExpose({ configure, showPreview });
             </form>
         </template>
         <template v-else>
+            <p>
+                点击「实时查询」会把所填的机型和固件发送给已启用的第三方目录。
+            </p>
             <form class="admin-list-filters" @submit.prevent="refresh">
+                <InventoryTargetPicker
+                    v-if="!busy"
+                    :profiles="target?.profiles"
+                    @select="fillTarget"
+                />
                 <label
                     >群晖机型标识<input
                         v-model.trim="unique"
+                        @input="clearPreview"
                         required
                         :disabled="busy"
                         maxlength="114"

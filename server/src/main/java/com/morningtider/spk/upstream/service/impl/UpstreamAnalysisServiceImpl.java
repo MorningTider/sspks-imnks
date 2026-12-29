@@ -315,6 +315,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 files.manifests().get("pyproject.toml")),
             unknowns,
             incompleteScan,
+            files.gitlinkCount(),
             matches);
     }
 
@@ -418,6 +419,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             installedExecutable(manifests.getOrDefault(prefix + "CMakeLists.txt", "")).ifPresent(outputs::add);
         }
         if (files.contains("go.mod")) {
+            if (goMain(manifests.get(prefix + "main.go"))) entries.add("func main()");
             manifests
                 .getOrDefault(prefix + "go.mod", "")
                 .lines()
@@ -455,6 +457,23 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             outputs.stream().limit(12).toList(),
             checks,
             tools);
+    }
+
+    // 只推断常规、无条件的独立入口。遇到多行注释或原始字符串时不猜测其内外边界。
+    private static boolean goMain(String source) {
+        if (source == null) return false;
+        boolean mainPackage = false;
+        for (String value : source.lines().toList()) {
+            String line = value.strip();
+            if (line.startsWith("//go:build") || line.startsWith("// +build")) return false;
+            if (line.isEmpty() || line.startsWith("//")) continue;
+            if (line.contains("/*") || line.contains("`")) return false;
+            if (!mainPackage) {
+                if (!line.matches("package\\s+main\\s*(?://.*)?")) return false;
+                mainPackage = true;
+            } else if (line.matches("func\\s+main\\s*\\(\\s*\\)\\s*\\{.*")) return true;
+        }
+        return false;
     }
 
     // 只识别唯一且显式安装的可执行文件，含条件、变量目标和子目录的构建交给用户确认。

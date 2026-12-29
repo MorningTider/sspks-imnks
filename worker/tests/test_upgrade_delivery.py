@@ -7,10 +7,12 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from tests import legacy_declarations
 
 from sspks.packaging import sspks_package as packages
 from sspks.upgrade import sspks_upgrade as hooks
-from sspks.upgrade.sspks_upgrade_contract import effective_policy, UpgradeError, MIGRATIONS
+from sspks.upgrade.sspks_upgrade_contract import effective_policy, UpgradeError
+from tests.legacy_declarations import MIGRATIONS
 
 
 GUARD = "upgrade-guard.json"
@@ -35,6 +37,7 @@ class Health(http.server.BaseHTTPRequestHandler):
 
 class UpgradeDeliveryTests(unittest.TestCase):
     def setUp(self):
+        legacy_declarations.install(self)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()

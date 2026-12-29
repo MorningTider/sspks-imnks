@@ -21,6 +21,9 @@ import CatalogCreditEditor from "./CatalogCreditEditor.vue";
 import RuntimeChecksPanel from "./RuntimeChecksPanel.vue";
 
 const defaultTarget = useTargetProfile();
+const legacyModel = computed(
+    () => defaultTarget.value?.legacyModel ?? "旧版目标",
+);
 const props = defineProps({ artifact: { type: Object, required: true } });
 const emit = defineEmits(["close", "changed", "open-build", "delete-version"]);
 const versionDetails = ref(null);
@@ -220,6 +223,16 @@ function openBuildTrace(build) {
     emit("open-build", build);
 }
 
+function refreshRollback() {
+    const record = history.value;
+    emit("changed");
+    offeredVersion.value = null;
+    return run(async () => {
+        const current = await getAdminArtifact(record.id);
+        if (current && history.value === record) await loadHistory(current);
+    });
+}
+
 function checkOfferedVersion() {
     const record = history.value;
     return run(async () => {
@@ -239,7 +252,7 @@ async function rollbackHistory() {
         !expectedVersion ||
         !(await confirmAdmin({
             title: "回退供源版本",
-            message: `将 DS920+ 套件源从 ${expectedVersion} 回退到 ${record.version}？系统会下架更高的兼容版本，并暂停本套件的自动发布。`,
+            message: `将 ${legacyModel.value} 套件源从 ${expectedVersion} 回退到 ${record.version}？系统会下架更高的兼容版本，并暂停本套件的自动发布。`,
             confirmLabel: "回退版本",
         }))
     )
@@ -397,10 +410,11 @@ function approveHistory() {
                     class="version-publication"
                     aria-labelledby="publication-heading"
                 >
-                    <h3 id="publication-heading">套件源版本回退</h3>
+                    <h3 id="publication-heading">旧版供源入口</h3>
                     <p>
-                        选择已审核的旧版，查询当前供源版本后即可回退。已安装的
-                        NAS 套件需单独降级。
+                        要按已登记 NAS
+                        的机型和固件回退，请在下方「设备验收与供源回退」选择设备。这里沿用旧版目标和平台设置的
+                        DSM 版本。
                     </p>
                     <button
                         type="button"
@@ -408,7 +422,7 @@ function approveHistory() {
                         :disabled="busy"
                         @click="checkOfferedVersion"
                     >
-                        查看 DS920+ 当前供源版本
+                        查看 {{ legacyModel }} 当前供源版本
                     </button>
                     <p v-if="offeredVersion" role="status">
                         DSM {{ defaultTarget?.firmware ?? "未读取" }} ·
@@ -510,7 +524,7 @@ function approveHistory() {
                 class="version-publication version-acceptance"
                 aria-labelledby="acceptance-heading"
             >
-                <h3 id="acceptance-heading">DS920+ 验收源</h3>
+                <h3 id="acceptance-heading">{{ legacyModel }} 验收源</h3>
                 <p>
                     将 24
                     小时内有效的地址加到群晖套件中心。持有地址即可下载当前验收版本。
@@ -674,6 +688,7 @@ function approveHistory() {
                 :sha256="history.sha256"
                 :state="history.state"
                 @recorded="emit('changed')"
+                @rolled-back="refreshRollback"
             />
             <div class="version-activity">
                 <h3>状态变更</h3>

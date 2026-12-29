@@ -320,4 +320,146 @@ class VerificationApiTest {
         assertEquals("REJECTED", invalid.aiStatus());
         assertFalse(invalid.report().plan().has("checks"));
     }
+
+    private static final String TEMPLATES = "/api/admin/verification-templates";
+
+    private String templateDraft(String name, long revision, int port) {
+        return """
+        {"revision":%d,"name":"%s","policy":{"required":["http"],"port":%d}}
+        """.formatted(revision, name, port);
+    }
+
+    private String projectDraft(String id,
+        long policyRevision,
+        long templateRevision,
+        int port) {
+        return """
+        {"revision":%d,"policy":{"required":["http"],"port":%d},"template":{"id":"%s","revision":%d}}
+        """.formatted(policyRevision, port, id, templateRevision);
+    }
+
+    @Test
+    void reusableTemplateSnapshotsAllowOverridesWithoutChangingRunningProjects() throws Exception {
+        db.update("INSERT OR IGNORE INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch) VALUES ('alt','alt','sample/second','BRANCH','main','main')");
+        mvc.perform(get(TEMPLATES).with(user("reader").roles("USER"))).andExpect(status().isForbidden());
+        String draft = templateDraft("HTTP 验收", 0, 9000);
+        mvc.perform(post(TEMPLATES)
+                .with(user("admin").roles("ADMIN"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(draft)).andExpect(status().isForbidden());
+        String result = mvc
+            .perform(post(TEMPLATES)
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(draft))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.revision").value(1))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+        String id = mapper.readTree(result).path("data").path("id").asText();
+        String path = TEMPLATES + "/" + id;
+        mvc.perform(get(TEMPLATES).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].id").value(id))
+            .andExpect(jsonPath("$.data[0].policy").doesNotExist());
+        mvc.perform(get(path + "/99").with(user("admin").roles("ADMIN"))).andExpect(status().isNotFound());
+        mvc.perform(get(URL + "/revisions/99").with(user("admin").roles("ADMIN"))).andExpect(status().isNotFound());
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(projectDraft(id, 0, 1, 8000))).andExpect(status().isConflict());
+        mvc.perform(post(path + "/1/approve")
+                .with(user("reviewer").roles("ADMIN"))
+                .with(csrf())).andExpect(status().isOk());
+        mvc.perform(post(path + "/1/approve")
+                .with(user("other").roles("ADMIN"))
+                .with(csrf())).andExpect(status().isConflict());
+        mvc.perform(get(path + "/1").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.policy.port").value(9000))
+            .andExpect(jsonPath("$.data.approvedBy").value("reviewer"));
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(projectDraft(id, 0, 1, 8000).replace("http", "archive"))).andExpect(status().isBadRequest());
+        for (String project : List.of("example", "alt")) {
+            int port = project.equals("example") ? 8000 : 8500;
+            mvc.perform(put(URL.replace("example", project))
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(projectDraft(id, 0, 1, port)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.policy.port").value(port))
+                .andExpect(jsonPath("$.data.history[0].templateId").value(id))
+                .andExpect(jsonPath("$.data.history[0].templateRevision").value(1));
+        }
+        mvc.perform(put(path)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(templateDraft("HTTP v2", 1, 9900))).andExpect(status().isOk());
+        mvc.perform(put(path)
+                .with(user("stale").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(templateDraft("stale", 1, 1234))).andExpect(status().isConflict());
+        mvc.perform(post(path + "/2/approve")
+                .with(user("reviewer").roles("ADMIN"))
+                .with(csrf())).andExpect(status().isOk());
+        Report report = service.verify("example", "run-using-v1", target);
+        assertEquals("PASSED", report.status());
+        assertEquals(8000, report.report().plan().path("port").asInt());
+        assertEquals(8500, service.read("alt").policy().path("port").asInt());
+        mvc.perform(get(URL.replace("example", "alt") + "/revisions/1").with(user("reviewer").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.port").value(8500));
+        mvc.perform(put(path)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(templateDraft("HTTP 验收", 2, 9000)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.revision").value(3))
+            .andExpect(jsonPath("$.data.approvedBy").doesNotExist());
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(projectDraft(id, 1, 2, 9900))).andExpect(status().isOk());
+        mvc.perform(get(URL + "/revisions/1").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.port").value(8000));
+        mvc.perform(put(URL)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(projectDraft(id, 2, 1, 8000)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.history[0].revision").value(3))
+            .andExpect(jsonPath("$.data.history[0].templateRevision").value(1));
+    }
+
+    @Test
+    void untrustedTemplateImportsCannotGrantApprovalOrTransferAnAiProvider() throws Exception {
+        for (String policy : List.of("{\"invalid\":true}",
+            "{\"ai\":true,\"aiProvider\":\"not-allowed\"}")) {
+            mvc.perform(post(TEMPLATES)
+                    .with(user("admin").roles("ADMIN"))
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"name\":\"import\",\"revision\":0,\"policy\":" +
+                            policy +
+                            "}")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post(TEMPLATES)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"import\",\"revision\":0,\"policy\":{},\"approvedBy\":\"fake\"}")).andExpect(status().isBadRequest());
+    }
 }

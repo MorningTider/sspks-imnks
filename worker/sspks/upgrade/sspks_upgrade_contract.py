@@ -51,11 +51,11 @@ def runtime(directory=INSTALL_DIR, *, installed=False):
     jar = directory / "platform.jar"
     if installed or jar.exists():
         with zipfile.ZipFile(jar) as archive:
-            for name in (CONTRACTS, EXTENSIONS, "architectures.json"):
-                policy = directory / "sspks/config" / name
-                require(policy.is_file() and not policy.is_symlink()
-                        and archive.read("BOOT-INF/classes/" + name) == policy.read_bytes(),
-                        "升级验收配置与服务版本不一致")
+            policy = directory / "sspks/config/architectures.json"
+            require(policy.is_file() and not policy.is_symlink()
+                    and archive.read("BOOT-INF/classes/architectures.json") == policy.read_bytes(),
+                    "升级验收配置与服务版本不一致")
+            require("BOOT-INF/classes/baseline.json" in archive.namelist(), "升级验收配置与服务版本不一致")
     tools = directory / "sspks/upgrade"
     contracts, profiles = load_config()
     require(profiles == sspks_app_probe.CONFIGURATION, "验收配置已修改，需要重新加载")

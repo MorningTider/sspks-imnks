@@ -8,8 +8,13 @@ import java.util.regex.Pattern;
  * 群晖的实际机型和芯片代号。仅校验架构时机型为空。
  */
 public record DsmTarget(String unique, String arch) {
+    /** 来自有效本地清单的设备类型。只用于建议，实际验收仍要绑定设备。 */
+    public record Profile(String model, String arch, String firmware) {}
+
     private static final Pattern IDENTIFIER = Pattern.compile("synology_(x86_64|[a-z0-9]{1,40})_([a-z0-9][a-z0-9+_.-]{0,63})");
 
+    /** 仅限未绑定设备的历史审批、修订及供源入口。 */
+    public static final String LEGACY_MODEL = "DS920+";
     public static final DsmTarget DEFAULT = new DsmTarget("synology_geminilake_920+",
         "geminilake");
 

@@ -19,7 +19,7 @@ const props = defineProps<{
     sha256: string;
     state: string;
 }>();
-const emit = defineEmits<{ recorded: [] }>();
+const emit = defineEmits<{ recorded: []; rolledBack: [] }>();
 const loaded = ref(false);
 const devices = ref<Device[]>([]);
 const deviceId = ref("");
@@ -136,7 +136,7 @@ async function saveCheck() {
 
 <template>
     <details class="runtime-checks" @toggle="expand">
-        <summary>设备验收与回退预览</summary>
+        <summary>设备验收与供源回退</summary>
         <div class="chooser">
             <label
                 >验收设备
@@ -181,6 +181,7 @@ async function saveCheck() {
             :state="state"
             @sampled="sampled"
             @pending="working"
+            @rolled-back="emit('rolledBack')"
         />
         <h4>人工验证记录</h4>
         <p v-if="error" class="error" role="alert">{{ error }}</p>

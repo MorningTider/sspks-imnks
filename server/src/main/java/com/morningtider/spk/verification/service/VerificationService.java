@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.verification.dto.VerificationDto.Overview;
 import com.morningtider.spk.verification.dto.VerificationDto.Report;
 import com.morningtider.spk.verification.dto.VerificationDto.Target;
+import com.morningtider.spk.verification.dto.VerificationTemplateDto.Reference;
 import java.util.List;
 
 /**
@@ -27,7 +28,28 @@ public interface VerificationService {
      * @param actor 登录管理员
      * @return 更新后的项目设置
      */
-    Overview save(String project, long revision, JsonNode policy, String actor);
+    default Overview save(String project,
+        long revision,
+        JsonNode policy,
+        String actor) {
+        return save(project, revision, policy, actor, null);
+    }
+
+    /**
+     * 保存项目生效策略并核对可选的来源模板。
+     *
+     * @param project 项目标识
+     * @param revision 当前项目修订
+     * @param policy 项目生效策略
+     * @param actor 当前管理员
+     * @param source 已审批的模板版本，独立策略留空
+     * @return 生效策略及报告
+     */
+    Overview save(String project,
+        long revision,
+        JsonNode policy,
+        String actor,
+        Reference source);
 
     /**
      * 静态分析制品，预览计划时不启动套件、不请求模型、不保存配置。

@@ -8,6 +8,7 @@ import sqlite3
 import tarfile
 import tempfile
 import unittest
+from tests import legacy_declarations
 from unittest.mock import patch
 from zipfile import ZipFile
 
@@ -16,6 +17,7 @@ from sspks.upgrade import sspks_upgrade_contract as gate
 
 class UpgradeContractTest(unittest.TestCase):
     def setUp(self):
+        legacy_declarations.install(self)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()

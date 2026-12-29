@@ -131,9 +131,22 @@ def verify(repository, package_id, version, dsm_minor, dsm_build, expected_sha25
     return package
 
 
+def check_target(args):
+    """Match the identifier and chip before trusting download evidence."""
+    match = re.fullmatch(r"synology_(x86_64|[a-z0-9]{1,40})_([a-z0-9][a-z0-9+_.-]{0,63})", args.unique)
+    if not match or match[1] != args.arch or args.arch == "noarch" or args.arch.startswith("mips"):
+        raise ValueError("Use a matching DSM --unique and --arch")
+    if (not re.fullmatch(r"[1-9][0-9]?", args.dsm_major) or int(args.dsm_major) < 7
+            or not re.fullmatch(r"[0-9]{1,2}", args.dsm_minor) or not re.fullmatch(r"[0-9]{1,8}", args.dsm_build)):
+        raise ValueError("Expected a DSM 7 or newer version and numeric build")
+
+
 def download_reference(args):
     """Identify the package whose bytes were checked before the DSM test."""
     return {
+        "unique": args.unique,
+        "arch": args.arch,
+        "dsm_major": args.dsm_major,
         "repository_sha256": hashlib.sha256(args.repository.encode("utf-8")).hexdigest(),
         "package": args.package,
         "version": args.version,
@@ -144,19 +157,30 @@ def download_reference(args):
     }
 
 
+def matches_reference(saved, args):
+    """References from the original CLI were restricted to one fixed target."""
+    expected = download_reference(args)
+    if saved == expected:
+        return True
+    if (args.unique, args.arch, args.dsm_major) != (DS920_MODEL, "geminilake", "7"):
+        return False
+    return saved == {k: v for k, v in expected.items() if k not in ("unique", "arch", "dsm_major")}
+
+
 def download_evidence_path(link):
     path = urlsplit(link).path
     return re.sub(r"^(/api/public/acceptance)/[0-9a-f]{64}(/downloads/)", r"\1\2", path)
 
 
-def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_version=None):
-    """Find a complete DS920+ package-center download in Nginx combined access logs."""
+def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_version=None, *,
+                        unique=DS920_MODEL, arch="geminilake", dsm_major="7"):
+    """Find a complete package-center download for the requested DSM target."""
     expected_path = download_evidence_path(package["link"])
     expected_bytes = str(package["size"])
     mode = "upgrade" if from_version is not None else "install"
     expected_query = {
-        "unique": [DS920_MODEL],
-        "major": ["7"],
+        "unique": [unique],
+        "major": [dsm_major],
         "minor": [dsm_minor],
         "build": [dsm_build],
         "mode": [mode],
@@ -170,24 +194,27 @@ def verify_download_log(log_files, package, dsm_minor, dsm_build, since, from_ve
                 if match is None:
                     continue
                 timestamp, method, request, status, size, agent = match.groups()
-                if not agent.startswith(DS920_MODEL + " "):
+                if not agent.startswith(unique + " "):
                     continue
                 uri = urlsplit(request)
                 if download_evidence_path(uri.path) != expected_path:
                     continue
                 query = parse_qs(uri.query, keep_blank_values=True)
-                if (query.get("pkg_version", [""]) != [from_version or ""]
+                # Some DSM versions send an unescaped trailing + character.
+                query["unique"] = [value.replace(" ", "+") for value in query.get("unique", [])]
+                if (query.get("arch", [arch]) != [arch]
+                        or query.get("pkg_version", [""]) != [from_version or ""]
                         or any(query.get(key) != value for key, value in expected_query.items())):
                     continue
                 served_at = datetime.strptime(timestamp, "%d/%b/%Y:%H:%M:%S %z")
                 if served_at < since:
                     continue
                 if method == "GET" and status == "200" and size == expected_bytes:
-                    print(f"DS920+ {mode} download recorded at {served_at.isoformat()}: HTTP 200, {size} bytes")
+                    print(f"{unique} {mode} download recorded at {served_at.isoformat()}: HTTP 200, {size} bytes")
                     return
                 observations.add(f"{method} HTTP {status}, {size} bytes")
     detail = "; ".join(sorted(observations)) or "no matching DSM request"
-    raise ValueError(f"No complete DS920+ {mode} download since {since.isoformat()} ({detail})")
+    raise ValueError(f"No complete {unique} {mode} download since {since.isoformat()} ({detail})")
 
 
 def main():
@@ -232,9 +259,11 @@ def main():
         parser.error("--expected-sha256 must contain 64 hexadecimal characters")
     if (args.save_reference or args.reference) and args.expected_sha256 is None:
         parser.error("--save-reference and --reference require --expected-sha256")
-    if (args.access_log or args.save_reference or args.reference) and (
-            args.unique != DS920_MODEL or args.arch != "geminilake" or args.dsm_major != "7"):
-        parser.error("Log matching and saved references currently require the DS920+ default target")
+    if args.access_log or args.save_reference or args.reference:
+        try:
+            check_target(args)
+        except ValueError as error:
+            parser.error(str(error))
     if args.expected_download_base is not None and args.reference:
         parser.error("Route checks require a live download, not a saved reference")
     if args.reference and not args.access_log:
@@ -244,7 +273,7 @@ def main():
     try:
         if args.reference:
             saved = json.loads(args.reference.read_text(encoding="utf-8"))
-            if not isinstance(saved, dict) or saved.get("target") != download_reference(args):
+            if not isinstance(saved, dict) or not matches_reference(saved.get("target"), args):
                 raise ValueError("The saved reference does not match the requested package and target")
             path, size = saved.get("path"), saved.get("size")
             if (not isinstance(path, str) or not path.startswith("/") or urlsplit(path).path != path
@@ -263,7 +292,8 @@ def main():
                 output.write("\n")
         if args.access_log:
             verify_download_log(args.access_log, package, args.dsm_minor, args.dsm_build,
-                                since, from_version=args.from_version)
+                                since, from_version=args.from_version, unique=args.unique,
+                                arch=args.arch, dsm_major=args.dsm_major)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")
 

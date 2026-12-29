@@ -4,6 +4,7 @@ import com.morningtider.spk.artifact.component.SpkDownloadStatisticsFilter;
 import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
@@ -224,6 +225,23 @@ public class DsmRepositoryController {
     @GetMapping("/api/public/packages/ds920-plus")
     public Result<List<SpkArtifactVo>> compatiblePackages(@RequestParam(defaultValue = "") @Pattern(regexp = "(?:7[.][0-9]{1,3}-[0-9]{1,10})?") String firmware) {
         return ResultUtils.success(SpkArtifactVo.catalog(repositoryService.listCompatible(firmware)));
+    }
+
+    /**
+     * 按公开访客输入的机型过滤目录。请求无权读取登记设备信息。
+     *
+     * @param unique DSM 机型标识
+     * @param firmware 可选固件版本
+     * @return 兼容的所有公开版本
+     */
+    @GetMapping("/api/public/packages/compatible")
+    public Result<List<SpkArtifactVo>> byModel(@RequestParam String unique,
+        @RequestParam(defaultValue = "") String firmware) {
+        DsmTarget machine = DsmTarget.fromUnique(unique);
+        if (machine == null ||
+            (!firmware.isEmpty() &&
+                !DsmCompatibility.supportedMinimum(firmware))) throw new ArtifactException(ArtifactErrorCode.SPK_CATALOG_MODEL);
+        return ResultUtils.success(SpkArtifactVo.catalog(repositoryService.listCompatible(firmware, machine)));
     }
 
     @GetMapping("/api/admin/repository/ds920-plus/{packageId}/offered-version")

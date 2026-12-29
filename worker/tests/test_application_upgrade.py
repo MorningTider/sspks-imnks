@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from tests import legacy_declarations
 from unittest.mock import Mock, patch
 
 from sspks.acceptance import runner as acceptance
@@ -51,6 +52,7 @@ class ApplicationUpgradeTest(unittest.TestCase):
             self.assertEqual((target / directory).stat().st_mode & 0o007, 5)
 
     def setUp(self):
+        legacy_declarations.install(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()

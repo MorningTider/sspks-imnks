@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.service;
 
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
@@ -28,6 +29,9 @@ public interface PlatformSettingsService {
      * @return 所有设备均匹配的构建架构，数据不全或架构不唯一时返回 null
      */
     String targetArchitecture();
+
+    /** 新建静态校验节点可选的清单机型，缺测时不猜测。 */
+    List<DsmTarget.Profile> targetProfiles();
 
     /** 查询既往修订。 */
     AutomationSettings history(long revision);

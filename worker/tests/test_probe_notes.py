@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from sspks.acceptance import sspks_probe_steps as probe
-from sspks.acceptance.sspks_app_probe import EXTENSIONS
+from tests.legacy_declarations import EXTENSIONS
 
 
 SPEC = EXTENSIONS["siyuan-native"]

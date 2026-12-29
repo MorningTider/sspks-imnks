@@ -128,6 +128,10 @@ import {
 } from "../api/upstreamWorkflow";
 
 const defaultTarget = useTargetProfile();
+const legacyModel = computed(
+    () => defaultTarget.value?.legacyModel ?? "旧版目标",
+);
+const legacyArch = computed(() => defaultTarget.value?.legacyTarget?.arch);
 const props = defineProps<{
     initialProjectId?: string;
     initialDraftId?: string;
@@ -706,20 +710,29 @@ const verificationTarget = computed({
         const step = selectedStep.value;
         if (step?.settings?.checks?.targetModel != null) return "model";
         const arch = step?.targetArchitecture;
-        if (arch != null && !["geminilake", "x86_64", "armv8"].includes(arch))
+        if (
+            arch != null &&
+            ![legacyArch.value, "x86_64", "armv8"].includes(arch)
+        )
             return "chip";
         return arch ?? null;
     },
     set(value: string | null) {
         const step = selectedStep.value;
         if (step?.kind !== "VERIFY_SPK") return;
+        const profile = defaultTarget.value?.profiles?.find(
+            (item) => value === item.model + "@" + item.firmware,
+        );
+        if (value?.includes("@") && !profile) return;
+        if (profile) step.value = profile.firmware;
         step.targetArchitecture =
-            value === "model" || value === "chip" ? "" : value;
+            profile?.arch ??
+            (value === "model" || value === "chip" ? "" : value);
         step.settings = {
             ...step.settings,
             checks: {
                 ...step.settings?.checks,
-                targetModel: value === "model" ? "" : null,
+                targetModel: profile?.model ?? (value === "model" ? "" : null),
             },
         };
     },
@@ -4477,12 +4490,31 @@ usePolling(
                                 >校验目标
                                 <select v-model="verificationTarget">
                                     <option :value="null">
-                                        默认（继承架构或使用 DS920+）
+                                        默认（继承架构或使用 {{ legacyModel }}）
+                                    </option>
+                                    <option
+                                        v-for="profile in defaultTarget?.profiles"
+                                        :key="
+                                            profile.model +
+                                            '@' +
+                                            profile.firmware
+                                        "
+                                        :value="
+                                            profile.model +
+                                            '@' +
+                                            profile.firmware
+                                        "
+                                    >
+                                        {{ profile.model }} · DSM
+                                        {{ profile.firmware }}
                                     </option>
                                     <option value="model">指定群晖机型</option>
                                     <option value="chip">其他芯片或架构</option>
-                                    <option value="geminilake">
-                                        DS920+（geminilake）
+                                    <option
+                                        v-if="legacyArch"
+                                        :value="legacyArch"
+                                    >
+                                        {{ legacyModel }}（{{ legacyArch }}）
                                     </option>
                                     <option value="x86_64">通用 x86_64</option>
                                     <option value="armv8">通用 ARMv8</option>
@@ -4492,18 +4524,19 @@ usePolling(
                                         v-if="verificationTarget === 'model'"
                                     >
                                         填写 DSM
-                                        的完整机型标识（unique），同时检查机型限制和架构。
+                                        的完整机型标识（unique），同时检查机型限制和架构。选取已同步机型会填入当前清单值，保存后不会随心跳变动。
                                     </template>
                                     <template v-else-if="!verificationTarget">
                                         多架构循环中沿用本轮架构，独立运行时按
-                                        DS920+ 校验。
+                                        {{ legacyModel }} 校验。
                                     </template>
                                     <template
                                         v-else-if="
-                                            verificationTarget === 'geminilake'
+                                            verificationTarget === legacyArch
                                         "
                                     >
-                                        同时检查套件是否允许在 DS920+ 上安装。
+                                        同时检查套件是否允许在
+                                        {{ legacyModel }} 上安装。
                                     </template>
                                     <template v-else>
                                         检查架构和 DSM

@@ -76,6 +76,7 @@ export interface AcceptanceReport {
 }
 
 export interface AcceptanceOverview {
+    history?: PolicyRevision[];
     revision: number;
     policy: AcceptancePolicy;
     artifact: null | {
@@ -88,3 +89,28 @@ export interface AcceptanceOverview {
     reports: AcceptanceReport[];
     available: boolean;
 }
+
+export interface TemplateReference {
+    id: string;
+    revision: number;
+}
+export interface PolicyRevision {
+    revision: number;
+    actor: string;
+    createdAt: number;
+    templateId?: string;
+    templateRevision?: number;
+    templateName?: string;
+}
+export interface TemplateSummary extends TemplateReference {
+    name: string;
+    actor: string;
+    createdAt: number;
+    approvedBy: string | null;
+    approvedAt: number | null;
+}
+export interface TemplateContent {
+    name: string;
+    policy: AcceptancePolicy;
+}
+export interface AcceptanceTemplate extends TemplateSummary, TemplateContent {}

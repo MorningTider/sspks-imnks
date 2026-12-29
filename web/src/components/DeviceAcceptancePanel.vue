@@ -17,6 +17,7 @@ import {
     setDeviceSource,
     revokeDeviceSource,
     supplyPreview,
+    rollbackSupply,
     type AcceptanceSource,
     type SupplyPreview,
 } from "../api/deviceAcceptance";
@@ -35,6 +36,7 @@ const props = defineProps<{
 const emit = defineEmits<{
     sampled: [device: Device];
     pending: [working: boolean];
+    rolledBack: [];
 }>();
 const preview = ref<SupplyPreview>();
 const dependencies = ref<InstanceType<typeof DependencyAvailabilityDialog>>();
@@ -44,6 +46,7 @@ function analyze() {
 const source = ref<AcceptanceSource | null>();
 const report = ref<PreflightReport>();
 const message = ref("");
+const restored = ref(false);
 const error = ref("");
 const busy = ref(false);
 const active = computed(
@@ -149,6 +152,56 @@ function refresh() {
         if (!device) throw new Error("设备已移除，请刷新设备列表。");
         emit("sampled", device);
         await readState(device);
+    });
+}
+async function restoreSupply() {
+    const plan = preview.value;
+    if (
+        !active.value ||
+        !recent.value ||
+        !plan?.canRollback ||
+        !plan.current ||
+        !plan.confirmation ||
+        plan.selected.artifactId !== props.artifactId
+    )
+        return;
+    const confirmation = plan.confirmation;
+    const confirmed = await confirmAdmin({
+        title: "按所选设备回退全局供源",
+        message:
+            props.packageId +
+            " · " +
+            plan.model +
+            " · DSM " +
+            plan.dsmVersion +
+            "。从 " +
+            plan.current.version +
+            " 回退至 " +
+            plan.selected.version +
+            "。将全局下架 " +
+            plan.affected.length +
+            " 个制品，影响 " +
+            plan.devices.length +
+            " 台已知设备。未登记设备也可能受影响。自动发布将暂停，相关验收地址会失效。不会降级 NAS 上已安装的套件。",
+        confirmLabel: "确认全局回退",
+    });
+    if (
+        !confirmed ||
+        preview.value !== plan ||
+        props.device.id !== plan.deviceId ||
+        props.artifactId !== plan.selected.artifactId
+    )
+        return;
+    return action("正在回退供源", async () => {
+        preview.value = undefined;
+        await rollbackSupply(
+            plan.deviceId,
+            plan.selected.artifactId,
+            confirmation,
+        );
+        restored.value = true;
+        emit("rolledBack");
+        await readState(props.device);
     });
 }
 async function changeSource(mode: "create" | "replace" | "revoke") {
@@ -258,6 +311,9 @@ onMounted(() => void action("正在检查供源", () => readState(props.device))
         </p>
         <p v-if="error" role="alert" class="error">{{ error }}</p>
         <p v-if="busy" role="status">{{ message }}…</p>
+        <p v-if="restored" role="status">
+            全局供源已回退，自动发布已暂停。NAS 上已安装的版本保持原样。
+        </p>
         <p v-if="device.error" class="error">{{ device.error }}</p>
         <p v-if="!device.enabled">设备已停用，可撤销现有地址。</p>
         <p v-else-if="!device.snapshot">
@@ -317,8 +373,18 @@ onMounted(() => void action("正在检查供源", () => readState(props.device))
                     </li>
                 </ul>
                 <p>
-                    仅预览供源变化。未登记的设备也可能受影响，已安装的版本与数据不会随之回退。
+                    未登记设备也可能受影响。回退只改变套件源，NAS
+                    上的安装版本和数据保持原样。
                 </p>
+                <button
+                    type="button"
+                    class="secondary danger"
+                    v-if="preview.canRollback && preview.confirmation"
+                    :disabled="!active || !recent"
+                    @click="restoreSupply"
+                >
+                    按此机型回退全局供源
+                </button>
             </details>
         </template>
         <DevicePreflightReport

@@ -29,3 +29,11 @@
 **/__pycache__
 **/.DS_Store
 **/.env*
+!deploy/compose/acceptance.py
+!worker/sspks/config/registry.py
+!worker/sspks/config/migrate.py
+!worker/sspks/acceptance/
+!worker/sspks/acceptance/sspks_app_probe.py
+!worker/sspks/acceptance/sspks_probe_http.py
+!worker/sspks/acceptance/sspks_probe_pg.py
+!worker/sspks/acceptance/sspks_probe_steps.py

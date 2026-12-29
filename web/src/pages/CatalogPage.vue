@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { modelArchitecture } from "../utils/dsmTarget";
 import { request } from "../api/request";
 import {
     architectureSummary,
@@ -26,6 +27,7 @@ const requestedPackage = new URLSearchParams(window.location.search).get(
 const artifacts = ref<CatalogArtifact[]>([]);
 const query = ref("");
 const model = ref("");
+const identifier = ref("");
 const category = ref("");
 const firmware = ref("");
 const loading = ref(true);
@@ -80,13 +82,21 @@ async function loadCatalog() {
     loading.value = true;
     error.value = "";
     try {
-        const compatible = model.value === "ds920-plus";
+        const compatible = !!model.value;
         const params = new URLSearchParams();
         if (compatible && firmware.value.trim()) {
             params.set("firmware", firmware.value.trim());
         }
+        if (model.value === "custom") {
+            if (!modelArchitecture(identifier.value))
+                throw new Error("请填写完整的 DSM 机型标识。");
+            params.set("unique", identifier.value.trim());
+        }
         const path = compatible
-            ? "/api/public/packages/ds920-plus?" + params.toString()
+            ? "/api/public/packages/" +
+              (model.value === "custom" ? "compatible" : "ds920-plus") +
+              "?" +
+              params.toString()
             : "/api/public/packages";
         artifacts.value = (await request<CatalogArtifact[]>(path)) ?? [];
         if (!availableCategories.value.includes(category.value))
@@ -123,15 +133,30 @@ onMounted(loadCatalog);
                 <label for="catalog-model">群晖机型</label>
                 <select id="catalog-model" v-model="model" :disabled="loading">
                     <option value="">全部</option>
-                    <option value="ds920-plus">DS920+</option>
+                    <option value="custom">按完整机型标识</option>
+                    <option value="ds920-plus">DS920+（旧版筛选）</option>
                 </select>
             </div>
+            <label v-if="model === 'custom'"
+                >机型标识
+                <input
+                    v-model.trim="identifier"
+                    :disabled="loading"
+                    required
+                    maxlength="128"
+                    placeholder="synology_芯片_型号"
+                />
+            </label>
             <label v-if="model">
                 DSM 版本（可选）
                 <input
                     v-model.trim="firmware"
                     :disabled="loading"
-                    pattern="7[.][0-9]{1,3}-[0-9]{1,10}"
+                    :pattern="
+                        model === 'custom'
+                            ? '[0-9]{1,3}[.][0-9]{1,3}([.][0-9]{1,3})?-[0-9]{1,10}'
+                            : '7[.][0-9]{1,3}-[0-9]{1,10}'
+                    "
                     placeholder="如 7.2-72806"
                 />
             </label>

@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from tests import legacy_declarations
 from unittest.mock import Mock, patch
 
 from sspks.acceptance import sspks_app_probe as app
@@ -20,6 +21,7 @@ def bind(name, profile):
 
 class DatabaseProfileTests(unittest.TestCase):
     def setUp(self):
+        legacy_declarations.install(self)
         self.bundled = app.CONFIGURATION["profiles"]["database"]
         self.custom = {
             "phase": "verify", "runtime": "unix-user", "standalone": True,
@@ -78,6 +80,7 @@ class DatabaseProfileTests(unittest.TestCase):
 @patch.dict(os.environ, SSPKS_TARGET_VERSION="4.2-1", SSPKS_CLEANUP="0")
 class ServiceProfileTests(unittest.TestCase):
     def setUp(self):
+        legacy_declarations.install(self)
         self.profiles = app.CONFIGURATION["profiles"]
         self.custom = {"phase": "verify", "runtime": "standard",
                        "http": {"port": 17970, "groups": {phase: [{"id": "ok", "path": "/health"}]

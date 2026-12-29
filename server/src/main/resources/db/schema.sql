@@ -2959,3 +2959,50 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_toolchain_mirrors','revision','每次保存重新生成的修订标识，用于并发校验'),
  ('spk_toolchain_mirrors','changed_by','最近保存的管理员'),
  ('spk_toolchain_mirrors','changed_at','保存时间，Unix 毫秒');
+
+-- 模板每次编辑追加一行。审批只标记对应版本，绝不修改已保存的项目策略。
+CREATE TABLE IF NOT EXISTS spk_verification_templates (
+    id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    name TEXT NOT NULL,
+    policy_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    approved_by TEXT,
+    approved_at INTEGER,
+    PRIMARY KEY (id, revision),
+    CHECK ((approved_by IS NULL) = (approved_at IS NULL))
+);
+CREATE TABLE IF NOT EXISTS spk_verification_policy_history (
+    project_id TEXT NOT NULL REFERENCES spk_verification_policies(project_id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    policy_json TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    template_id TEXT,
+    template_revision INTEGER,
+    PRIMARY KEY (project_id,revision),
+    FOREIGN KEY (template_id,template_revision) REFERENCES spk_verification_templates(id,revision),
+    CHECK ((template_id IS NULL) = (template_revision IS NULL))
+);
+-- 只为存量项目补当前快照，无法还原的早期修订不推断其内容。
+INSERT OR IGNORE INTO spk_verification_policy_history(project_id,revision,policy_json,actor,created_at)
+SELECT project_id,revision,policy_json,actor,updated_at FROM spk_verification_policies;
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_verification_templates','','跨项目复用的验收模板修订'),
+ ('spk_verification_templates','id','模板唯一标识'),
+ ('spk_verification_templates','revision','模板修订号'),
+ ('spk_verification_templates','name','修订显示名称'),
+ ('spk_verification_templates','policy_json','同版工具验证过的声明式策略'),
+ ('spk_verification_templates','actor','创建本修订的管理员'),
+ ('spk_verification_templates','created_at','创建时间，Unix 毫秒'),
+ ('spk_verification_templates','approved_by','通过审批的管理员，草稿为空'),
+ ('spk_verification_templates','approved_at','通过时间，Unix 毫秒'),
+ ('spk_verification_policy_history','','项目验收配置修订与模板来源'),
+ ('spk_verification_policy_history','project_id','所属项目'),
+ ('spk_verification_policy_history','revision','项目策略修订，与报告关联'),
+ ('spk_verification_policy_history','policy_json','包含项目覆盖项的生效配置'),
+ ('spk_verification_policy_history','actor','保存策略的管理员'),
+ ('spk_verification_policy_history','created_at','保存时间，Unix 毫秒'),
+ ('spk_verification_policy_history','template_id','来源模板，独立策略为空'),
+ ('spk_verification_policy_history','template_revision','固定的已审批模板修订');

@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.zip.GZIPOutputStream;
@@ -30,12 +31,37 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.core.io.ClassPathResource;
 
 /**
  * 验证新增套件可仅靠受信声明切换日志格式、脚本目录和目标架构，同时保留内置门禁。
  */
 class UpgradeDeclarationsTest {
+
+    private static final Path PREVIOUS = Path.of("../worker/tests/fixtures/legacy")
+        .toAbsolutePath()
+        .normalize();
+
+    private Map<String, Contract> loadInstalled(String extra) {
+        return UpgradeDeclarations.load(PREVIOUS, extra).contracts();
+    }
+
+    @Test
+    void newInstallationHasNoBindingsButUpgradePreservesThem() throws IOException {
+        assertEquals(0, UpgradeDeclarations.load(null, "").bindings().size());
+        UpgradeDeclarations.Loaded loaded = UpgradeDeclarations.load(PREVIOUS,
+            null);
+        assertEquals(6, loaded.bindings().size());
+        assertEquals(1, loaded.contracts().size());
+        assertEquals(6,
+            UpgradeDeclarations.load(null, PREVIOUS.toString())
+                .bindings()
+                .size());
+        for (String file : List.of(CONTRACTS, EXTENSIONS, "baseline.json"))
+            Files.copy(PREVIOUS.resolve(file), directory.resolve(file));
+        Files.writeString(directory.resolve(CONTRACTS), "{}");
+        assertThrows(ArtifactException.class, () ->
+            UpgradeDeclarations.load(directory, null));
+    }
 
     private static final String CONTRACTS = "upgrade-contracts.json";
     private static final String EXTENSIONS = "acceptance-extensions.json";
@@ -89,8 +115,8 @@ class UpgradeDeclarationsTest {
     @Test
     void acceptsAdditionalPackageWithDifferentJournalAndArchitecture() throws IOException {
         write();
-        Map<String, Contract> resolved = UpgradeDeclarations.load(directory.toString());
-        Map<String, Contract> defaults = UpgradeDeclarations.load("");
+        Map<String, Contract> resolved = loadInstalled(directory.toString());
+        Map<String, Contract> defaults = loadInstalled("");
         defaults.forEach((name, contract) ->
             assertEquals(contract, resolved.get(name)));
         assertEquals(defaults.size() + 1, resolved.size());
@@ -113,8 +139,7 @@ class UpgradeDeclarationsTest {
         contracts = bundled(CONTRACTS);
         extensions = bundled(EXTENSIONS);
         write();
-        assertEquals(UpgradeDeclarations.load(null),
-            UpgradeDeclarations.load(directory.toString()));
+        assertEquals(loadInstalled(null), loadInstalled(directory.toString()));
         String key = contracts.fieldNames().next();
         ((ObjectNode) contracts.path(key)).put("dependency", "unrelated");
         write();
@@ -210,9 +235,7 @@ class UpgradeDeclarationsTest {
         extensions.putObject("bindings").put("db-demo", "service");
         write();
         assertEquals("linux/arm64",
-            UpgradeDeclarations.load(directory.toString())
-                .get(PACKAGE)
-                .platform());
+            loadInstalled(directory.toString()).get(PACKAGE).platform());
         app.put("runtime", "standard");
         write();
         invalid(directory);
@@ -262,13 +285,13 @@ class UpgradeDeclarationsTest {
 
     private void invalid(Path path) {
         ArtifactException error = assertThrows(ArtifactException.class, () ->
-            UpgradeDeclarations.load(path.toString()));
+            loadInstalled(path.toString()));
         assertEquals(ArtifactErrorCode.SPK_UPGRADE_CONTRACT_INVALID.getCode(),
             error.getErrorCode());
     }
 
     private ObjectNode bundled(String file) throws IOException {
-        try (InputStream input = new ClassPathResource(file).getInputStream()) {
+        try (InputStream input = Files.newInputStream(PREVIOUS.resolve(file))) {
             return (ObjectNode) UpgradeArchive.JSON.readTree(input);
         }
     }

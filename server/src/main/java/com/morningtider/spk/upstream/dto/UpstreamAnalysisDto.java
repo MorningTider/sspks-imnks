@@ -24,6 +24,7 @@ public record UpstreamAnalysisDto(String commitSha,
     List<String> pythonDependencies,
     List<String> unknowns,
     boolean analysisTruncated,
+    int gitlinkCount,
     @JsonIgnore List<OnboardingMatch> onboardingMatches) {
     // 节点库可随时变更，历史分析不持久化脚本，也不恢复过期的接入建议。
     public UpstreamAnalysisDto {

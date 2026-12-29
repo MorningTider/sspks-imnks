@@ -18,7 +18,7 @@ def artifacts():
     require(len(jars) == 1 and jars[0].is_file() and not jars[0].is_symlink(), "请先构建唯一的工作台 JAR")
     with zipfile.ZipFile(jars[0]) as jar:
         resources = {"device/sspks_agent.py": ROOT / "deploy/tools/sspks_agent.py"}
-        for name in ("acceptance-extensions.json", "upgrade-contracts.json", "architectures.json"):
+        for name in ("acceptance-extensions.json", "upgrade-contracts.json", "architectures.json", "baseline.json"):
             resources[name] = ROOT / "worker/sspks/config" / name
         for name, source in resources.items():
             key = "BOOT-INF/classes/" + name

@@ -3,7 +3,10 @@ package com.morningtider.spk.device;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -19,6 +22,7 @@ import com.morningtider.spk.device.dto.DeviceInputDto;
 import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.device.dto.DeviceSupplyDto;
 import com.morningtider.spk.device.entity.DeviceDo;
+import com.morningtider.spk.device.exception.DeviceException;
 import com.morningtider.spk.device.mapper.DeviceMapper;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.device.service.DeviceSupplyService;
@@ -253,6 +257,74 @@ class DeviceSupplyTest {
             .andExpect(jsonPath("$.data.canRollback").value(false))
             .andExpect(jsonPath("$.data.globalRollbackAllowed").value(true))
             .andExpect(jsonPath("$.data.host").doesNotExist());
+    }
+
+    @Test
+    void deviceScopeRequiresNewConfirmationOnSnapshotOrCrossDeviceChanges() throws Exception {
+        String arm = device("arm", ARM, "7.2-64570");
+        String old = artifact("1.0-1", "armv8", "", false);
+        String shared = artifact("2.0-1", "noarch", "", true);
+        String specific = artifact("3.0-1", "rtd1296", "", true);
+        String other = artifact("4.0-1", "x86_64", "", true);
+        assertFalse(supply.devicePreview(arm, old).canRollback());
+        DeviceDo row = records.selectById(arm);
+        long now = System.currentTimeMillis();
+        row.setLastAttemptAt(now);
+        row.setLastSyncAt(now);
+        records.updateById(row);
+        mvc.perform(get("/api/admin/platform/settings/target").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.profiles[0].model").value(ARM))
+            .andExpect(jsonPath("$.data.profiles[0].arch").value("rtd1296"))
+            .andExpect(jsonPath("$.data.profiles[0].firmware").value("7.2-64570"));
+        mvc.perform(get("/api/health"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.target").value("DSM"));
+        mvc.perform(get("/api/public/packages/compatible").param("unique", ARM))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2));
+        mvc.perform(get("/api/public/packages/compatible").param("unique", X86))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.length()").value(2));
+        mvc.perform(get("/api/public/packages/compatible").param("unique", "unknown")).andExpect(status().isBadRequest());
+        DeviceSupplyDto report = supply.devicePreview(arm, old);
+        assertTrue(report.canRollback());
+        assertEquals(old, report.after().getId());
+        assertEquals(List.of(specific, shared).stream().sorted().toList(),
+            report
+                .affected()
+                .stream()
+                .map(SpkArtifactDto::getId)
+                .sorted()
+                .toList());
+        row.setLastSyncAt(now - 1);
+        records.updateById(row);
+        assertThrows(DeviceException.class, () ->
+            supply.rollback(arm, old, report.confirmation(), "admin"));
+        String expected = supply.devicePreview(arm, old).confirmation();
+        device("another", ARM, "7.2-64570");
+        assertThrows(DeviceException.class, () ->
+            supply.rollback(arm, old, expected, "admin"));
+        assertEquals(specific, offer(ARM, "7.2-64570"));
+        assertFalse(store.automaticPublicationPaused(PACKAGE_ID));
+        String path = "/api/admin/devices/" + arm + "/supply-rollback/" + old;
+        String proof = supply.devicePreview(arm, old).confirmation();
+        mvc.perform(post(path)
+                .with(user("user").roles("USER"))
+                .with(csrf())
+                .param("confirmation", proof)).andExpect(status().isForbidden());
+        mvc.perform(post(path)
+                .with(user("admin").roles("ADMIN"))
+                .param("confirmation", proof)).andExpect(status().isForbidden());
+        mvc.perform(post(path)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .param("confirmation", proof)).andExpect(status().isOk());
+        assertEquals(old, offer(ARM, "7.2-64570"));
+        assertEquals(other, offer(X86, "7.2-64570"));
+        assertTrue(store.automaticPublicationPaused(PACKAGE_ID));
+        assertThrows(DeviceException.class, () ->
+            supply.rollback(arm, old, proof, "admin"));
     }
 
     private String offer(String model, String firmware) {

@@ -62,6 +62,11 @@ if [[ -n $container ]]; then
     echo "保留上一版镜像 $backup"
 fi
 compose build platform
+# 仅传递旧容器中的已安装 JAR，由新镜像读取声明。不能把项目文件或主机凭据写入数据卷。
+if [[ -n $container ]]; then
+    docker cp "$container:/app/platform.jar" - | tar -xOf - | \
+        compose run --rm --no-deps -T platform --previous
+fi
 swapping=1
 start
 swapping=0

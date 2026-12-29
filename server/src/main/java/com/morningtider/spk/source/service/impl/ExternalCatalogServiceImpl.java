@@ -2,6 +2,7 @@ package com.morningtider.spk.source.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.source.component.ExternalCatalogClient;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
@@ -134,12 +135,11 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
         Map<ExternalCatalogTargetDto, URI> queries = new LinkedHashMap<>();
         for (ExternalCatalogTargetDto target : targets) {
             if (target == null ||
-                target.arch() == null ||
-                !target.arch().matches("[a-z0-9]{1,32}") ||
-                target.unique() == null ||
+                DsmTarget.device(target.unique(), target.arch()) == null ||
                 !target
                     .unique()
-                    .matches("synology_" + target.arch() + "_[a-zA-Z0-9+-]{1,40}")) {
+                    .startsWith("synology_" + target.arch() + "_") ||
+                target.unique().contains(" ")) {
                 throw invalid();
             }
             queries.put(target, catalogUri(sourceUrl, target));
@@ -156,8 +156,8 @@ public class ExternalCatalogServiceImpl implements ExternalCatalogService {
 
     private URI catalogUri(String sourceUrl, String firmware) {
         return catalogUri(sourceUrl,
-            new ExternalCatalogTargetDto("synology_geminilake_920+",
-                "geminilake",
+            new ExternalCatalogTargetDto(DsmTarget.DEFAULT.unique(),
+                DsmTarget.DEFAULT.arch(),
                 firmware));
     }
 

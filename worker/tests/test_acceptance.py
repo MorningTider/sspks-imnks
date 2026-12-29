@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from sspks.acceptance import runner as runner
 from sspks.acceptance import sspks_accept_discovery as discovery
 from sspks.acceptance import sspks_accept_plan as policy
+from tests import legacy_declarations
 from tests import test_accept_openapi as automatic
 from tests import test_accept_runtime as fixture
 
@@ -110,6 +111,7 @@ echo "$SPK_DATA_DIR/catalog.db"
         self.assertEqual("FAILED", self.verify({"mode": "REQUIRED"}, code=2)["status"])
 
     def test_registered_delivery_contract_replays_without_old_package_and_catches_backup_failure(self):
+        legacy_declarations.install(self)
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("DELETE FROM spk_artifacts")
             db.commit()
@@ -133,6 +135,7 @@ echo "$SPK_DATA_DIR/catalog.db"
                         self.assertIn("restart", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
 
     def test_contract_must_match_real_scripts_and_prior_migration(self):
+        legacy_declarations.install(self)
         tool = Mock()
         tool.PROFILE = runner.store.MIGRATIONS["drizzle-postgres"]
         tool.package.return_value = {"meta": {"packageVersion": "2-1"}, "fingerprint": "current"}

@@ -1,8 +1,11 @@
 package com.morningtider.spk.verification.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.verification.dto.VerificationTemplateDto.Reference;
 import com.morningtider.spk.verification.service.VerificationService;
+import com.morningtider.spk.verification.service.VerificationTemplateService;
 import com.morningtider.spk.verification.vo.VerificationRequest;
 import com.morningtider.spk.verification.vo.VerificationVo.Overview;
 import com.morningtider.spk.verification.vo.VerificationVo.Report;
@@ -26,6 +29,22 @@ public class VerificationController {
 
     @Resource
     private VerificationService verification;
+
+    @Resource
+    private VerificationTemplateService templates;
+
+    /**
+     * 读取指定项目的历史快照，载入草稿仍需显式保存才能生效。
+     *
+     * @param projectId 项目标识
+     * @param revision 历史修订
+     * @return 当时生效的完整配置
+     */
+    @GetMapping("/revisions/{revision}")
+    public Result<JsonNode> snapshot(@PathVariable String projectId,
+        @PathVariable long revision) {
+        return ResultUtils.success(templates.snapshot(projectId, revision));
+    }
 
     /**
      * 查询生效策略及验收历史。
@@ -53,7 +72,11 @@ public class VerificationController {
         return ResultUtils.success(Overview.from(verification.save(projectId,
                     request.revision(),
                     request.policy(),
-                    principal.getName())));
+                    principal.getName(),
+                    request.template() == null
+                        ? null
+                        : new Reference(request.template().id(),
+                              request.template().revision()))));
     }
 
     /**

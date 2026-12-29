@@ -3,6 +3,8 @@ package com.morningtider.spk.platform.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.Ds920Compatibility;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -119,6 +121,17 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
         if ("linux/amd64".equals(target)) return "x86_64";
         if ("linux/arm64".equals(target)) return "armv8";
         return null;
+    }
+
+    @Override
+    public List<DsmTarget.Profile> targetProfiles() {
+        return devices
+            .enabledTargets(System.currentTimeMillis())
+            .stream()
+            .filter(p ->
+                    DsmTarget.device(p.model(), p.arch()) != null &&
+                    DsmCompatibility.supportedMinimum(p.firmware()))
+            .toList();
     }
 
     @Override

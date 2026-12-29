@@ -153,6 +153,10 @@ if [[ -n ${SSPKS_POOL_NAME:-} ]]; then
     launch=$(mktemp -d "$app/.pool-launch.XXXXXX")
     prepare_pool "$launch"
 fi
+# 先检查旧服务与 Worker 的规则是否一致。旧目录保留作回滚，写入只发生在新目录。
+policy=("$app/venv/bin/python" -IB "$stage/runtime/sspks/config/migrate.py"
+    "$app/runtime/platform.jar" --installed "$app/runtime/sspks/config" --stage "$stage/runtime/sspks/config")
+"${policy[@]}" --check
 if [[ ${CHECK_ONLY:-0} == 1 ]]; then echo "Preflight ok"; exit 0; fi
 sudo -v
 previous=$(mktemp -d "$app/rollback.XXXXXX")
@@ -194,6 +198,8 @@ idle
 stop_service platform
 platform_stopped=1
 idle
+"${policy[@]}"
+"$app/venv/bin/python" -IB runtime/sspks_upgrade_contract.py --check-runtime
 if [[ -n ${SSPKS_POOL_NAME:-} ]]; then
     for script in run-worker.sh run-platform.sh; do
         mv "$app/$script" "$previous/$script"

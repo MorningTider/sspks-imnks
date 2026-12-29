@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.ToolRequirement;
@@ -420,6 +421,54 @@ class ToolDeclarationsTest {
     }
 
     @Test
+    void goEntrypointsAreBoundToTheirOwnOrdinaryFiles(@TempDir Path repository) throws Exception {
+        git(repository, "init", "--quiet", "--template=");
+        Files.writeString(repository.resolve("openapi.json"),
+            "{\"description\":\"hidden\"}");
+        Map<String, String> modules = Map.of("daemon",
+            "// licence\npackage main\nfunc main() { println(\"hidden\") }",
+            "nested/api",
+            "package main\nfunc main () {}",
+            "library",
+            "package library\nfunc main() {}",
+            "comments",
+            "package main\n/*\nfunc main() {}\n*/",
+            "embedded",
+            "package main\nvar example = `\nfunc main() {}\n`",
+            "conditional",
+            "//go:build windows\npackage main\nfunc main() {}",
+            "testonly",
+            "package main\nfunc main() {}");
+        for (Map.Entry<String, String> module : modules.entrySet()) {
+            Path directory = Files.createDirectories(repository.resolve(module.getKey()));
+            Files.writeString(directory.resolve("go.mod"),
+                "module example.org/project\ngo 1.23\n");
+            String name = module.getKey().equals("testonly")
+                ? "main_test.go"
+                : "main.go";
+            Files.writeString(directory.resolve(name), module.getValue());
+        }
+        git(repository, "add", ".");
+        String sha = commit(repository);
+        HttpsGitVersionLookup lookup = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(lookup, "httpsProxy", "");
+        ReflectionTestUtils.setField(lookup, "caFile", "");
+        UpstreamAnalysisDto report = preview(sha,
+            lookup.inspectCommit(repository, sha, null));
+        assertTrue(report.evidence().contains("openapi.json"));
+        assertEquals(7, report.buildLocations().size());
+        assertEquals(List.of("daemon", "nested/api"),
+            report
+                .buildLocations()
+                .stream()
+                .filter(item -> item.entries().contains("func main()"))
+                .map(BuildLocation::workDirectory)
+                .sorted()
+                .toList());
+        assertFalse(report.toString().contains("hidden"));
+    }
+
+    @Test
     void gitlinksAreOnlyAnAggregateHintForTheSelectedCommit(@TempDir Path repository) throws Exception {
         git(repository, "init", "--quiet", "--template=");
         Files.writeString(repository.resolve("go.mod"),
@@ -457,6 +506,16 @@ class ToolDeclarationsTest {
         assertFalse(files.nestedScanTruncated());
         UpstreamAnalysisDto report = preview(linked, files);
         assertEquals(plain.buildLocations(), report.buildLocations());
+        assertEquals(0, plain.gitlinkCount());
+        assertEquals(4, report.gitlinkCount());
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode persisted = mapper.valueToTree(report);
+        assertEquals(4, persisted.path("gitlinkCount").asInt());
+        persisted.remove("gitlinkCount");
+        assertEquals(0,
+            mapper
+                .treeToValue(persisted, UpstreamAnalysisDto.class)
+                .gitlinkCount());
         assertFalse(report.analysisTruncated());
         List<String> hints = report
             .unknowns()

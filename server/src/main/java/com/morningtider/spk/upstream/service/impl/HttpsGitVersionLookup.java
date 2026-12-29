@@ -103,6 +103,12 @@ public class HttpsGitVersionLookup {
             "Cargo.lock",
             "go.mod",
             "Cargo.toml",
+            "openapi.json",
+            "openapi.yaml",
+            "openapi.yml",
+            "swagger.json",
+            "swagger.yaml",
+            "swagger.yml",
             ".spk/build.sh"),
         TOOL_FILES,
         CONTAINER_BUILD_FILES,
@@ -425,6 +431,23 @@ public class HttpsGitVersionLookup {
                 access);
             if (contents != null) manifests.put(path, contents);
             else incomplete = true;
+        }
+        // go.mod 也用于库。仅核对已读模块同目录的普通 main.go，不扫描或检出整棵源码树。
+        for (String module : manifests
+            .keySet()
+            .stream()
+            .filter(name -> name.equals("go.mod") || name.endsWith("/go.mod"))
+            .toList()) {
+            String main =
+                module.substring(0, module.lastIndexOf('/') + 1) + "main.go";
+            if (nested.regularPaths().contains(main)) {
+                String source = readManifest(directory,
+                    commit,
+                    main,
+                    output,
+                    access);
+                if (source != null) manifests.put(main, source);
+            }
         }
         return new BuildFiles(List.copyOf(roots),
             Map.copyOf(manifests),

@@ -85,6 +85,15 @@ public interface DsmRepositoryService {
      */
     List<SpkArtifactDto> listCompatible(String firmware);
 
+    /**
+     * 根据访客提供的目标机型查询兼容目录。
+     *
+     * @param firmware 可选固件版本
+     * @param target 完整机型及芯片
+     * @return 适用于该目标的所有公开版本
+     */
+    List<SpkArtifactDto> listCompatible(String firmware, DsmTarget target);
+
     /** 查询指定套件在目标 DSM 目录实际选中的版本。 */
     String offeredVersion(String firmware, String packageId);
 
@@ -103,4 +112,23 @@ public interface DsmRepositoryService {
         String artifactId,
         String expectedVersion,
         String actor);
+
+    /**
+     * 执行设备预览对应的供源回退。下架范围应与已确认的范围一致。
+     *
+     * @param firmware 当前设备固件
+     * @param packageId 套件标识
+     * @param artifactId 已批准的回退目标
+     * @param expectedVersion 预览所见供源版本
+     * @param actor 操作人
+     * @param machine 已核对的机型
+     * @param expectedRemoved 管理员确认下架的制品标识
+     */
+    void rollbackForDevice(String firmware,
+        String packageId,
+        String artifactId,
+        String expectedVersion,
+        String actor,
+        DsmTarget machine,
+        List<String> expectedRemoved);
 }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import ContextActionMenu from "./ContextActionMenu.vue";
 import ProjectAutomation from "./ProjectAutomation.vue";
+import OnboardingReview from "./OnboardingReview.vue";
+import { onboardingReview, type ReviewSource } from "../utils/onboardingReview";
 import UpstreamSpkPattern from "./UpstreamSpkPattern.vue";
 import ContainerInsights from "./ContainerInsights.vue";
 import type { ToolRequirement } from "../api/toolchainResolution";
@@ -32,12 +34,16 @@ const emit = defineEmits<{
     imported: [];
     openProjectSection: [
         section:
-            "schedules" | "workflow" | "workflow-library" | "resource-fetch",
+            | "schedules"
+            | "workflow"
+            | "workflow-library"
+            | "resource-fetch"
+            | "auto-acceptance",
         projectId: string,
     ];
 }>();
 
-interface RepositoryAnalysis {
+interface RepositoryAnalysis extends ReviewSource {
     commitSha: string;
     evidence: string[];
     templates: string[];
@@ -110,6 +116,13 @@ function openAutomation(
     setupMinute.value = undefined;
     projectNotice.value = "";
     setupProject.value = project;
+}
+
+function editAcceptance() {
+    if (!setupProject.value) return;
+    const id = setupProject.value.id;
+    closeAutomation();
+    openProjectSection("auto-acceptance", id);
 }
 
 function editWorkflow() {
@@ -892,7 +905,12 @@ async function loadCredentials() {
 }
 
 function openProjectSection(
-    section: "schedules" | "workflow" | "workflow-library" | "resource-fetch",
+    section:
+        | "schedules"
+        | "workflow"
+        | "workflow-library"
+        | "resource-fetch"
+        | "auto-acceptance",
     projectId: string,
 ) {
     emit("openProjectSection", section, projectId);
@@ -1080,6 +1098,7 @@ onMounted(loadCredentials);
             :architecture="setupArchitecture"
             :minute="setupMinute"
             @configure="editWorkflow"
+            @acceptance="editAcceptance"
             @close="closeAutomation"
             @saved="automationSaved"
         />
@@ -1511,6 +1530,11 @@ onMounted(loadCredentials);
                 成功分析于
                 <PlatformDateTime :value="savedAnalysis.analyzedAt" />
             </p>
+            <OnboardingReview
+                v-if="selectedId"
+                :review="onboardingReview(analysis)"
+                @acceptance="openProjectSection('auto-acceptance', selectedId)"
+            />
             <p>构建文件：{{ analysis.evidence.join("、") || "未识别" }}</p>
             <ul
                 v-if="analysis.buildLocations?.length"

@@ -23,6 +23,10 @@ const { default: Projects } = await vite.ssrLoadModule(
     "/src/components/UpstreamPreview.vue",
 );
 
+const { default: Suggested } = await vite.ssrLoadModule(
+    "/src/components/SuggestedChecks.vue",
+);
+
 const path = "/api/admin/upstream/projects";
 async function form(component, props) {
     let state;
@@ -193,7 +197,9 @@ function analysis() {
         { firmware: "7.2.1-69057", architecture: "x86_64" },
         {
             commitSha: candidate.commitSha,
-            buildLocations: [{ workDirectory: ".", templates: ["go"] }],
+            buildLocations: [
+                { workDirectory: ".", templates: ["go"], entries: ["func main()"] },
+            ],
             unknowns: [],
         },
     ];
@@ -1143,4 +1149,168 @@ test("已保存项目区单独展示接入设置，删除操作收进更多并�
     state.closeProjectMenu(true);
     assert.ok(focused);
     assert.equal(state.projectMenu.value, undefined);
+});
+
+test("Go 模块缺少 main 证据，不把工具库直接作为服务发布", async (t) => {
+    const input = sourceTools();
+    input[2].buildLocations[0].entries = [];
+    const calls = requests(t, [empty, tagCandidate, ...input, resolution]);
+    const { state, render } = await form(Automation, { project: tag, quick: true });
+    await state.load(true);
+    assert.equal(state.start.value, "");
+    assert.equal(calls.some(([url]) => url === setupPath), false);
+    assert.match(await render(), /未确认 Go 主程序/);
+});
+
+test("自动接入显示子模块和混合语言风险，仅在复核后创建流水线", async (t) => {
+    const input = sourceTools();
+    input[2].gitlinkCount = 2;
+    input[2].buildLocations[0].entries = ["func main()"];
+    input[2].buildLocations.push({
+        workDirectory: "frontend",
+        templates: ["npm"],
+        checks: ["缺少 build 脚本"],
+    });
+    const calls = requests(t, [empty, tagCandidate, ...input, ...input, resolution, enabled]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+
+    });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /2 个 Git 子模块/);
+    assert.match(html, /多种技术栈/);
+    assert.match(html, /自动验收策略/);
+    assert.match(html, /安装包结构/);
+    await state.chooseTemplate({target:{value:"0"}});
+    assert.equal(state.start.value, "./dist/app");
+    await state.initialize();
+    assert.equal(calls.some(([url]) => url === setupPath), false);
+    state.confirmed.value = true;
+    await state.initialize();
+    assert.equal(calls.at(-1)[0], setupPath);
+});
+
+test("容器端口只推荐 TCP，存储和依赖服务需确认，不向审批接口写入推断结果", async (t) => {
+    const input = sourceTools();
+    input[2].containers = [{
+        file: "compose.yaml", ports: ["5678:1234"],
+        volumes: ["/data"], dependencies: ["db"], checks: [],
+    }];
+    input[2].composeFiles = ["compose.yaml"];
+    const calls = requests(t, [empty, tagCandidate, ...input, resolution]);
+    const { state, render } = await form(Automation, { project: tag, quick: true });
+    await state.load(true);
+    const html = await render();
+    assert.match(html, /TCP 端口/);
+    assert.match(html, /文件持久化/);
+    assert.match(html, /依赖服务/);
+    assert.doesNotMatch(html, /已验证 HTTP/);
+    assert.equal(calls.some(([url]) => url.includes("auto-acceptance") || url === setupPath), false);
+});
+
+test("快速接入可以打开对应项目的自动验收页，不触发流水线", async (t) => {
+    const calls = requests(t, [[project]]);
+    const opened = [];
+    const { state } = await form(Projects, {
+        onOpenProjectSection: (...args) => opened.push(args),
+    });
+    state.quickUrl.value = project.repository;
+    await state.connectRepository();
+    state.editAcceptance();
+    assert.deepEqual(opened, [["auto-acceptance", project.id]]);
+    assert.equal(state.setupProject.value, undefined);
+    assert.deepEqual(calls, [[path, "GET", undefined]]);
+});
+
+const observed = { ...candidate, checkedAt: "2026-12-01T00:00:00Z" };
+test("按已检测提交读取仓库建议，显式勾选后仅补充草稿中缺少的模块", async (t) => {
+    const report = {
+        ...analysis()[2],
+        evidence: ["openapi.yaml"],
+        containers: [{ ports: ["5353/udp"] }],
+    };
+    const calls = requests(t, [observed, { analysis: report }]);
+    const draft = {
+        mode: "AUTO",
+        required: ["files", "process"],
+        dataPaths: ["data"],
+        ai: false,
+        port: 8080,
+    };
+    const changes = [];
+    const { state, render } = await form(Suggested, {
+        projectId: project.id,
+        modelValue: JSON.stringify(draft),
+        "onUpdate:modelValue": (value) => changes.push(JSON.parse(value)),
+    });
+    assert.equal(calls.length, 0);
+    await state.readSuggestions();
+    const html = await render();
+    assert.match(html, /接口描述文件/);
+    assert.doesNotMatch(html, /TCP 端口/);
+    assert.deepEqual(changes, []);
+    state.selected.value = ["process", "http", "tcp"];
+    state.applySuggestions();
+    assert.deepEqual(changes, [{ ...draft, required: ["files", "process", "http"] }]);
+    assert.deepEqual(calls, [
+        [checkPath, "GET", undefined],
+        [path + "/existing/analysis?commitSha=" + candidate.commitSha, "GET", undefined],
+    ]);
+});
+
+test("候选版本变化或分析失败时不采纳历史建议，保留无效草稿供手工修正", async (t) => {
+    const report = analysis()[2];
+    requests(t, [
+        observed, { analysis: { ...report, commitSha: "e".repeat(40) } },
+        observed, { analysis: report, errorCode: "FAILED" },
+        observed, { analysis: report },
+    ]);
+    const { state, render } = await form(Suggested, {
+        projectId: project.id,
+        modelValue: "{",
+        "onUpdate:modelValue": () => assert.fail("不能覆盖草稿"),
+    });
+    for (let i = 0; i < 2; i++) {
+        await state.readSuggestions();
+        assert.match(await render(), /没有可用的仓库分析/);
+        assert.equal(state.report.value, null);
+    }
+    await state.readSuggestions();
+    state.selected.value = ["archive"];
+    state.applySuggestions();
+    assert.match(await render(), /策略 JSON 格式有误/);
+});
+
+test("子目录未找到构建模板时，即使根目录有 Go 主程序也要复核", async (t) => {
+    const input = sourceTools();
+    input[2].buildLocations.push({
+        workDirectory: "frontend",
+        templates: [],
+        checks: ["缺少当前目录的锁文件，请检查工作区根目录"],
+    });
+    const calls = requests(t, [empty, tagCandidate, ...input, resolution]);
+    const { state, render } = await form(Automation, { project: tag, quick: true });
+    await state.load(true);
+    assert.equal(calls.some(([url]) => url === setupPath), false);
+    assert.match(await render(), /frontend.*缺少当前目录的锁文件/);
+});
+
+test("Dockerfile 构建阶段名称不作为进程和重启证据", async (t) => {
+    const analysis = {
+        commitSha: observed.commitSha,
+        buildLocations: [{
+            workDirectory: ".",
+            templates: ["buildkit"],
+            entries: ["stage/build", "stage/runtime"],
+        }],
+    };
+    requests(t, [observed, { analysis }]);
+    const { state } = await form(Suggested, {
+        projectId: project.id,
+        modelValue: "{}",
+    });
+    await state.readSuggestions();
+    assert.deepEqual(state.suggestions.value.checks.flatMap((group) => group.modules), ["archive"]);
 });

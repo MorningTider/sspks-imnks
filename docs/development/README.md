@@ -16,7 +16,7 @@
 
 | 阶段 | 需要核对的记录 | 设计与测试 |
 | --- | --- | --- |
-| 识别编译环境 | 固定提交、声明证据、目标架构、预设和摘要锁 | [自动接入和复核](automatic-build.md) · [六类连接与目录策略](../operations/network.md) |
+| 识别编译环境 | 固定提交、声明证据、目标架构、预设和摘要锁 | [自动接入和复核](automatic-build.md) · [按仓库证据选择验收项](onboarding-review.md) · [六类连接与目录策略](../operations/network.md) |
 | 上游出现变化 | 项目、触发入口、计划时间、检查结果和关联运行 | [调度、版本判定和并发限制](scheduling-design.md) |
 | 运行推进到节点 | 运行 ID、步骤快照、前置状态和构建任务 ID | [流水线执行、分支和失败恢复](workflow-design.md) |
 | 构建开始或持续排队 | 任务 ID、尝试记录、领取实例和池事件 | [Worker 的创建、领取和回收](worker-design.md) |

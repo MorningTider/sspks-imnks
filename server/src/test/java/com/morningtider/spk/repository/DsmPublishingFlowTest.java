@@ -7609,6 +7609,7 @@ class DsmPublishingFlowTest {
             List.of(),
             List.of(),
             false,
+            0,
             List.of());
         long dayStart = Instant.now()
             .truncatedTo(ChronoUnit.DAYS)

@@ -3,6 +3,7 @@ package com.morningtider.spk.source.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -76,7 +77,7 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
             input.arch() == null ||
             !input.arch().matches("[a-z0-9]{1,32}") ||
             (input.publishFirmware() != null &&
-                (!"geminilake".equals(input.arch()) ||
+                (!DsmTarget.DEFAULT.arch().equals(input.arch()) ||
                     !input
                         .publishFirmware()
                         .matches("7[.][0-9]{1,3}-[0-9]{1,10}")))) {
@@ -188,7 +189,7 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
                       .targets()
                       .stream()
                       .filter(target ->
-                              "synology_geminilake_920+".equals(target.unique()) &&
+                              DsmTarget.DEFAULT.unique().equals(target.unique()) &&
                               release.getFirmware().equals(target.firmware()))
                       .findFirst()
                       .orElse(null);

@@ -23,7 +23,8 @@ public record DeviceSupplyVo(String deviceId,
     String rollbackReason,
     String scope,
     List<Artifact> affected,
-    List<Impact> devices) {
+    List<Impact> devices,
+    String confirmation) {
     /**
      * 组装只读预览。
      *
@@ -47,7 +48,8 @@ public record DeviceSupplyVo(String deviceId,
             dto.rollbackReason(),
             dto.scope(),
             dto.affected().stream().map(Artifact::from).toList(),
-            dto.devices().stream().map(Impact::from).toList());
+            dto.devices().stream().map(Impact::from).toList(),
+            dto.confirmation());
     }
 
     /** 版本相同时也可用标识与摘要确认选中的是哪份文件。 */

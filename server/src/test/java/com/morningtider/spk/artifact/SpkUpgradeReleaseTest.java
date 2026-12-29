@@ -3,9 +3,11 @@ package com.morningtider.spk.artifact;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.artifact.controller.TrustedBindingController;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
@@ -84,8 +86,33 @@ class SpkUpgradeReleaseTest {
     @Resource
     private ChannelAccess channels;
 
+    @Resource
+    private TrustedBindingController bindingController;
+
+    @Test
+    void adminSeesInstalledChecksWithoutProbeDetails() {
+        JsonNode summaries = json.valueToTree(bindingController.list().getData());
+        assertEquals(6, summaries.size());
+        for (JsonNode summary : summaries) {
+            assertEquals("BASELINE", summary.path("source").asText());
+            assertEquals(6, summary.size());
+        }
+        assertEquals("MIGRATION",
+            summaries
+                .findValuesAsText("protocol")
+                .stream()
+                .filter("MIGRATION"::equals)
+                .findFirst()
+                .orElseThrow());
+    }
+
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
+        properties.add("SPK_ACCEPTANCE_BASELINE", () ->
+            Path.of("../worker/tests/fixtures/legacy")
+                .toAbsolutePath()
+                .normalize()
+                .toString());
         properties.add("platform.storage", () ->
             storage.resolve("spks").toString());
         properties.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->

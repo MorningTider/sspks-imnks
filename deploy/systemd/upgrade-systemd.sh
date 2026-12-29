@@ -19,6 +19,7 @@ worker_unit=sspks-build-worker.service
 timer_unit=sspks-build-worker.timer
 
 cd "$install_dir"
+install_dir=$(pwd -P)
 test -f platform.jar
 test -d web
 exec 9>.upgrade.lock
@@ -181,6 +182,11 @@ fi
 cp -p platform.jar "$rollback_dir/previous.jar.tmp"
 cmp -s platform.jar "$rollback_dir/previous.jar.tmp"
 mv "$rollback_dir/previous.jar.tmp" "$rollback_dir/previous.jar"
+if [[ "$packaged_worker" == true && -f "$incoming/sspks/config/migrate.py" ]]; then
+    python3 -IB "$incoming/sspks/config/migrate.py" "$rollback_dir/previous.jar" \
+        --installed "$install_dir/sspks/config" --stage "$incoming/sspks/config"
+    python3 -IB "$incoming/sspks_upgrade_contract.py" --check-runtime
+fi
 install -m 644 "$incoming/platform.jar" "$rollback_dir/next.jar"
 if [[ ${#runtime_files[@]} -gt 0 ]]; then
     for file in "${runtime_files[@]}"; do

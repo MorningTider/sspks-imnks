@@ -15,6 +15,8 @@ LITERAL = r"""["'][a-z0-9_][^"'\n]*["']"""
 COMPARISON = re.compile(
     rf"\b{IDENTITY}\s*(?:[!=]={{1,2}}\s*|\.equals(?:IgnoreCase)?\(\s*|in\s+[({{\[]\s*){LITERAL}"
     rf"|{LITERAL}\s*(?:[!=]={{1,2}}\s*|\.equals(?:IgnoreCase)?\(\s*)(?:\w+\.)*{IDENTITY}(?!\w)"
+    rf"|\bswitch\s*\(\s*(?:\w+\.)*{IDENTITY}\s*\)"
+    rf"""|\b{IDENTITY}\s*\.(?:contains|includes)\(\s*["'][\w.-]+/[\w.-]+["']"""
     rf"|\bObjects\.equals\(\s*(?:\w+\.)*{IDENTITY}\s*,\s*{LITERAL}"
     rf"|\bObjects\.equals\(\s*{LITERAL}\s*,\s*(?:\w+\.)*{IDENTITY}\s*\)"
     rf"|\b(?:Set|List)\.of\(\s*{LITERAL}(?:\s*,\s*{LITERAL})*\s*\)\.contains\(\s*(?:\w+\.)*{IDENTITY}\s*\)"
@@ -25,10 +27,8 @@ COMPARISON = re.compile(
 
 
 def identifiers():
-    ids = set(json.loads((CONFIG / "upgrade-contracts.json").read_bytes()))
-    ids.update(json.loads((CONFIG / "acceptance-extensions.json").read_bytes())["bindings"])
-    names = {re.sub(r"(-native|ServerSSPKS)$", "", item, flags=re.I) for item in ids}
-    return re.compile("|".join(map(re.escape, sorted((names | ids) - {""}))) or r"(?!)", re.I)
+    # Independent of the production configuration, which must be empty for new installs.
+    return re.compile(r"qbittorrent|siyuan|emby|moviepilot|postgresql18|bookorbit", re.I)
 
 
 def candidates():
@@ -44,16 +44,10 @@ def candidates():
 
 
 class PlatformBoundaryTest(unittest.TestCase):
-    def test_bundled_project_exceptions_are_explicit(self):
-        # These six legacy bindings ship with the platform. Review changes separately
-        # from the name scan, which intentionally excludes the declarations themselves.
-        profiles = json.loads((CONFIG / "acceptance-extensions.json").read_bytes())
-        contracts = json.loads((CONFIG / "upgrade-contracts.json").read_bytes())
-        self.assertEqual({"qBittorrent": "queue", "siyuan-native": "notes",
-                          "EmbyServerSSPKS": "media", "MoviePilot": "stores",
-                          "postgresql18": "database"}, profiles["bindings"])
-        self.assertEqual({"bookorbit-native": "drizzle-postgres"},
-                         {name: rule["verifier"] for name, rule in contracts.items()})
+    def test_distribution_contains_no_preselected_projects(self):
+        self.assertEqual({"bindings": {}, "profiles": {}, "migrations": {}},
+                         json.loads((CONFIG / "acceptance-extensions.json").read_text()))
+        self.assertEqual({}, json.loads((CONFIG / "upgrade-contracts.json").read_text()))
 
     def test_distribution_uses_capabilities_and_external_declarations(self):
         pattern = identifiers()
@@ -82,7 +76,8 @@ class PlatformBoundaryTest(unittest.TestCase):
                            'Set.of("demo", "other").contains(input.getPackageId())',
                            'repo.endswith("/test.git")', "WHERE p.package_id = 'demo'",
                            'project.repository().startsWith("https://example.test/org/project")',
-                           'package_id in {"demo", "other"}', 'repo == "owner/name"'):
+                           'package_id in {"demo", "other"}', 'repo == "owner/name"',
+                           'switch (input.getPackageId())', 'repository.contains("team/app")'):
             self.assertRegex(expression, COMPARISON)
         self.assertNotRegex("packageId.equals(declaration.id())", COMPARISON)
         self.assertNotRegex('repository.startsWith("https://example.test/")', COMPARISON)

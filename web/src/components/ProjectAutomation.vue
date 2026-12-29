@@ -49,6 +49,8 @@ import StageLimitsEditor from "./StageLimitsEditor.vue";
 import RecipeInputFields from "./RecipeInputFields.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import ReleaseSpkSetup from "./ReleaseSpkSetup.vue";
+import OnboardingReview from "./OnboardingReview.vue";
+import { onboardingReview, type ReviewSource } from "../utils/onboardingReview";
 
 const props = withDefaults(
     defineProps<{
@@ -60,7 +62,12 @@ const props = withDefaults(
     }>(),
     { mode: "auto", architecture: "auto" },
 );
-const emit = defineEmits<{ close: []; saved: []; configure: [] }>();
+const emit = defineEmits<{
+    close: [];
+    saved: [];
+    configure: [];
+    acceptance: [];
+}>();
 const open = ref(true);
 let disposed = false;
 const busy = ref(false);
@@ -95,8 +102,17 @@ const prefix = computed(() =>
           : "",
 );
 const item = ref<RecipeCandidate>();
+const analyzedSource = ref<ReviewSource>();
+const review = computed(() =>
+    analyzedSource.value
+        ? onboardingReview(analyzedSource.value, item.value)
+        : undefined,
+);
 const needsConfirmation = computed(
-    () => !!expectedRevision.value || !!item.value?.node,
+    () =>
+        !!expectedRevision.value ||
+        !!item.value?.node ||
+        !!review.value?.issues.length,
 );
 const reason = ref("");
 const alternatives = ref<RecipeCandidate[]>([]);
@@ -285,6 +301,8 @@ onBeforeUnmount(() => {
     clearEnvironment();
 });
 function resetRecipe() {
+    confirmed.value = false;
+    analyzedSource.value = undefined;
     clearEnvironment();
     if (item.value?.node) dataDirectory.value = "data";
     item.value = undefined;
@@ -423,6 +441,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
             commit.value,
             input,
         );
+        analyzedSource.value = result.layout;
         const nodes = result.nodes.filter(
             (entry) =>
                 entry.node?.onboarding.architecture === architecture.value,
@@ -535,8 +554,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
                 ? "此节点只构建原生服务，请另外核对 Compose 清单中的服务、端口和挂载。"
                 : "仓库文件和架构与节点库规则相符。";
         }
-        start.value =
-            recipe.launch ?? (recipe.template === "go" ? "./dist/app" : "");
+        start.value = recipe.launch ?? "";
         const base = suggestInfo(
             "",
             props.project.repository,
@@ -575,6 +593,7 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
     }
     if (
         quick &&
+        !needsConfirmation.value &&
         !fixedTargetMismatch.value &&
         item.value &&
         preset.value &&
@@ -808,6 +827,11 @@ onMounted(() => load(props.quick));
                     <button type="button" class="secondary" @click="analyze()">
                         重新分析
                     </button>
+                    <OnboardingReview
+                        v-if="review"
+                        :review="review"
+                        @acceptance="emit('acceptance')"
+                    />
                     <label
                         v-if="
                             alternatives.length &&
@@ -1162,6 +1186,9 @@ onMounted(() => load(props.quick));
                                         ? "将当前版本检查升级为"
                                         : "启用"
                                 }}自动发布流水线。</span
+                            >
+                            <span v-else-if="review?.issues.length"
+                                >我已核对待确认项、配方、运行依赖和再分发权限，确认启用自动发布流水线。</span
                             >
                             <span v-else
                                 >我已核对配方和再分发权限，确认将当前版本检查升级为自动发布流水线。</span

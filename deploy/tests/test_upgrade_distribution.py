@@ -34,7 +34,7 @@ class UpgradeDistributionTest(unittest.TestCase):
         target.mkdir()
         with ZipFile(target / "spk-platform-test.jar", "w") as jar:
             jar.write(ROOT / "deploy/tools/sspks_agent.py", "BOOT-INF/classes/device/sspks_agent.py")
-            for name in ("upgrade-contracts.json", "acceptance-extensions.json", "architectures.json"):
+            for name in ("upgrade-contracts.json", "acceptance-extensions.json", "architectures.json", "baseline.json"):
                 jar.write(FILES["sspks/config/" + name], "BOOT-INF/classes/" + name)
 
     def stage(self, script, *, stderr=None):
@@ -80,7 +80,10 @@ class UpgradeDistributionTest(unittest.TestCase):
         app = self.root / "existing installation"
         for part in ("web", "runtime", "venv/bin", "data"):
             (app / part).mkdir(parents=True)
-        (app / "runtime/platform.jar").write_text("old jar")
+        with ZipFile(app / "runtime/platform.jar", "w") as jar:
+            for name in ("upgrade-contracts.json", "acceptance-extensions.json"):
+                jar.write(WORKER / "tests/fixtures/legacy" / name, "BOOT-INF/classes/" + name)
+        self.old_jar = (app / "runtime/platform.jar").read_bytes()
         (app / "web/index.html").write_text("old web")
         (app / "venv/bin/python").symlink_to(sys.executable)
         subprocess.run(["sqlite3", app / "data/platform.db",
@@ -115,17 +118,20 @@ curl() {
     def test_macos_competing_release_fails_before_stopping(self):
         app = self.run_macos("lock")
         self.assertFalse((app / "events").exists())
-        self.assertEqual("old jar", (app / "runtime/platform.jar").read_text())
+        self.assertEqual(self.old_jar, (app / "runtime/platform.jar").read_bytes())
 
     def test_macos_keeps_backup_after_success(self):
         app = self.run_macos()
-        self.assertEqual("old jar", next(app.glob("rollback.*/runtime/platform.jar")).read_text())
+        self.assertEqual(self.old_jar, next(app.glob("rollback.*/runtime/platform.jar")).read_bytes())
+        for name in ("upgrade-contracts.json", "acceptance-extensions.json", "baseline.json"):
+            self.assertEqual((WORKER / "tests/fixtures/legacy" / name).read_bytes(),
+                             (app / "runtime/sspks/config" / name).read_bytes())
         self.assertTrue((app / "runtime/sspks/acceptance/runner.py").exists())
         self.assertEqual("current", (app / "web/assets/index-current.js").read_text())
 
     def test_macos_failed_worker_launch_restores_previous_files(self):
         app = self.run_macos("start")
-        self.assertEqual("old jar", (app / "runtime/platform.jar").read_text())
+        self.assertEqual(self.old_jar, (app / "runtime/platform.jar").read_bytes())
         self.assertEqual("old web", (app / "web/index.html").read_text())
         self.assertEqual(["start platform", "start worker"], (app / "events").read_text().splitlines()[-2:])
 

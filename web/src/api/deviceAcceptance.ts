@@ -18,6 +18,7 @@ interface DeviceTarget {
 }
 export interface SupplyPreview extends DeviceTarget {
     sampledAt: number;
+    confirmation?: string | null;
     current: OfferedPackage | null;
     selected: OfferedPackage;
     compatible: boolean;
@@ -69,5 +70,18 @@ export const supplyPreview = (id: string, artifactId: string) =>
         "/api/admin/devices/" +
             encodeURIComponent(id) +
             "/supply-preview/" +
+            encodeURIComponent(artifactId) +
+            "?deviceTarget=true",
+    );
+export const rollbackSupply = (
+    id: string,
+    artifactId: string,
+    confirmation: string,
+) =>
+    request<void>(
+        "/api/admin/devices/" +
+            encodeURIComponent(id) +
+            "/supply-rollback/" +
             encodeURIComponent(artifactId),
+        { method: "POST", body: new URLSearchParams({ confirmation }) },
     );

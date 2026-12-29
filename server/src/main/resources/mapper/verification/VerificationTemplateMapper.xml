@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.verification.mapper.VerificationTemplateMapper">
+    <sql id="summary">id,revision,name,actor,created_at,approved_by,approved_at</sql>
+    <select id="list" resultType="com.morningtider.spk.verification.mapper.VerificationTemplateMapper$Template">
+        SELECT <include refid="summary"/>, NULL AS json
+        FROM spk_verification_templates ORDER BY created_at DESC, rowid DESC
+    </select>
+    <select id="find" resultType="com.morningtider.spk.verification.mapper.VerificationTemplateMapper$Template">
+        SELECT <include refid="summary"/>,policy_json AS json FROM spk_verification_templates
+        WHERE id=#{id} AND revision=#{revision}
+    </select>
+    <insert id="append">
+        INSERT INTO spk_verification_templates(id,revision,name,actor,created_at,policy_json)
+        SELECT #{row.id},#{row.revision},#{row.name},#{row.actor},#{row.createdAt},#{row.json}
+        WHERE #{row.revision}=1+COALESCE((SELECT MAX(revision) FROM spk_verification_templates WHERE id=#{row.id}),0)
+    </insert>
+    <update id="approve">
+        UPDATE spk_verification_templates SET approved_by=#{actor},approved_at=#{time}
+        WHERE id=#{id} AND revision=#{revision} AND approved_at IS NULL
+          AND revision=(SELECT MAX(revision) FROM spk_verification_templates WHERE id=#{id})
+    </update>
+    <insert id="capture">
+        INSERT INTO spk_verification_policy_history(project_id,revision,policy_json,actor,created_at,template_id,template_revision)
+        SELECT project_id,revision,policy_json,actor,updated_at,#{source.id},#{source.revision}
+        FROM spk_verification_policies WHERE project_id=#{project}
+    </insert>
+    <select id="history" resultType="com.morningtider.spk.verification.dto.VerificationTemplateDto$History">
+        SELECT h.revision,h.actor,h.created_at,h.template_id,h.template_revision,t.name AS template_name
+        FROM spk_verification_policy_history h
+        LEFT JOIN spk_verification_templates t ON t.id=h.template_id AND t.revision=h.template_revision
+        WHERE h.project_id=#{project} ORDER BY h.revision DESC
+    </select>
+    <select id="snapshot" resultType="java.lang.String">
+        SELECT policy_json FROM spk_verification_policy_history WHERE project_id=#{project} AND revision=#{revision}
+    </select>
+</mapper>
