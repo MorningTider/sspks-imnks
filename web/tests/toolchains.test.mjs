@@ -51,6 +51,25 @@ function requests(t, responses) {
             options.method ?? "GET",
             options.body && JSON.parse(options.body),
         ]);
+        if (url === "/api/admin/toolchains/options")
+            return Response.json({
+                data: {
+                    presets: [],
+                    cache: null,
+                    directories: [
+                        {
+                            label: "镜像版本",
+                            host: "registry.example",
+                            route: "direct",
+                        },
+                        {
+                            label: "平台查询 · Node 包管理器",
+                            host: "npm.example",
+                            route: "proxy:lab",
+                        },
+                    ],
+                },
+            });
         const next = responses.shift();
         return next instanceof Response ? next : Response.json({ data: next });
     });
@@ -144,6 +163,7 @@ test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询�
     await Promise.all([state.preview(), state.preview()]);
     assert.deepEqual(calls, [
         ["/api/admin/toolchains", "GET", undefined],
+        ["/api/admin/toolchains/options", "POST", calls[2][2]],
         [
             "/api/admin/toolchains/resolve",
             "POST",
@@ -157,6 +177,23 @@ test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询�
         ],
     ]);
     assert.match(await render(), /公共目录 · 22.2.0/);
+});
+
+test("查看匹配来源不发起版本解析，切换架构清理旧出口", async (t) => {
+    const calls = requests(t, [overview]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    state.template.value = "pnpm";
+    await state.localOptions();
+    assert.deepEqual(
+        calls.map((call) => call[0]),
+        ["/api/admin/toolchains", "/api/admin/toolchains/options"],
+    );
+    const html = await render();
+    assert.match(html, /缓存 · 无匹配记录/);
+    assert.match(html, /npm.example · 代理 lab/);
+    state.platform.value = "linux/arm64";
+    assert.doesNotMatch(await render(), /npm.example/);
 });
 
 test("构建环境的四个管理入口在本页按需打开，切回时保留预览", async (t) => {
@@ -404,7 +441,7 @@ test("目录查询失败显示实际出口，重新检测区分在线和离线�
         assert.ok(html.includes(part));
     }
     await state.preview(true);
-    assert.equal(calls[2][0], "/api/admin/toolchains/resolve?refresh=true");
+    assert.equal(calls[4][0], "/api/admin/toolchains/resolve?refresh=true");
     assert.match(await render(), /实时查询/);
     await state.preview();
     assert.match(await render(), /离线复用.*目录连接超时/s);

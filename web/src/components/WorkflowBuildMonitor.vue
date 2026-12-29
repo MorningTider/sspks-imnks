@@ -95,15 +95,30 @@ const selectedLog = computed(() =>
 const attemptPhases = computed(() =>
     phases.value.filter((item) => item.attemptId === attempt.value),
 );
+const missingCurrentTrace = computed(() => {
+    const tests = progress.value?.projectTests;
+    return (
+        !active.value &&
+        !!tests?.stages.length &&
+        tests.currentAttemptId === null
+    );
+});
 const showingCurrentAttempt = computed(
     () =>
         !attempt.value ||
-        (!active.value && attempt.value === attemptIds.value[0]),
+        (!active.value &&
+            !missingCurrentTrace.value &&
+            attempt.value === attemptIds.value[0]),
 );
 function statusForAttempt(id: string): BuildState | undefined {
     const attemptStages = phases.value.filter((item) => item.attemptId === id);
     if (attemptStages.some((item) => item.state === "FAILED")) return "FAILED";
-    if (!active.value && id === attemptIds.value[0]) return task.value?.state;
+    if (
+        !active.value &&
+        !missingCurrentTrace.value &&
+        id === attemptIds.value[0]
+    )
+        return task.value?.state;
     return attemptStages.at(-1)?.state ?? undefined;
 }
 function attemptLabel(id: string) {
@@ -113,6 +128,28 @@ function attemptLabel(id: string) {
 const selectedStatus = computed(() =>
     attempt.value ? statusForAttempt(attempt.value) : task.value?.state,
 );
+const projectTests = computed(() => {
+    const report = progress.value?.projectTests;
+    const unknown = { status: "UNCONFIRMED", label: "未确认", passed: 0 };
+    if (!report) return unknown;
+    if (!report.stages.length) return report.current;
+    if (attempt.value) return report.attempts[attempt.value] ?? unknown;
+    // 实时推送只代表阶段已开始。测试通过必须等到后端保存本次执行证据。
+    if (live.value && report.stages.includes(progress.value?.phase ?? ""))
+        return { status: "RUNNING", label: "执行中", passed: 0 };
+    if (report.current.status === "RUNNING")
+        return { status: "PENDING", label: "等待结果", passed: 0 };
+    return report.current;
+});
+const testSummary = computed(() => {
+    const result = projectTests.value;
+    const total = progress.value?.projectTests?.stages.length ?? 0;
+    const counts =
+        total && !["RUNNING", "PENDING"].includes(result.status)
+            ? "（已通过 " + result.passed + "/" + total + "）"
+            : "";
+    return "项目测试 · " + result.label + counts;
+});
 const selectedFailure = computed(
     () =>
         attemptPhases.value.find((item) => item.state === "FAILED") ??
@@ -532,7 +569,10 @@ async function refresh(includeHistory = false) {
                 (!active.value && !attempt.value) ||
                 (attempt.value && !attemptIds.value.includes(attempt.value))
             ) {
-                attempt.value = active.value ? "" : (attemptIds.value[0] ?? "");
+                attempt.value =
+                    active.value || missingCurrentTrace.value
+                        ? ""
+                        : (attemptIds.value[0] ?? "");
                 phase.value = "";
             }
         }
@@ -615,6 +655,13 @@ onUnmounted(() => {
                             class="attempt-status"
                             :data-state="selectedStatus"
                             >{{ buildStates[selectedStatus] }}</span
+                        >
+                        <span
+                            v-if="task"
+                            class="attempt-status"
+                            :data-state="projectTests.status"
+                            title="仅统计当前修订中独立的项目测试步骤，按所选尝试核对执行记录。构建成功或 SPK 校验通过不能代替项目测试。"
+                            >{{ testSummary }}</span
                         >
                         <span
                             v-if="!attempt && active && currentPhase"
@@ -702,6 +749,12 @@ onUnmounted(() => {
                             <select v-model="attempt">
                                 <option v-if="active" value="">
                                     当前尝试 · 实时日志
+                                </option>
+                                <option
+                                    v-else-if="missingCurrentTrace"
+                                    value=""
+                                >
+                                    当前尝试 · 暂无阶段记录
                                 </option>
                                 <option
                                     v-for="(id, index) in attemptIds"
@@ -1103,6 +1156,7 @@ onUnmounted(() => {
                         · {{ currentPhase }}</span
                     >
                 </p>
+                <p>{{ testSummary }}</p>
                 <TraceCode
                     v-if="live && progress?.logTail"
                     :text="progress.logTail"
@@ -1347,7 +1401,7 @@ onUnmounted(() => {
     font-size: 0.8rem;
     font-weight: 600;
 }
-.attempt-status[data-state="SUCCEEDED"] {
+.attempt-status:is([data-state="SUCCEEDED"], [data-state="PASSED"]) {
     background: #e7f3ed;
     color: #21563a;
 }

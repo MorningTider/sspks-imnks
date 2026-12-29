@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import {
     readToolchains,
+    toolchainOptions,
+    type ToolchainOptions,
     routeLabel,
     resolveToolchain,
     type ToolchainOverview,
@@ -59,6 +61,8 @@ function openProject(projectId: string) {
 }
 function selectPanel(panel: PanelId) {
     if (panel === "projects") initialProject.value = "";
+    if (activePanel.value === "dependencySources" && panel === "catalog")
+        resetPreview();
     activePanel.value = panel;
 }
 const overview = ref<ToolchainOverview>();
@@ -71,6 +75,25 @@ const previewError = ref("");
 const loading = ref(false);
 const matching = ref(false);
 const cacheNote = ref("");
+const inspected = ref<{ key: string; info: ToolchainOptions }>();
+const inspectionKey = computed(() =>
+    JSON.stringify([template.value, platform.value, previewRules()]),
+);
+const options = computed(() =>
+    inspected.value?.key === inspectionKey.value
+        ? inspected.value.info
+        : undefined,
+);
+const optionsError = ref("");
+const cacheStates = {
+    FRESH: "可直接复用",
+    STALE: "临时故障时可离线复用",
+    EXPIRED: "已过期",
+    LIVE: "已核验",
+};
+function openSources() {
+    selectPanel("dependencySources");
+}
 const result = ref<ToolchainResolution>();
 const tools = computed(() => templateTools(template.value));
 const locks = computed(() => {
@@ -100,6 +123,8 @@ watch(
 let previewRevision = 0;
 function resetPreview() {
     previewRevision++;
+    inspected.value = undefined;
+    optionsError.value = "";
     result.value = undefined;
     previewError.value = cacheNote.value = "";
 }
@@ -129,19 +154,46 @@ async function load() {
     }
 }
 
+function previewRules() {
+    return tools.value
+        .filter((tool) => constraints.value[tool]?.trim())
+        .map((tool) => ({
+            tool,
+            constraint: constraints.value[tool].trim(),
+            evidence: "preview",
+        }));
+}
+async function inspectOptions(revision: number) {
+    try {
+        const key = inspectionKey.value;
+        const info = await toolchainOptions(
+            template.value,
+            platform.value,
+            previewRules(),
+        );
+        if (revision === previewRevision && info)
+            inspected.value = { key, info };
+    } catch (failure) {
+        if (revision === previewRevision)
+            optionsError.value =
+                failure instanceof Error
+                    ? failure.message
+                    : "无法读取匹配来源。";
+    }
+}
+async function localOptions() {
+    resetPreview();
+    await inspectOptions(previewRevision);
+}
 async function preview(refresh = false) {
     if (loading.value || matching.value || !tools.value.length) return;
     matching.value = true;
     resetPreview();
     const revision = previewRevision;
     try {
-        const rules = tools.value
-            .filter((tool) => constraints.value[tool]?.trim())
-            .map((tool) => ({
-                tool,
-                constraint: constraints.value[tool].trim(),
-                evidence: "preview",
-            }));
+        const rules = previewRules();
+        await inspectOptions(revision);
+        if (revision !== previewRevision) return;
         const match = await resolveToolchain(
             template.value,
             platform.value,
@@ -280,6 +332,14 @@ onMounted(load);
                             placeholder="留空不限版本"
                         />
                     </label>
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="!tools.length"
+                        @click="localOptions"
+                    >
+                        查看匹配来源
+                    </button>
                     <button type="submit" :disabled="!tools.length">
                         {{ matching ? "正在查询…" : "预览匹配" }}
                     </button>
@@ -289,6 +349,49 @@ onMounted(load);
                     <code>||</code> 分隔。</small
                 >
             </form>
+            <p v-if="optionsError" role="alert">{{ optionsError }}</p>
+            <div v-if="options" class="diagnostics">
+                <strong
+                    >查询前的本地匹配 · {{ template }} · {{ platform }}</strong
+                >
+                <p>
+                    符合条件的预设 · {{ options.presets.join("、") || "无"
+                    }}{{
+                        options.presets.length > 1 ? " · 请消除重叠的预设" : ""
+                    }}
+                </p>
+                <p>
+                    缓存 ·
+                    {{
+                        options.cache
+                            ? cacheStates[options.cache.state] +
+                              " · 核验于 " +
+                              verified(options.cache.verifiedAt)
+                            : "无匹配记录"
+                    }}
+                </p>
+                <template v-if="options.directories.length">
+                    <p>需要联网时按以下出口查询，同类来源按顺序尝试。</p>
+                    <ol>
+                        <li
+                            v-for="(item, index) in options.directories"
+                            :key="index"
+                        >
+                            {{ item.label }} · {{ item.host }} ·
+                            {{ routeLabel(item.route) }}
+                        </li>
+                    </ol>
+                    <button
+                        v-if="options.directories.length > 1"
+                        type="button"
+                        class="secondary"
+                        @click="openSources"
+                    >
+                        配置平台查询出口
+                    </button>
+                </template>
+                <p v-else>当前策略仅允许预设。</p>
+            </div>
             <div v-if="previewError" role="alert" class="error diagnostics">
                 <strong>{{ template }} · {{ platform }} 匹配失败</strong>
                 <p>{{ previewError }}</p>

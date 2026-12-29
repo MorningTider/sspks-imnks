@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import zipfile
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from sspks.acceptance import sspks_app_probe
 from sspks.config import registry
@@ -105,6 +106,28 @@ def data_root(environment):
     return Path(environment["SPK_BUILD_DEPENDENCY_ARCHIVES"]).parent
 
 
+class Baseline(NamedTuple):
+    path: Path
+    version: str
+    digest: str
+    size: int
+    arch: str
+
+
+def overlaps(old, new):
+    """Match the DSM targets of both packages, not just a shared CPU family."""
+    before, after = set(old.lower().split()), set(new.lower().split())
+    if not before or not after:
+        raise UpgradeError("升级基线架构为空")
+    if before & after or "noarch" in before | after:
+        return True
+    for family, generic in (("amd64", {"x86_64"}), ("arm64", {"armv8", "arm64", "aarch64"})):
+        targets = set(registry.FAMILIES[family])
+        if (before & generic and after & targets) or (after & generic and before & targets):
+            return True
+    return False
+
+
 def baselines(root, package, version, arch, *, numeric=False):
     # No administrative session, write connection or production application database.
     db = Path(os.environ.get("SPK_UPGRADE_DATABASE", root / "platform.db")).resolve(strict=True)
@@ -114,7 +137,7 @@ def baselines(root, package, version, arch, *, numeric=False):
             "SELECT id,version,sha256,size_bytes,arch FROM spk_artifacts "
             "WHERE package_id=? AND state='PUBLISHED' ORDER BY version", (package,)).fetchall()
     for identifier, previous, digest, size, targets in rows:
-        if (numeric and arch != targets) or (not numeric and not ({arch, "noarch"} & set(targets.lower().split()))):
+        if not overlaps(targets, arch):
             continue
         if numeric or package in sspks_app_probe.active_extensions():
             if version_key(previous) >= version:
@@ -123,10 +146,10 @@ def baselines(root, package, version, arch, *, numeric=False):
               or tuple(map(int, re.split("[.-]", previous))) >= version):
             continue
         require(re.fullmatch("[a-zA-Z0-9_-]{1,36}", identifier), "已发布基线标识无效")
-        yield artifacts / (identifier + ".spk"), previous, digest, size
+        yield Baseline(artifacts / (identifier + ".spk"), previous, digest, size, targets)
 
 
-def extract(path, destination, digest, size, *, expected=None):
+def extract(path, destination, digest, size, *, expected=None, scripts=True):
     require(not path.is_symlink() and 0 < size <= MAX_BYTES, "升级基线文件无效")
     with path.open("rb") as stream:
         checksum = hashlib.sha256()
@@ -142,7 +165,8 @@ def extract(path, destination, digest, size, *, expected=None):
             require(len(payloads) == 1 and payloads[0].isreg(), "升级基线的 package.tgz 无效")
             if expected is not None:
                 require(identity(spk) == expected, "升级验收套件 ID、架构或版本与记录不一致")
-                extract_scripts(spk, destination.parent / "scripts")
+                if scripts:
+                    extract_scripts(spk, destination.parent / "scripts")
             with tarfile.open(fileobj=spk.extractfile(payloads[0]), mode="r|*") as payload:
                 remaining = MAX_BYTES
                 seen = set()
@@ -275,7 +299,7 @@ def prepare_finished_upgrade(artifact, environment, lock_fd):
         platform = sspks_app_probe.active_extensions()[package].get("platform", "linux/amd64")
         require(matches_arch(arch, platform), "应用升级验收镜像与架构不匹配")
         candidates = baselines(data_root(environment), package, version_key(version), arch)
-        latest = max(candidates, key=lambda row: version_key(row[1]), default=None)
+        latest = max(candidates, key=lambda row: version_key(row.version), default=None)
         with tempfile.TemporaryDirectory(dir=artifact.parent, prefix="application-upgrade-") as temporary:
             work = Path(temporary)
             target = work / "target"
@@ -284,11 +308,11 @@ def prepare_finished_upgrade(artifact, environment, lock_fd):
                              expected=(package, version, arch))
             cleanup = cleanup_mode(target, package)
             if latest:
-                path, old_version, old_digest, size = latest
                 previous = work / "previous"
                 previous.mkdir()
-                extract(path, previous / "payload", old_digest, size, expected=(package, old_version, arch))
-                scope = f"跨版本升级 {old_version} → {version}，旧包 SHA256 {old_digest}"
+                extract(latest.path, previous / "payload", latest.digest, latest.size,
+                        expected=(package, latest.version, latest.arch))
+                scope = f"跨版本升级 {latest.version} → {version}，旧包 SHA256 {latest.digest}"
             else:
                 previous = target
                 scope = f"无同架构已发布旧版，同版重放 {version}，未验证跨版本升级"
@@ -439,11 +463,12 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
             with tempfile.TemporaryDirectory(dir=workspace, prefix="upgrade-") as temporary:
                 work = Path(temporary)
                 previous = {}
-                for path, version, digest, size in baselines(root, package, gate.version(fields["version"]), fields["arch"]):
-                    dest = work / path.stem
+                for old in baselines(root, package, gate.version(fields["version"]), fields["arch"]):
+                    dest = work / old.path.stem
                     dest.mkdir(mode=0o700)
-                    extract(path, dest, digest, size)
-                    previous[dest] = version
+                    extract(old.path, dest, old.digest, old.size,
+                            expected=(package, old.version, old.arch), scripts=False)
+                    previous[dest] = old.version
                 selected = gate.select_sources(previous, target)
                 roots = {}
                 for path, baseline in selected:

@@ -381,7 +381,9 @@ class WorkflowDefinitions {
         String pattern = null;
         String packageId;
         DsmTarget.Profile target = setup.target();
-        if (target != null && !settingsService.targetProfiles().contains(target)) {
+        List<DsmTarget.Profile> profiles = settingsService.targetProfiles();
+        if (target == null && setup.release() != null && profiles.size() == 1) target = profiles.getFirst();
+        if (target != null && !profiles.contains(target)) {
             throw new ArtifactException(ArtifactErrorCode.SPK_RUNTIME_CHECK_STALE);
         }
         String verificationArchitecture = target == null ? null : target.arch();
@@ -421,6 +423,7 @@ class WorkflowDefinitions {
                     target.firmware(),
                     DsmTarget.device(target.model(), target.arch()));
             } else if (SpkArchitecture.validTarget(arch) &&
+                !DsmTarget.DEFAULT.arch().equals(arch) &&
                 info.getOrDefault("model", "").isBlank() &&
                 info.getOrDefault("exclude_model", "").isBlank()) {
                 verificationArchitecture = arch;
@@ -1264,6 +1267,19 @@ class WorkflowDefinitions {
                     step.routing(),
                     step.settings()))
             .toList();
+        if (!inline) {
+            for (Step step : steps) {
+                if (step.kind() != Kind.VERIFY_SPK ||
+                    step.targetArchitecture() != null) continue;
+                Step prior = priorSteps.get(step.id());
+                // 仅历史修订中同一未指定目标的节点保留原有行为。架构循环在运行时继承本轮目标。
+                if (prior == null ||
+                    prior.kind() != Kind.VERIFY_SPK ||
+                    prior.targetArchitecture() != null) {
+                    throw new UpstreamException(UpstreamErrorCode.WORKFLOW_VERIFY_TARGET_REQUIRED);
+                }
+            }
+        }
         if (steps.stream().anyMatch(step -> !validSettings(step))) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
         }

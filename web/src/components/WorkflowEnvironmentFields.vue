@@ -13,7 +13,8 @@ import {
 } from "../utils/workflowResources";
 import WorkflowPortBindings from "./WorkflowPortBindings.vue";
 
-defineProps<{
+const props = defineProps<{
+    pythonDefaults: Record<string, string>;
     sources: (WorkflowValuePort & { stepId: string; label: string })[];
 }>();
 const step = defineModel<WorkflowStep>({ required: true });
@@ -48,16 +49,18 @@ function add() {
 
 function addDefaults(item: WorkflowDependency) {
     const values = step.value.values?.inputs ?? [];
+    const defaults: Record<string, string> =
+        item.kind === "PYTHON"
+            ? props.pythonDefaults
+            : dependencyTypes[item.kind].defaults;
     step.value.values = {
         inputs: [
             ...values,
-            ...Object.entries(dependencyTypes[item.kind].defaults).map(
-                ([name, literal]) => ({
-                    name: item.name + "-" + name,
-                    type: "STRING" as const,
-                    literal,
-                }),
-            ),
+            ...Object.entries(defaults).map(([name, literal]) => ({
+                name: item.name + "-" + name,
+                type: "STRING" as const,
+                literal,
+            })),
         ],
         outputs: [],
     };
@@ -158,6 +161,10 @@ function choices(item: WorkflowDependency) {
                 </option>
             </select>
         </label>
+        <p v-if="item.kind === 'PYTHON'" class="muted">
+            新增时按流程架构及 Python 版本锁预填。请确认目标平台和 CPython
+            ABI，未确定的值需手动指定或绑定输入。
+        </p>
         <WorkflowPortBindings
             v-model="step.values"
             :inputs="dependencyPorts(item)"

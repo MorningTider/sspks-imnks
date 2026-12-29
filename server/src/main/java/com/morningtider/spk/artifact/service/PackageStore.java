@@ -179,6 +179,15 @@ public interface PackageStore {
     void state(String id, String state, String actor);
 
     /**
+     * 手动发布 noarch 套件，并按所选设备的机型和固件检查依赖。
+     *
+     * @param id 安装包标识
+     * @param target 当前设备清单中的目标
+     * @param actor 执行操作的管理员
+     */
+    void publishForTarget(String id, PublicationTargetDto target, String actor);
+
+    /**
      * 依据当前运行审批草稿，受实机验收约束的制品须重新验证本次运行的证据。
      *
      * @param id 制品标识

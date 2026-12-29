@@ -7713,7 +7713,7 @@ class DsmPublishingFlowTest {
              "values":{"inputs":[{"name":"url","type":"STRING","literal":"https://example.com/fixture.spk"},
                {"name":"sha256","type":"STRING","literal":"%s"}],"outputs":[]},
              "settings":{"confirmed":true}},
-            {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["source"]},
+            {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["source"]},
             {"id":"review","kind":"APPROVAL","after":["verify"]},
             {"id":"publish","kind":"PUBLISH","after":["review"],"conditions":{"review":"TRUE"}}],"missing":[]}
         """.formatted("a".repeat(64), "b".repeat(64));
@@ -9355,7 +9355,7 @@ class DsmPublishingFlowTest {
                     {"scheduled":true,"steps":[
                       {"id":"source","kind":"RESOURCE","value":"PROJECT_RELEASE","after":[],
                         "values":{"inputs":[{"name":"suffix","type":"STRING","literal":".spk"}],"outputs":[]}},
-                      {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["source"]}]}
+                      {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["source"]}]}
                     """)).andExpect(status().isOk());
         UpstreamCheckDto check = new UpstreamCheckDto(new UpstreamCandidateDto("RELEASE",
                 "v1.0",
@@ -9422,7 +9422,7 @@ class DsmPublishingFlowTest {
         {"scheduled":false,"steps":[
           {"id":"upload","kind":"RESOURCE","value":"UPLOAD","after":[],
             "values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"%s"}],"outputs":[]}},
-          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["upload"]},
+          {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["upload"]},
           {"id":"approval","kind":"APPROVAL","after":["verify"]},
           {"id":"publish","kind":"PUBLISH","after":["approval"]}]}
         """.formatted(artifact.getId());
@@ -9589,7 +9589,7 @@ class DsmPublishingFlowTest {
         {"scheduled":false,"steps":[
           {"id":"upload","kind":"RESOURCE","value":"UPLOAD","after":[],
             "values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"%s"}],"outputs":[]}},
-          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["upload"]},
+          {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["upload"]},
           {"id":"approval","kind":"APPROVAL","after":["verify"],"settings":{
             "approval":{"mode":"AUTO","packageId":"%s","firmware":"7.4-90080"}}},
           {"id":"publish","kind":"PUBLISH","after":["approval"],"conditions":{"approval":"TRUE"}}]}
@@ -10212,7 +10212,7 @@ class DsmPublishingFlowTest {
             {"scheduled":true,"steps":[
              {"id":"resource","kind":"RESOURCE","value":"PROJECT_RELEASE","after":[],
               "values":{"inputs":[{"name":"suffix","type":"STRING","literal":".spk"}],"outputs":[]}},
-             {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["resource"]}]}
+             {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["resource"]}]}
             """)) {
             workflowService.save(project,
                 objectMapper.readValue(graph, UpstreamWorkflowDto.class),
@@ -10228,6 +10228,37 @@ class DsmPublishingFlowTest {
         assertNull(workflowService.configuration(project).revision());
         assertNoSetupRecipes(project);
         assertTrue(workflowService.recent(project).isEmpty());
+    }
+
+    @Test
+    @Transactional
+    void automaticSetupRejectsUnboundStandaloneChecksAndKeepsExistingLegacyChecks() throws Exception {
+        String project = createSetupMonitor(OFFICIAL_PATTERN);
+        UpstreamWorkflowDto draft = workflowService.completionTemplate(project);
+        UpstreamException missing = assertThrows(UpstreamException.class, () ->
+            workflowService.save(project, draft, "admin"));
+        assertEquals("0030106", missing.getErrorCode());
+        String legacy = """
+        [{"id":"resource","kind":"RESOURCE","value":"PROJECT_RELEASE","after":[],
+          "values":{"inputs":[{"name":"suffix","type":"STRING","literal":".spk"}],"outputs":[]}},
+         {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["resource"]}]
+        """;
+        jdbcTemplate.update("UPDATE upstream_workflows SET steps_json=? WHERE project_id=?",
+            legacy,
+            project);
+        sqlSession.clearCache();
+        UpstreamWorkflowDto saved = workflowService.save(project,
+            workflowService.configuration(project),
+            "admin");
+        assertEquals("verify", saved.steps().getLast().id());
+        assertNull(saved.steps().getLast().targetArchitecture());
+        ObjectNode graph = objectMapper.valueToTree(saved);
+        ((ObjectNode) graph.at("/steps/1")).put("id", "newVerify");
+        UpstreamWorkflowDto replacement = objectMapper.treeToValue(graph,
+            UpstreamWorkflowDto.class);
+        UpstreamException replaced = assertThrows(UpstreamException.class, () ->
+            workflowService.save(project, replacement, "admin"));
+        assertEquals("0030106", replaced.getErrorCode());
     }
 
     @Test
@@ -10261,6 +10292,13 @@ class DsmPublishingFlowTest {
         String body = officialSetup(monitor.revision(),
             digest,
             OFFICIAL_PATTERN);
+        mvc.perform(authenticatedPost(path + "/initialize", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0030106"));
+        assertEquals(monitor, workflowService.configuration(project));
+        setupVerificationTarget();
         mvc.perform(authenticatedPost(path + "/initialize", session, token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body))
@@ -10342,6 +10380,7 @@ class DsmPublishingFlowTest {
         mvc.perform(get(path).session(session))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.monitorOnly").value(false));
+        setupVerificationTarget();
         ObjectNode setup = (ObjectNode) objectMapper.readTree(officialSetup(null, digest, OFFICIAL_PATTERN));
         Cookie token = csrfCookie();
         for (int invalid : List.of(-1, 60)) {
@@ -10359,7 +10398,8 @@ class DsmPublishingFlowTest {
             .andExpect(jsonPath("$.data.calendar.minute").value(40))
             .andExpect(jsonPath("$.data.steps.length()").value(4))
             .andExpect(jsonPath("$.data.steps[0].value").value("PROJECT_RELEASE"))
-            .andExpect(jsonPath("$.data.steps[1].targetArchitecture").doesNotExist())
+            .andExpect(jsonPath("$.data.steps[1].targetArchitecture").value("geminilake"))
+            .andExpect(jsonPath("$.data.steps[1].settings.checks.targetModel").value("synology_geminilake_920+"))
             .andExpect(jsonPath("$.data.steps[0].values.inputs[0].literal").value(OFFICIAL_PATTERN));
         assertEquals(1, workflowService.recent(project).size());
         assertNoSetupRecipes(project);
@@ -10629,6 +10669,18 @@ class DsmPublishingFlowTest {
             {"name":"Official","repository":"https://github.com/example/official","source":"RELEASE",
              "prefix":"","assetPattern":"%s","minute":40}
             """.formatted(pattern));
+    }
+
+    private void setupVerificationTarget() {
+        long now = System.currentTimeMillis();
+        jdbcTemplate.update("""
+            INSERT INTO spk_devices(id,name,environment,group_name,host,fallback_host,port,username,auth_type,
+                timeout_seconds,enabled,sync_minutes,last_attempt_at,last_sync_at,revision,snapshot_json)
+            VALUES('setup-target','setup-target','TEST','','test.invalid','',22,'tester','PASSWORD',10,1,0,?,?,0,
+                '{"model":"synology_geminilake_920+","architecture":"geminilake","dsmVersion":"7.4-90080"}')
+            """,
+            now,
+            now);
     }
 
     private String officialSetup(String revision,
@@ -11341,7 +11393,7 @@ class DsmPublishingFlowTest {
           {"id":"pack","kind":"PACKAGE_SPK","versionFromTag":true,"settings":{"incrementRevision":true},"value":"%s","after":["build"],"values":{
             "inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"build","output":"archive"}}],
             "outputs":[]}},
-          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["pack"],
+          {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["pack"],
             "settings":{"checks":{"packageId":"scheduled-release-fixture"}}},
           {"id":"approve","kind":"APPROVAL","after":["verify"],
             "settings":{"approval":{"mode":"AUTO","packageId":"scheduled-release-fixture"}}},
@@ -11588,7 +11640,7 @@ class DsmPublishingFlowTest {
           {"id":"pack","kind":"PACKAGE_SPK","value":"%s","after":["build"],"values":{
             "inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"build","output":"archive"}}],
             "outputs":[]}},
-          {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["pack"]}
+          {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["pack"]}
         ]}
         """.formatted(buildRevision, packageRevision);
         mvc.perform(put(projects + "/" + project + "/workflow")
@@ -13237,7 +13289,7 @@ class DsmPublishingFlowTest {
               {"id":"store","kind":"IMPORT_SPK","after":["compat","identity"]},
               {"id":"detect","kind":"DETECT","after":[]},
               {"id":"download","kind":"DOWNLOAD_SPK","value":".spk","after":["detect"]},
-              {"id":"compat","kind":"VERIFY_SPK","value":"7.4-90080","after":["download"]},
+              {"id":"compat","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["download"]},
               {"id":"identity","name":"确认包标识","kind":"CHECK_PACKAGE","value":"workflow-fixture","after":["download"]},
               {"id":"review","kind":"APPROVAL","after":["store"],
                "settings":{"approval":{"mode":"MANUAL","approver":"admin"}}},

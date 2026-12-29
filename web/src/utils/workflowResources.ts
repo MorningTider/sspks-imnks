@@ -115,8 +115,6 @@ export const dependencyTypes = {
         ),
         defaults: {
             path: "uv.lock",
-            platform: "linux-x86_64",
-            python: "cp314",
             sourceMode: "wheels",
         },
     },
@@ -138,6 +136,49 @@ export const dependencyTypes = {
         defaults: Record<string, string>;
     }
 >;
+
+/** 只在新增资源时调用。多目标或版本冲突时让用户选择，绝不改写已保存的输入。 */
+export function pythonResourceDefaults(
+    architectures: string[],
+    locks: string[],
+): Record<string, string> {
+    const platforms = new Set<string>();
+    const abis = new Set<string>();
+    for (const architecture of architectures) {
+        for (const arch of architecture.split(/\s+/).filter(Boolean)) {
+            if (arch === "noarch") continue;
+            if (["amd64", "x86_64", "linux/amd64"].includes(arch))
+                platforms.add("linux-x86_64");
+            else if (
+                ["aarch64", "armv8", "arm64", "linux/arm64"].includes(arch)
+            )
+                platforms.add("linux-aarch64");
+            else platforms.add("");
+        }
+    }
+    for (const lock of locks) {
+        const [platform, ...pins] = lock.split(";");
+        const python = pins.find((pin) => pin.startsWith("python="));
+        if (!python) continue;
+        platforms.add(
+            platform === "linux/amd64"
+                ? "linux-x86_64"
+                : platform === "linux/arm64"
+                  ? "linux-aarch64"
+                  : "",
+        );
+        const minor = /^python=3\.(\d{1,2})(?:\.\d+){0,2}$/.exec(python)?.[1];
+        abis.add(minor ? "cp3" + minor : "");
+    }
+    const defaults: Record<string, string> = {
+        ...dependencyTypes.PYTHON.defaults,
+    };
+    const [platform] = platforms;
+    const [abi] = abis;
+    if (platforms.size === 1 && platform) defaults.platform = platform;
+    if (abis.size === 1 && abi) defaults.python = abi;
+    return defaults;
+}
 
 export const bindingChoices = {
     platform: [

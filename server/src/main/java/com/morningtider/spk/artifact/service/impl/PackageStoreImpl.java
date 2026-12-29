@@ -28,6 +28,7 @@ import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper.LatestResult;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkArtifactDoService;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.artifact.support.DsmCompatibility;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.artifact.support.SpkVersion;
@@ -749,26 +750,39 @@ public class PackageStoreImpl implements PackageStore {
      */
     @Override
     public void state(String id, String state, String actor) {
-        changeState(id, state, actor, null, null);
+        changeState(id, state, actor, null, null, null);
+    }
+
+    @Override
+    public void publishForTarget(String id,
+        PublicationTargetDto target,
+        String actor) {
+        changeState(id, "PUBLISHED", actor, null, null, target);
     }
 
     @Override
     public void approveFromWorkflow(String id, String actor, String runId) {
-        changeState(id, "APPROVED", actor, runId, null);
+        changeState(id, "APPROVED", actor, runId, null, null);
     }
 
     @Override
     public void approveFromWorkflow(SpkFileVerification verification,
         String actor,
         String runId) {
-        changeState(verification.id(), "APPROVED", actor, runId, verification);
+        changeState(verification.id(),
+            "APPROVED",
+            actor,
+            runId,
+            verification,
+            null);
     }
 
     private void changeState(String id,
         String state,
         String actor,
         String runId,
-        SpkFileVerification prepared) {
+        SpkFileVerification prepared,
+        PublicationTargetDto target) {
         SpkArtifactDto artifact = find(id, false);
         requireTransition(artifact, state);
         if (state.equals(artifact.getState())) {
@@ -781,24 +795,47 @@ public class PackageStoreImpl implements PackageStore {
                 runId);
             return;
         }
-        if ("PUBLISHED".equals(state) &&
-            releaseDependencies.prepare(artifact, runId) != null) {
-            throw new ArtifactException(ArtifactErrorCode.SPK_REQUIRED_DEPENDENCY);
-        }
+        if (target != null) publicationTargets.requireSelection(target,
+            target.firmware(),
+            null);
         SpkFileVerification verification = List.of("APPROVED",
             "PUBLISHED").contains(state)
             ? forRelease(artifact, prepared)
             : null;
+        if (target != null) requireManualTarget(verification, target);
+        if ("PUBLISHED".equals(state) &&
+            releaseDependencies.prepare(artifact, runId, target) != null) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_REQUIRED_DEPENDENCY);
+        }
         transactionTemplate.executeWithoutResult(status -> {
             SpkArtifactDto current = find(id, false);
             if (verification != null) {
                 requireVerification(current, verification);
             }
+            if (target != null) publicationTargets.requireSelection(target,
+                target.firmware(),
+                null);
             if ("PUBLISHED".equals(state)) releaseDependencies.require(current,
                 verification,
-                runId);
+                runId,
+                target);
             transition(current, state, actor, runId, verification);
         });
+    }
+
+    /** 已校验文件只在事务外读取，写入前复核制品摘要和设备清单。 */
+    private void requireManualTarget(SpkFileVerification verified,
+        PublicationTargetDto target) {
+        try {
+            Map<String, String> info = SpkInspector.inspect(verified.file());
+            if (!"noarch".equalsIgnoreCase(info.get("arch")) ||
+                !DsmCompatibility.matches(info,
+                    target.firmware(),
+                    target.machine())) throw new ArtifactException(ArtifactErrorCode.SPK_PUBLICATION_TARGET_INVALID);
+        } catch (IOException failure) {
+            throw new ArtifactException(ArtifactErrorCode.SPK_REVIEW_FILE_INVALID,
+                failure);
+        }
     }
 
     @Override

@@ -10,6 +10,12 @@ export default defineConfig({
                 fileURLToPath(new URL("./", import.meta.url)),
                 fileURLToPath(
                     new URL(
+                        "../server/src/main/resources/compose-policy.json",
+                        import.meta.url,
+                    ),
+                ),
+                fileURLToPath(
+                    new URL(
                         "../worker/sspks/config/toolchains.json",
                         import.meta.url,
                     ),

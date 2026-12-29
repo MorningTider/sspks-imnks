@@ -552,6 +552,53 @@ class SpkRuntimeTargetTest {
                 () -> true));
     }
 
+    @Test
+    void noarchManualPublicationUsesTheSelectedDeviceAndRejectsChangedOrExcludedModels() throws Exception {
+        packages.state(artifact.getId(), "APPROVED", "tester");
+        publish(artifact, target())
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010056"));
+        publish(artifact, null).andExpect(status().isOk());
+        SpkArtifactDto item = packages.upload(file("portable-" + id, "noarch", packageId + ">=1.0"));
+        packages.state(item.getId(), "APPROVED", "tester");
+        publish(item, null)
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010036"));
+        String excluded = "synology_armv8_excluded";
+        snapshot(excluded, FIRMWARE, packageId, "1.0", "RUNNING", "AGENT");
+        publish(item, target())
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010032"));
+        publish(item, new PublicationTargetDto(id, excluded, "armv8", FIRMWARE))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0010056"));
+        assertEquals("APPROVED", packages.find(item.getId(), false).getState());
+        snapshot(MODEL, FIRMWARE, packageId, "1.0", "RUNNING", "AGENT");
+        publish(item, target()).andExpect(status().isOk());
+        assertEquals("PUBLISHED",
+            packages.find(item.getId(), false).getState());
+    }
+
+    @Test
+    void noarchWithoutRequiredDependenciesRetainsTheEmptyPublicationRequest() throws Exception {
+        SpkArtifactDto item = packages.upload(file("independent-" + id, "noarch", ""));
+        packages.state(item.getId(), "APPROVED", "tester");
+        publish(item, null).andExpect(status().isOk());
+        assertEquals("PUBLISHED",
+            packages.find(item.getId(), false).getState());
+    }
+
+    private ResultActions publish(SpkArtifactDto item,
+        PublicationTargetDto device) throws Exception {
+        return mvc.perform(post("/api/admin/packages/" + item.getId() + "/publish")
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(device == null
+                        ? new byte[0]
+                        : json.writeValueAsBytes(device)));
+    }
+
     private PublicationTargetDto target() {
         return new PublicationTargetDto(id, MODEL, "armv8", FIRMWARE);
     }
@@ -605,13 +652,21 @@ class SpkRuntimeTargetTest {
     }
 
     private MockMultipartFile file() throws IOException {
+        return file(packageId, "armv8", "");
+    }
+
+    private MockMultipartFile file(String name,
+        String arch,
+        String required) throws IOException {
         String info = """
         package="%s"
         version="1.0"
-        arch="armv8"
+        arch="%s"
         exclude_model="synology_armv8_excluded"
         os_min_ver="7.2-64570"
-        """.formatted(packageId);
+        """.formatted(name, arch);
+        if (!required.isEmpty()) info +=
+            "install_dep_packages=\"" + required + "\"\n";
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(payload)) {
             gzip.write(new byte[1024]);

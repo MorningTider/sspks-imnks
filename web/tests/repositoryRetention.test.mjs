@@ -596,3 +596,46 @@ test("详情切换到另一历史版本后删除确认收到当前版本的完�
     assert.deepEqual(selected, withdrawn);
     assert.ok(calls.every((method) => method === "GET"));
 });
+
+test("noarch 手动发布必须明确选择设备或声明无必需依赖，切换版本清空上次目标", async (t) => {
+    const { state, render } = await packageForm(
+        "/src/pages/AdminPackagesPage.vue",
+        { section: "packages" },
+    );
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        if (options.method === "POST") {
+            calls.push([url, options.body && JSON.parse(options.body)]);
+            return Response.json({ data: null });
+        }
+        return Response.json({
+            data: { items: [], page: 1, pageSize: 25, total: 0 },
+        });
+    });
+    const portable = { ...artifact, arch: "noarch" };
+    const target = {
+        deviceId: "test",
+        model: "synology_armv8_test",
+        architecture: "armv8",
+        firmware: "7.2-64570",
+    };
+    state.publish(portable);
+    assert.match(await render(), /所有兼容设备均可看到此版本/);
+    await state.publishNoarch();
+    assert.equal(calls.length, 0);
+    state.publicationTarget.value = target;
+    await state.publishNoarch();
+    assert.deepEqual(calls, [["/api/admin/packages/old-id/publish", target]]);
+    state.publish({ ...portable, id: "new-id" });
+    assert.equal(state.publicationTarget.value, null);
+    state.useDevice.value = false;
+    await state.publishNoarch();
+    assert.deepEqual(calls[1], [
+        "/api/admin/packages/new-id/publish",
+        undefined,
+    ]);
+});

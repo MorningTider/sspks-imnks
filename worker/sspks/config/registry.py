@@ -63,6 +63,27 @@ def architecture(value):
     return matches[0] if len(matches) == 1 else None
 
 
+def acceptance_runners():
+    """Read the optional, deployment-owned pins. Never use files from a project or SPK."""
+    configured = os.environ.get("SPK_ACCEPTANCE_CONFIG")
+    if not configured:
+        return {}
+    directory = Path(configured)
+    if not directory.is_absolute() or directory.resolve() != directory or not directory.is_dir():
+        raise ValueError("Invalid trusted verification directory")
+    name = "acceptance-runners.json"
+    if not os.path.lexists(directory / name):
+        return {}
+    pins = _read(directory, name)
+    for platform, fields in pins.items():
+        if (platform not in {"linux/amd64", "linux/arm64"} or not isinstance(fields, dict)
+                or not fields or fields.keys() - {"imageId", "manifest"}
+                or any(not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value)
+                       for value in fields.values())):
+            raise ValueError("Invalid acceptance runner pin")
+    return pins
+
+
 def baseline_bytes(directory):
     """Read both files as one version. A damaged installation must never act like a new install."""
     manifest = _read(directory, BASELINE)

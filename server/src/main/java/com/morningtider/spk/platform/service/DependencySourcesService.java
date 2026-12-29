@@ -3,6 +3,9 @@ package com.morningtider.spk.platform.service;
 import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
 import com.morningtider.spk.platform.dto.DependencySources;
+import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
+import java.net.Proxy;
+import java.util.List;
 
 /**
  * 管理自动构建的依赖下载源。
@@ -51,6 +54,15 @@ public interface DependencySourcesService {
      * @return 已配置的分组或空
      */
     DependencySources snapshot();
+
+    /**
+     * 只返回当前模板已覆盖的元数据出口。未覆盖的服务使用官方地址与工具目录代理。
+     * @param template 构建模板
+     * @param route 工具目录出口名
+     * @param proxy 工具目录实际代理
+     * @return 同一次匹配冻结的出口列表
+     */
+    List<Endpoint> metadata(String template, String route, Proxy proxy);
 
     /**
      * 检查 Worker 是否认识已配置的依赖源。

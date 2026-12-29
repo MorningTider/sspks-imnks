@@ -16,8 +16,11 @@ import com.morningtider.spk.build.mapper.ToolchainCacheMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Query;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
+import com.morningtider.spk.build.toolchain.TrustedToolImages.Access;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
 import com.morningtider.spk.platform.OperationFixtures;
+import com.morningtider.spk.platform.dto.ToolMetadata;
+import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import java.net.Proxy;
 import java.util.List;
@@ -39,7 +42,7 @@ class ToolchainCatalogTest {
     private int requests;
 
     @Test
-    void onlyManagedMajorPinsNeedCompleteCoverageAcrossAlternatives() {
+    void managedPrefixPinsNeedCompleteCoverageAcrossAlternatives() {
         String template = "custom:compiler:long";
         for (String allowed : List.of("*",
             "21",
@@ -55,9 +58,54 @@ class ToolchainCatalogTest {
             assertFalse(ToolVersions.matchesLock(template, "21", narrow),
                 narrow);
         }
+        assertFalse(ToolVersions.matchesLock(template, "21.0", ">=21.0 <21.0.1"));
+        assertFalse(ToolVersions.matchesLock(template, "21.0", "!=21.0.2"));
+        assertTrue(ToolVersions.matchesLock(template,
+                "21.0",
+                ">=21.0 <21.0.1 || >=21.0.1 <21.1"));
+        assertTrue(ToolVersions.matchesLock(template, "21.0.0", ">=21.0 <21.0.1"));
         assertTrue(ToolVersions.matchesLock("maven", "21", ">=21 <21.1"));
         assertTrue(ToolVersions.matchesLock(template, "21.0.5", ">=21 <21.1"));
         assertFalse(ToolVersions.matchesLock(template, "21.2", ">=21 <21.1"));
+    }
+
+    @Test
+    void platformMetadataPreservesProtocolAndStopsOnUntrustedResponses() {
+        List<String> calls = new java.util.ArrayList<>();
+        for (int status : List.of(503, 401, 302)) {
+            calls.clear();
+            TrustedToolImages client = new TrustedToolImages() {
+                @Override
+                JsonNode download(String endpoint,
+                    Proxy connection,
+                    String origin) {
+                    assertEquals("registry.npmjs.org", origin);
+                    calls.add(endpoint);
+                    if (calls.size() == 1) throw rejected(status);
+                    return mapper.createObjectNode();
+                }
+            };
+            Access access = new Access("hub.docker.com",
+                "direct",
+                Proxy.NO_PROXY,
+                0,
+                List.of(new Endpoint("registry.npmjs.org",
+                        "https://mirror.example/root",
+                        "direct",
+                        Proxy.NO_PROXY),
+                    new Endpoint("registry.npmjs.org",
+                        "https://registry.npmjs.org",
+                        "direct",
+                        Proxy.NO_PROXY)));
+            String source = ToolMetadata.NPM.url("/@pnpm%2fexe.linux-arm64/1.0.0");
+            if (status == 503) client.withAccess(access, () ->
+                client.read(source));
+            else assertThrows(BuildException.class, () ->
+                client.withAccess(access, () -> client.read(source)));
+            assertEquals("https://mirror.example/root/@pnpm%2fexe.linux-arm64/1.0.0",
+                calls.getFirst());
+            assertEquals(status == 503 ? 2 : 1, calls.size());
+        }
     }
 
     private JsonNode tag(String name) {

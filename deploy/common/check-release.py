@@ -39,7 +39,7 @@ def artifacts():
 
 def monitor_repository(repository):
     """A manifest may select an authorized Git origin, never grant one."""
-    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?", repository):
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?", repository):
         return False
     parsed = urlsplit(repository)
     try:
@@ -62,7 +62,7 @@ def monitor_ref(item):
         return False
     if source in ("RELEASE", "LATEST_TAG"):
         return re.fullmatch(r"[A-Za-z0-9_.-]{0,80}", value)
-    return (source in ("BRANCH", "TAG") and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}", value)
+    return (source in ("BRANCH", "TAG") and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./+-]{0,254}", value)
             and ".." not in value and all(part and not part.startswith(".") and not part.endswith((".", ".lock"))
                                          for part in value.split("/")))
 

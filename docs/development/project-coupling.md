@@ -30,9 +30,9 @@
 | 类别 | 位置和实际影响 |
 | --- | --- |
 | 机型 | [自动接入和发布目标](../platform/device-targets.md)从设备清单读取。另见[按已同步设备选择机型](../verification/device-targets.md)，用于流水线校验、供源预览、回退和第三方目录查询。未指定目标的旧接口、历史证据和已有审批仍保留 DS920+ 与 geminilake 的兼容条件。 |
-| DSM 服务依赖 | [Compose 修订检查](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildPipelineServiceImpl.java)原来按整串文本匹配 ContainerManager。现在按依赖语义检查，允许更高的最低版本，仍要求唯一的同名依赖及最低构建号 1432。 |
+| DSM 服务依赖 | [Compose 策略](../../server/src/main/resources/compose-policy.json)是前端生成、校验、提示和[后端修订检查](../../server/src/main/java/com/morningtider/spk/build/support/ComposePolicy.java)的共同来源。每个项目须恰好声明一次 `>=` 下限，可以比策略更高。调整策略时同步打包平台与 Web，核对 `DsmPublishingFlowTest`、`containerRecipes.test.mjs` 和 `packageInfoValidation.test.mjs`。既有已审批配方的 INFO 保持原样。 |
 | 来源服务 | [监测清单导入](../../deploy/common/check-release.py)及[监测项目创建](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowDefinitions.java)按[来源协议](../projects/git-forges.md)读取 GitHub、GitLab、Gitee、Forgejo 及通用 Git。非 GitHub 仓库须预先授权，通用 Git 按稳定标签选版，不能获取原生发行附件。自动依赖按生态核对公共仓库、版本和摘要，例如 Cargo 的 crates.io 索引。不能凭一个新 Git 地址让平台信任任意下载站。 |
-| 验收环境 | [业务探测器](../../worker/sspks/acceptance/sspks_app_probe.py)有固定的默认执行镜像摘要。其他架构要在受信配置中指定合适的 runnerImage。它只影响验收。 |
+| 验收环境 | [通用验收入口](../../worker/sspks/acceptance/sspks_accept_sandbox.py)按验收目标读取受信的 [`acceptance-runners.json`](../verification/automatic-acceptance.md#按目标架构选择通用验收镜像) 或已批准的扩展镜像。保留既有 AMD64 默认值。ARM64 需要对应平台的受信摘要，缺少配置时停止。 |
 
 ## 如何复查
 

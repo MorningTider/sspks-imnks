@@ -126,6 +126,32 @@ class ApplicationUpgradeTest(unittest.TestCase):
             self.verify()
         self.invoke.assert_not_called()
 
+    def test_compatible_baselines_use_the_original_verified_arch(self):
+        for old, new in (("noarch", "x86_64"), ("x86_64 geminilake", "x86_64"),
+                         ("geminilake x86_64", "geminilake x86_64"), ("x86_64", "geminilake")):
+            with self.subTest(old=old, new=new):
+                self.db.execute("DELETE FROM spk_artifacts")
+                self.baseline("1.10-1", arch=old)
+                build(self.artifact, arch=new)
+                self.assertEqual(self.verify(), "SSPKS_UPGRADE_CROSS")
+
+    def test_baseline_must_still_match_its_own_catalog_arch(self):
+        self.baseline("1.10-1", arch="x86_64")
+        self.db.execute("UPDATE spk_artifacts SET arch='noarch'")
+        self.db.commit()
+        with self.assertRaisesRegex(gate.UpgradeError, "记录不一致"):
+            self.verify()
+        self.invoke.assert_not_called()
+
+    def test_generic_replay_respects_chip_specific_arch_and_arm_aliases(self):
+        self.baseline("1.10-1", name="another-service", arch="armv8")
+        self.baseline("1.10-2", name="another-service", arch="rtd1296")
+        self.baseline("1.10-3", name="another-service", arch="x86_64")
+        row = acceptance.previous_candidate("another-service", "1.11-2", "rtd1619b")
+        self.assertEqual(row.arch, "armv8")
+        self.assertEqual(row.version, "1.10-1")
+        self.assertIsNone(acceptance.previous_candidate("unused", "1.11-2", "armv8"))
+
     def test_baseline_info_checked_even_when_digest_matches(self):
         self.baseline("1.10-2")
         self.db.execute("UPDATE spk_artifacts SET version='1.10-3'")

@@ -181,6 +181,8 @@ class ToolchainCacheTest {
         Query same = new Query("python",
             "linux/arm64",
             List.of(new ToolRequirement("python", "3.12.*", "service-B")));
+        assertEquals("FRESH", catalog.options(same).cache().state());
+        assertEquals(1, requests);
         Resolution copy = catalog.resolve(same);
         assertEquals("FRESH", copy.cache().state());
         assertEquals(first.lock(), copy.lock());

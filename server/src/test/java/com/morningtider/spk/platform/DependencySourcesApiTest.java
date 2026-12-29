@@ -147,6 +147,27 @@ class DependencySourcesApiTest {
     }
 
     @Test
+    void platformMetadataDoesNotChangeWorkerRoutes() throws Exception {
+        String catalog = policies.read().catalog();
+        Group queries = new Group("tool-npm",
+            List.of(new Route("tool-npm-cn", "relay"),
+                new Route("@official", "@inherit")));
+        save(new DependencySources(0, catalog, List.of(queries))).andExpect(status().isOk());
+        assertTrue(policies.compatible(null));
+        assertNull(policies.snapshot());
+        List<com.morningtider.spk.platform.dto.ToolMetadata.Endpoint> paths =
+            policies.metadata("pnpm", "direct", java.net.Proxy.NO_PROXY);
+        assertEquals("https://registry.npmmirror.com", paths.getFirst().base());
+        assertEquals("proxy:relay", paths.getFirst().route());
+        assertEquals(java.net.Proxy.NO_PROXY, paths.getLast().proxy());
+        assertTrue(policies.metadata("go", "direct", java.net.Proxy.NO_PROXY).isEmpty());
+        Group downloads = new Group("npm",
+            List.of(new Route("npm-cn", "@inherit")));
+        save(new DependencySources(1, catalog, List.of(queries, downloads))).andExpect(status().isOk());
+        assertEquals(List.of(downloads), policies.snapshot().groups());
+    }
+
+    @Test
     void explicitRoutesFrozenForLeaseAndResetToInherited() throws Exception {
         byte[] response = mvc
             .perform(get(API))

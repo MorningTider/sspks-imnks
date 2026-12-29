@@ -316,8 +316,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             evidence.contains(".spk/build.sh"),
             nodeDependencies(files.manifests().get("package.json")),
             mavenDependencies(files.manifests().get("pom.xml")),
-            pythonDependencies(files.manifests().get("requirements.txt"),
-                files.manifests().get("pyproject.toml")),
+            pythonDependencies(files.manifests(), "", evidence, templates),
             unknowns,
             incompleteScan,
             files.gitlinkCount(),
@@ -386,8 +385,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         String prefix = ".".equals(folder) ? "" : folder + "/";
         TreeSet<String> dependencies = new TreeSet<>(nodeDependencies(manifests.get(prefix + "package.json")));
         dependencies.addAll(mavenDependencies(manifests.get(prefix + "pom.xml")));
-        dependencies.addAll(pythonDependencies(manifests.get(prefix + "requirements.txt"),
-                manifests.get(prefix + "pyproject.toml")));
+        dependencies.addAll(pythonDependencies(manifests, prefix, files, templates));
         TreeSet<String> entries = new TreeSet<>();
         TreeSet<String> outputs = new TreeSet<>();
         List<String> checks = new ArrayList<>();
@@ -690,8 +688,19 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         return "";
     }
 
-    private List<String> pythonDependencies(String requirements,
-        String pyproject) {
+    private List<String> pythonDependencies(Map<String, String> manifests,
+        String prefix,
+        List<String> files,
+        List<String> templates) {
+        // Python 优先用 uv 锁，pip 优先用带摘要的 requirements.lock。
+        // 锁文件超出读取上限时不拿旧清单冒充实际依赖。
+        boolean useUv =
+            templates.contains("python") && files.contains("uv.lock");
+        String filename = files.contains("requirements.lock")
+            ? "requirements.lock"
+            : "requirements.txt";
+        String requirements = useUv ? null : manifests.get(prefix + filename);
+        String pyproject = manifests.get(prefix + "pyproject.toml");
         Stream<String> entries =
             requirements == null ? Stream.empty() : requirements.lines();
         if (pyproject != null) {

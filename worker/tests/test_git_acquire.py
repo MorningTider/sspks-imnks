@@ -90,6 +90,10 @@ class GitAcquisitionTest(unittest.TestCase):
         self.assertFalse((workspace / ".git/objects/info/alternates").exists())
         return workspace
 
+    def test_single_component_repository(self):
+        self.task["repository"] = "https://git.example.invalid/demo.git"
+        self.acquire("single")
+
     def test_resumes_only_missing_batches_then_offline_cache_hit(self):
         self.interrupt = lambda git, args, blobs: not blobs and "--filter=blob:none" not in args or (
             blobs and len(self.requests) >= 3)

@@ -319,6 +319,9 @@ public enum UpstreamErrorCode implements ServiceCode {
     ADAPTATION_NODE_MANAGER("0030105",
         HttpStatus.CONFLICT,
         "包管理器已切换或有多个候选。请核对 packageManager 和锁文件。更换包管理器时需重新确认安装命令和离线依赖。"),
+    WORKFLOW_VERIFY_TARGET_REQUIRED("0030106",
+        HttpStatus.BAD_REQUEST,
+        "请在独立的「校验套件」节点选择已同步机型，或明确指定机型和架构"),
     RESOURCE_NOT_FOUND("0030073",
         HttpStatus.NOT_FOUND,
         "未找到该上游资源或指定修订");

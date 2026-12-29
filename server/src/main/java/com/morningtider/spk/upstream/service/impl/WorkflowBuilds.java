@@ -4,10 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.dto.BuildTestReportDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -123,10 +125,9 @@ class WorkflowBuilds {
                       null,
                       source.repository(),
                       source.credentialId());
-        BuildTaskDto previous =
-            slot.buildId() == null
-                ? null
-                : builds.progress(slot.buildId()).task();
+        BuildProgressDto observed =
+            slot.buildId() == null ? null : builds.progress(slot.buildId());
+        BuildTaskDto previous = observed == null ? null : observed.task();
         String fallback =
             step.settings() == null ? null : step.settings().fallbackRevision();
         boolean switchRecipe =
@@ -156,6 +157,7 @@ class WorkflowBuilds {
         if (previous != null && !switchRecipe) return progress(step,
             slot,
             previous,
+            observed.projectTests(),
             false,
             notes,
             detail);
@@ -223,7 +225,11 @@ class WorkflowBuilds {
                 slot.buildId(),
                 "等待上次构建退出后重新入队。");
         }
-        return progress(step, slot, task, switchRecipe, notes, detail);
+        BuildTestReportDto tests =
+            "SUCCEEDED".equals(task.state()) || "FAILED".equals(task.state())
+                ? builds.progress(task.id()).projectTests()
+                : null;
+        return progress(step, slot, task, tests, switchRecipe, notes, detail);
     }
 
     // 只将正式发行附件的公开校验信息交给配方，GitHub 凭证始终由平台解析。
@@ -300,10 +306,17 @@ class WorkflowBuilds {
     private Slot progress(Step step,
         Slot slot,
         BuildTaskDto task,
+        BuildTestReportDto tests,
         boolean switchRecipe,
         WorkflowChangelogs.Resolution notes,
         String detail) {
         boolean script = step.kind() == Kind.SCRIPT;
+        String testResult =
+            tests != null &&
+            (step.kind() == Kind.BUILD_APPLICATION ||
+                step.kind() == Kind.BUILD_SPK)
+                ? " 项目测试" + tests.current().label() + "。"
+                : "";
         Slot active =
             switchRecipe || !notes.message().isEmpty()
                 ? slot.result("WAITING", null, task.id(), detail)
@@ -314,7 +327,7 @@ class WorkflowBuilds {
                     Slot success = active.result("SUCCEEDED",
                         null,
                         task.id(),
-                        "已生成应用归档。");
+                        "已生成应用归档。" + testResult);
                     yield new Slot(success.state(),
                         null,
                         success.buildId(),
@@ -331,7 +344,7 @@ class WorkflowBuilds {
                 yield active.result("SUCCEEDED",
                     task.artifactId(),
                     task.id(),
-                    script ? "脚本执行成功。" : "已生成 SPK 草稿。");
+                    script ? "脚本执行成功。" : "已生成 SPK 草稿。" + testResult);
             }
             case "FAILED" -> active.result("FAILED",
                 null,
@@ -354,7 +367,8 @@ class WorkflowBuilds {
                         case "upload-spk" -> "平台拒绝接收 SPK，请查看回传记录";
                         default -> Objects.requireNonNullElse(task.failureStage(),
                             "查看构建日志");
-                    });
+                    } +
+                    testResult);
             case "CANCELLED" -> active.result("FAILED",
                 null,
                 task.id(),
@@ -472,6 +486,7 @@ class WorkflowBuilds {
     }
 
     String versionFromTag(String tag) {
+        tag = GitVersions.withoutMetadata(tag);
         Matcher revision = REVISION_TAG.matcher(tag);
         if (revision.find()) {
             long number = Long.parseLong(revision.group(2));

@@ -69,7 +69,11 @@ class ToolchainTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertIn("Verified compiler " + actual + "\n", result.stdout)
                 self.assertIn("compiled", result.stdout)
-        for lock, output in (("compiler=21.2", "compiler 21"), ("compiler=21", "compiler 210"),
+        self.assertEqual(0, probe("compiler=21.0", "Compiler 21.0.2 [deadbeef] (release)\nLinux").returncode)
+        for lock, output in (("compiler=21.0", "compiler 21.0-beta"), ("compiler=21.0", "compiler 21.0.2rc1"),
+                             ("compiler=21.0.0", "compiler 21.0.0.1"), ("compiler=21.0", "error 21.0"),
+                             ("compiler=21.0", "compiler 21.0 22"), ("compiler=21", "21\n22"),
+                             ("compiler=21.2", "compiler 21"), ("compiler=21", "compiler 210"),
                              ("compiler=21", "Error 21"), ("compiler=21", "compiler 21-beta"),
                              ("compiler=21", "compiler 21-04-11"), ("compiler=21", "compiler 21."),
                              ("compiler=21", "compiler 21 22"), ("compiler=21", "compiler")):

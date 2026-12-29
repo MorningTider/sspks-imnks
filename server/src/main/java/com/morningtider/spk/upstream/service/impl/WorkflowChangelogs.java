@@ -28,6 +28,9 @@ class WorkflowChangelogs {
     private UpstreamVersionService versions;
 
     @Resource
+    private ForgeReleases forges;
+
+    @Resource
     private AiChangelogService summaries;
 
     record Resolution(BuildChangelogDto changelog, String message) {
@@ -46,13 +49,27 @@ class WorkflowChangelogs {
 
         // 私有仓库、工作区及未固定仓库的早期运行只使用可公开的套件名和实际打包版本。
         boolean custom = mode == ChangelogMode.AI_CUSTOM;
-        Matcher repository = GITHUB.matcher(source.repository() == null ? "" : source.repository());
-        if (source.credentialId() != null || !repository.matches()) {
-            return new Resolution(new BuildChangelogDto(null, custom),
-                "更新日志使用本次套件名称和版本。");
+        String repository = source.repository();
+        if (source.credentialId() != null || repository == null || repository.isBlank()) {
+            return packageVersion(custom);
+        }
+        GitForge protocol;
+        String name;
+        Matcher github = GITHUB.matcher(repository);
+        if (github.matches()) {
+            protocol = GitForge.GITHUB;
+            name = github.group(1);
+        } else {
+            try {
+                // 只接受部署授权并支持原生发行协议的来源。通用 Git 没有公开发行说明。
+                protocol = forges.validate(repository, "RELEASE", "", "", true, false);
+            } catch (UpstreamException unavailable) {
+                return packageVersion(custom);
+            }
+            String path = GitForge.path(repository);
+            name = path.substring(path.lastIndexOf('/') + 1);
         }
         UpstreamCandidateDto candidate = source.candidate();
-        String name = repository.group(1);
         String ref = candidate.ref();
         if (!List.of("RELEASE", "TAG", "LATEST_TAG").contains(candidate.source()) ||
             ref == null ||
@@ -66,7 +83,9 @@ class WorkflowChangelogs {
 
         String notes;
         try {
-            notes = versions.releaseNotesByTag(source.repository(), ref);
+            notes = protocol == GitForge.GITHUB
+                ? versions.releaseNotesByTag(repository, ref)
+                : forges.publicNotes(protocol, repository, ref, candidate.commitSha());
         } catch (UpstreamException failure) {
             notes = null;
         }
@@ -87,6 +106,11 @@ class WorkflowChangelogs {
         }
         return new Resolution(new BuildChangelogDto(original, false),
             "更新日志使用上游发行说明。");
+    }
+
+    private Resolution packageVersion(boolean custom) {
+        return new Resolution(new BuildChangelogDto(null, custom),
+            "更新日志使用本次套件名称和版本。");
     }
 
     private String singleLine(String notes) {

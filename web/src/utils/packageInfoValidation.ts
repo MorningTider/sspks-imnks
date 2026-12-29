@@ -1,3 +1,5 @@
+import composePolicy from "../../../server/src/main/resources/compose-policy.json" with { type: "json" };
+
 export type InfoIssue = {
     line: number;
     severity: "error" | "warning";
@@ -219,8 +221,8 @@ export function checkPackageInfo(
             "install_dep_packages 用英文冒号分隔，如 ffmpeg8>=8.0-1:Python3。",
         );
     } else if (compose) {
-        const managers = entries.filter((item) =>
-            /^ContainerManager(?:[=<>]|$)/.test(item),
+        const managers = entries.filter(
+            (item) => item.split(/[=<>]/, 1)[0] === composePolicy.packageId,
         );
         const minimum = managers[0]?.split(">=")[1];
         if (!validDependencyList(entries)) {
@@ -231,11 +233,15 @@ export function checkPackageInfo(
         } else if (
             managers.length !== 1 ||
             !minimum ||
-            isEarlier(minimum.split(/[.-]/), ["1432"])
+            isEarlier(minimum.split(/[.-]/), [composePolicy.minimumBuild])
         ) {
             report(
                 "install_dep_packages",
-                "请用 >= 声明一次 ContainerManager 依赖，最低构建号不得低于 1432，例如 ContainerManager>=1500。",
+                "请用 >= 声明一次 " +
+                    composePolicy.packageId +
+                    " 依赖，最低构建号不得低于 " +
+                    composePolicy.minimumBuild +
+                    "。",
             );
         }
     }

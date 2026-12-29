@@ -13,9 +13,13 @@ check_module() {
             ;;
         flows)
             (cd worker && python3 -B -m unittest tests.test_dependency_routes tests.test_toolchain \
-                tests.test_build_worker.DependencyReportsTest)
-            (cd web && node --test tests/{dependencySources,deviceApproval,managedRules,toolchains}.test.mjs)
-            (cd server && mvn -Dtest=AutomaticToolchainFlowTest,ToolchainCatalogTest,ProjectEnvironmentTest,ForgeReleasesTest,SpkRuntimeTargetTest,VerificationApiTest,DependencySourcesApiTest,NetworkRoutesTest,DsmPublishingFlowTest#publishesImmutableBuildRecipeVersionsFromApprovedRevisions test)
+                tests.test_build_worker.DependencyReportsTest tests.test_acceptance_platform \
+                tests.test_git_acquire.GitAcquisitionTest.test_single_component_repository \
+                tests.test_application_upgrade tests.test_upgrade_contract \
+                tests.test_auto_dependencies.AutoDependenciesTest.test_python_requirements_lock_precedes_stale_text_and_does_not_silently_fall_back \
+                tests.test_auto_dependencies.AutoDependenciesTest.test_python_wheels_match_abi_and_target_architecture)
+            (cd web && node --test tests/{dependencySources,deviceApproval,managedRules,toolchains,upstreamMonitors,containerRecipes,workflowResources,buildLog,repositoryRetention}.test.mjs)
+            (cd server && mvn -Dtest=AutomaticToolchainFlowTest,ToolchainCatalogTest,ToolchainCacheTest,ProjectEnvironmentTest,BuildProjectTestsTest,ForgeReleasesTest,GithubUpstreamVersionServiceTest,ToolDeclarationsTest,BuildLocationTest,WorkflowChangelogsTest,WorkflowBuildsTest,WorkflowAcceptanceTest,SpkRuntimeTargetTest,VerificationApiTest,DependencySourcesApiTest,NetworkRoutesTest,DsmPublishingFlowTest test)
             ;;
         web)
             (cd web && npm run typecheck && npm test && npm run format:check && npm run build)

@@ -69,29 +69,72 @@ def decode(raw, plan):
     return checks, retry
 
 
-def runner_image(gate, digest, architecture):
-    # Pull a platform-owned immutable manifest on first use. Never resolve a project image.
-    reference = "docker.io/library/python@" + digest
+class RunnerUnavailable(ValueError):
+    """Do not start a container with a mutable or mismatched runner."""
+
+
+def runner_image(gate, architecture, package):
+    from sspks.acceptance.sspks_app_probe import RUNNER, active_extensions
+    from sspks.config.registry import acceptance_runners
+
     platform = "linux/" + architecture
-    def present(name):
-        return gate.docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", name) == digest + " " + platform
     try:
-        if present(digest):
-            return digest
+        spec = acceptance_runners().get(platform)
+        profile = active_extensions().get(package, {})
+        if not spec and profile.get("platform", "linux/amd64") == platform and profile.get("runnerImage"):
+            spec = {"imageId": profile["runnerImage"]}
+        # Existing amd64 installations may already have the original local image ID.
+        if not spec and architecture == "amd64":
+            try:
+                if gate.docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}",
+                               RUNNER) == RUNNER + " " + platform:
+                    return RUNNER
+            except gate.Refused:
+                pass
+            spec = {"manifest": RUNNER}
+        if not spec:
+            raise RunnerUnavailable()
+        return resolve_runner(gate, platform, spec)
+    except (OSError, ValueError, gate.Refused) as error:
+        raise RunnerUnavailable() from error
+
+
+def resolve_runner(gate, platform, spec):
+    # Docker's local config ID and the registry manifest digest are different identities.
+    if "manifest" not in spec:
+        image = spec["imageId"]
+        if gate.docker("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}",
+                       image) != image + " " + platform:
+            raise RunnerUnavailable()
+        return image
+    manifest = spec["manifest"]
+    reference = "docker.io/library/python@" + manifest
+
+    def inspect():
+        return gate.docker("image", "inspect", "--format",
+                           "{{.Id}} {{.Os}}/{{.Architecture}} {{json .RepoDigests}}", reference)
+
+    try:
+        raw = inspect()
     except gate.Refused:
-        pass
-    gate.docker("pull", "--platform", platform, reference, timeout=120)
-    if not present(reference):
-        raise ValueError("runner")
-    return reference
+        gate.docker("pull", "--platform", platform, reference, timeout=120)
+        raw = inspect()
+    image, actual, sources = raw.split(maxsplit=2)
+    digests = json.loads(sources)
+    accepted = {name + "@" + manifest for name in ("python", "library/python", "docker.io/library/python")}
+    if (not re.fullmatch(r"sha256:[a-f0-9]{64}", image) or actual != platform
+            or ("imageId" in spec and image != spec["imageId"]) or not isinstance(digests, list)
+            or not any(isinstance(name, str) and name in accepted for name in digests)):
+        raise RunnerUnavailable()
+    return image
 
 
 def run(gate, plan, previous, target, work, architecture):
-    from sspks.acceptance.sspks_app_probe import RUNNER, mount
+    from sspks.acceptance.sspks_app_probe import mount
     from sspks.acceptance.sspks_accept_services import dependencies
 
     here = Path(__file__).resolve().parent
-    image = runner_image(gate, RUNNER, architecture)
+    image = runner_image(gate, architecture, plan["packageId"])
     uid, gid = os.getuid() or 1000, os.getgid() or 1000
     shim = work / "interpreter"
     shim.write_text('#!/bin/sh\nexec /usr/local/bin/python3 -IB "$@"\n')

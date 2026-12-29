@@ -76,7 +76,11 @@ import {
     simpleApproval,
 } from "../utils/acceptance";
 import WorkflowNotificationFields from "../components/WorkflowNotificationFields.vue";
-import { configurableOutputs, detectsGit } from "../utils/workflowResources";
+import {
+    configurableOutputs,
+    detectsGit,
+    pythonResourceDefaults,
+} from "../utils/workflowResources";
 import {
     deleteBuildProject,
     getBuildProgress,
@@ -705,6 +709,7 @@ const selectedRunIndex = computed(() =>
     visibleSteps.value.findIndex((step) => step.id === selectedId.value),
 );
 const selectedStep = computed(() => visibleSteps.value[selectedRunIndex.value]);
+const legacyVerificationIds = ref(new Set<string>());
 const verificationTarget = computed({
     get() {
         const step = selectedStep.value;
@@ -1211,6 +1216,17 @@ function useConfiguration(value: WorkflowConfiguration) {
     if (!value.scheduled && value.calendar?.frequency === "INTERVAL") {
         value.calendar.nextCheckAt = null;
     }
+    legacyVerificationIds.value = new Set(
+        value.revision
+            ? value.steps
+                  .filter(
+                      (step) =>
+                          step.kind === "VERIFY_SPK" &&
+                          !step.targetArchitecture,
+                  )
+                  .map((step) => step.id)
+            : [],
+    );
     configuration.value = value;
     stored.value = JSON.stringify(value);
     if (
@@ -1332,6 +1348,32 @@ async function deleteFinishedRun(run: WorkflowRunSummary) {
     });
 }
 
+const pythonDefaults = computed(() => {
+    const architectures: string[] = [];
+    const locks: string[] = [];
+    for (const step of configuration.value?.steps ?? []) {
+        if (step.targetArchitecture)
+            architectures.push(step.targetArchitecture);
+        architectures.push(...matrixArchitectures(step));
+        if (
+            !["BUILD_APPLICATION", "BUILD_SPK", "PACKAGE_SPK"].includes(
+                step.kind,
+            )
+        )
+            continue;
+        const revision = approvedRevisions.value.find(
+            (item) => item.id === step.value,
+        );
+        if (!revision) continue;
+        const architecture = revisionArchitecture(revision);
+        if (architecture !== "未声明架构") architectures.push(architecture);
+        for (const stage of revision.stages) {
+            if (stage.toolchainLock) locks.push(stage.toolchainLock);
+        }
+    }
+    return pythonResourceDefaults(architectures, locks);
+});
+
 function newNode(
     kind: WorkflowKind,
     after: WorkflowStep[],
@@ -1344,12 +1386,7 @@ function newNode(
             : undefined;
     const defaults: Record<string, string> =
         kind === "PREPARE_UV"
-            ? {
-                  path: "uv.lock",
-                  platform: "linux-x86_64",
-                  python: "cp314",
-                  sourceMode: "wheels",
-              }
+            ? pythonDefaults.value
             : kind === "PREPARE_NPM"
               ? { path: "package-lock.json" }
               : {};
@@ -2512,6 +2549,19 @@ function saveConfiguration() {
             throw new Error("请为条件判断选择输出并填写比较值。");
         }
         for (const step of configuration.value.steps) {
+            if (
+                step.kind === "VERIFY_SPK" &&
+                !step.targetArchitecture?.trim() &&
+                !legacyVerificationIds.value.has(step.id)
+            ) {
+                selectNode(step.id);
+                propertyTab.value = "details";
+                throw new Error(
+                    "请为「" +
+                        nodeTitle(step) +
+                        "」选择校验目标，指定群晖机型或通用架构。",
+                );
+            }
             if (hasSourceArchive(step) && requiresGitCheckout(step)) {
                 selectNode(step.id);
                 propertyTab.value = "details";
@@ -4027,6 +4077,14 @@ usePolling(
                             <dt>输出</dt>
                             <dd>{{ nodeTypes[selectedStep.kind].output }}</dd>
                         </dl>
+                        <p
+                            v-if="selectedStep.kind === 'PREPARE_UV'"
+                            class="muted"
+                        >
+                            新增时按所选流程架构和 Python
+                            版本锁预填。请确认目标平台及 CPython
+                            ABI，无法唯一确定时需手动指定或绑定输入。
+                        </p>
                         <WorkflowPortBindings
                             v-if="
                                 fixedInputs.length &&
@@ -4322,6 +4380,7 @@ usePolling(
                             :key="selectedStep.id"
                             v-model="configuration.steps[selectedRunIndex]"
                             :sources="portSources"
+                            :python-defaults="pythonDefaults"
                             @remove-port="changeNamedOutput"
                             @rename-port="changeNamedOutput"
                         />
@@ -4508,7 +4567,13 @@ usePolling(
                                 >校验目标
                                 <select v-model="verificationTarget">
                                     <option :value="null">
-                                        默认（继承架构或使用 {{ legacyModel }}）
+                                        {{
+                                            legacyVerificationIds.has(
+                                                selectedStep.id,
+                                            )
+                                                ? "旧修订 · " + legacyModel
+                                                : "请选择校验目标"
+                                        }}
                                     </option>
                                     <option
                                         v-for="profile in defaultTarget?.profiles"
@@ -4559,8 +4624,18 @@ usePolling(
                                             >有多个机型或 DSM
                                             版本，请选择目标。</span
                                         >
-                                        多架构循环中沿用本轮架构，独立运行时按
-                                        {{ legacyModel }} 校验。
+                                        <span
+                                            v-if="
+                                                legacyVerificationIds.has(
+                                                    selectedStep.id,
+                                                )
+                                            "
+                                            >旧修订未指定校验目标，继续按
+                                            {{ legacyModel }} 校验。</span
+                                        >
+                                        <span v-else
+                                            >新建独立校验节点必须选择目标。多架构循环沿用本轮架构。</span
+                                        >
                                     </template>
                                     <template
                                         v-else-if="

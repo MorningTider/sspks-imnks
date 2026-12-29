@@ -69,13 +69,16 @@ probe() {
     esac
 }
 
-# Only a managed compiler can report a major version alone. Match the entire
-# response to avoid taking an error number or date as a version.
-managed_major() (
+# A managed compiler must identify itself or return a bare release number.
+# Accept build details like "Crystal 1.12.0 [hash]" but never truncate a suffix.
+managed_version() (
     shopt -s nocasematch
-    local pattern="^[[:blank:]]*($1[[:blank:]]+)?(version[[:blank:]]+)?v?([0-9]{1,8})[[:blank:]]*$"
-    [[ "$2" =~ $pattern ]] || return 1
-    printf '%s' "${BASH_REMATCH[3]}"
+    local first=${2%%$'\n'*}
+    local pattern="^[[:blank:]]*($1[[:blank:]]+)?(version[[:blank:]]+)?v?([0-9]{1,8}(\.[0-9]{1,8}){0,3})([[:blank:]]+(\[[^]]+\]|\([^)]+\)))*[[:blank:]]*$"
+    [[ "$first" =~ $pattern ]] || return 1
+    local release=${BASH_REMATCH[3]}
+    [[ "$release" == *.* || ( "$first" == "$2" && -z ${BASH_REMATCH[5]} ) ]] || return 1
+    printf '%s' "$release"
 )
 
 for pair in "${tools[@]:1}"; do
@@ -88,14 +91,19 @@ for pair in "${tools[@]:1}"; do
     if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == gradle ]]; then result=$(grep '^Gradle ' <<< "$result"); fi
     if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == composer ]]; then result=$(grep '^Composer version ' <<< "$result"); fi
     if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == maven ]]; then result=$(grep 'Apache Maven ' <<< "$result" | sed -E 's/\x1B\[[0-9;]*m//g'); fi
-    if [[ "$result" =~ ([0-9]+(\.[0-9]+)+) ]]; then
+    if [[ -n ${SPK_MANAGED_PROBE:-} ]]; then
+        if ! actual=$(managed_version "$name" "$result"); then
+            echo "Could not verify version of $name." >&2
+            exit 2
+        fi
+    elif [[ "$result" =~ ([0-9]+(\.[0-9]+)+) ]]; then
         actual=${BASH_REMATCH[1]}
-    elif [[ -z ${SPK_MANAGED_PROBE:-} ]] || ! actual=$(managed_major "$name" "$result"); then
+    else
         echo "Could not verify version of $name." >&2
         exit 2
     fi
-    if [[ "$name" == jdk && "$actual" == 1.8.* ]]; then actual=${actual#1.}; fi
-    if [[ "$actual" != "$expected" && "$actual" != "$expected".* ]]; then
+    if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == jdk && "$actual" == 1.8.* ]]; then actual=${actual#1.}; fi
+    if [[ "$actual" != "$expected" && ( "$actual" != "$expected".* || ( -n ${SPK_MANAGED_PROBE:-} && "$expected" == *.*.* ) ) ]]; then
         echo "Tool version mismatch: $name $actual, expected $expected." >&2
         exit 2
     fi

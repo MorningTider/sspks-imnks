@@ -14,12 +14,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.ai.service.AiChangelogService;
 import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.support.BuildPackageInfo;
+import com.morningtider.spk.upstream.dto.ForgeOriginDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChangelogMode;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.service.GitForgeCatalog;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
 import java.nio.charset.StandardCharsets;
@@ -67,6 +69,68 @@ class WorkflowChangelogsTest {
             null,
             null,
             null);
+    }
+
+    @Test
+    void publicNativeReleaseSummariesUseOnlyTheExactPinnedTagWithoutAssets() throws Exception {
+        String origin = "https://git.example";
+        String repository = origin + "/team/demo.git";
+        String tag = "v1.2.3+build.5";
+        String sha = "9".repeat(40);
+        UpstreamCandidateDto candidate = new UpstreamCandidateDto("TAG",
+            tag,
+            sha);
+        SourceSnapshot snapshot = new SourceSnapshot(candidate,
+            repository,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null);
+        ForgeReleases forges = new ForgeReleases();
+        HttpsGitVersionLookup git = mock(HttpsGitVersionLookup.class);
+        GitForgeCatalog catalog = mock(GitForgeCatalog.class);
+        ForgeHttp http = mock(ForgeHttp.class);
+        ReflectionTestUtils.setField(forges, "git", git);
+        ReflectionTestUtils.setField(forges, "catalog", catalog);
+        ReflectionTestUtils.setField(forges, "http", http);
+        ReflectionTestUtils.setField(service, "forges", forges);
+        SourceSnapshot restricted = new SourceSnapshot(candidate,
+            repository,
+            "private",
+            null,
+            null,
+            null,
+            null,
+            null);
+        assertNull(service.resolve("p", step("AI"), restricted).changelog().text());
+        verifyNoInteractions(versions, summaries, git, catalog, http);
+        when(git.lookup(repository, "TAG", tag, null)).thenReturn(candidate);
+        for (GitForge protocol : List.of(GitForge.GITLAB,
+            GitForge.GITEE,
+            GitForge.FORGEJO)) {
+            when(catalog.resolve(origin)).thenReturn(new ForgeOriginDto(origin, protocol.name(), 1));
+            when(http.releases(protocol.releases(repository, 1))).thenReturn(mapper.readTree("""
+                    [{"tag_name":"v1.2.4","description":"newer","body":"newer"},
+                     {"tag_name":"v1.2.3+build.5","description":"gitlab","body":"other"}]
+                    """));
+            String notes = protocol == GitForge.GITLAB ? "gitlab" : "other";
+            when(summaries.summarize("p", notes)).thenReturn("中文摘要");
+            assertEquals(notes,
+                service
+                    .resolve("p", step("UPSTREAM"), snapshot)
+                    .changelog()
+                    .text());
+            assertEquals("中文摘要",
+                service.resolve("p", step("AI"), snapshot).changelog().text());
+        }
+        verifyNoInteractions(versions);
+        when(git.lookup(repository, "TAG", tag, null)).thenReturn(new UpstreamCandidateDto("TAG", tag, "4".repeat(40)));
+        assertEquals("本次使用上游 demo " + tag + "。",
+            service.resolve("p", step("AI"), snapshot).changelog().text());
+        when(catalog.resolve(origin)).thenReturn(new ForgeOriginDto(origin, "GIT", 2));
+        assertNull(service.resolve("p", step("AI"), snapshot).changelog().text());
     }
 
     @Test

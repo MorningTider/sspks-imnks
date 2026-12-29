@@ -17,6 +17,8 @@ import com.morningtider.spk.platform.dto.DependencySources.Ecosystem;
 import com.morningtider.spk.platform.dto.DependencySources.Group;
 import com.morningtider.spk.platform.dto.DependencySources.Repository;
 import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.dto.ToolMetadata;
+import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
 import com.morningtider.spk.platform.entity.DependencySourcesDo;
 import com.morningtider.spk.platform.exception.ResourceFetchErrorCode;
 import com.morningtider.spk.platform.exception.ResourceFetchException;
@@ -25,6 +27,7 @@ import com.morningtider.spk.platform.service.DependencySourcesService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.io.IOException;
+import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -91,10 +94,18 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
             sha.update((byte) 0);
             digest = HexFormat.of().formatHex(sha.digest(extra));
             Catalog defaults = JSON.readValue(data, Catalog.class);
-            for (Ecosystem item : defaults.ecosystems()) {
+            List<Ecosystem> options = new ArrayList<>(defaults.ecosystems());
+            for (ToolMetadata entry : ToolMetadata.values())
+                options.add(entry.ecosystem());
+            for (Ecosystem item : options) {
                 ecosystems.put(item.id(), item);
             }
             List<Repository> all = new ArrayList<>(defaults.repositories());
+            all.add(new Repository("tool-npm-cn",
+                    "tool-npm",
+                    "DOMESTIC",
+                    "https://registry.npmmirror.com",
+                    false));
             if (extra.length > 0) {
                 List<Repository> more = JSON.readValue(extra,
                     new TypeReference<>() {});
@@ -110,6 +121,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
                     !("DOMESTIC".equals(item.kind()) ||
                         "PRIVATE".equals(item.kind())) ||
                     item.credential() == null ||
+                    (item.ecosystem().startsWith("tool-") &&
+                        item.credential()) ||
                     (item.credential() && !"PRIVATE".equals(item.kind())) ||
                     item.base() == null ||
                     item.base().length() > 512 ||
@@ -126,7 +139,7 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
                     if (part.length() > 63) throw new IllegalArgumentException();
                 }
             }
-            catalog = new Catalog(defaults.ecosystems(), List.copyOf(all));
+            catalog = new Catalog(List.copyOf(options), List.copyOf(all));
         } catch (IOException
             | IllegalArgumentException
             | NoSuchAlgorithmException error) {
@@ -146,6 +159,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         String base = "@official".equals(route.source())
             ? "https://" + group.origin() + group.prefix() + "/"
             : repositories.get(route.source()).base();
+        if (ecosystem.startsWith("tool-")) return networkRoutes.probeMetadata(URI.create(base),
+            route.proxy());
         return networkRoutes.probeDependency(URI.create(base), route.proxy());
     }
 
@@ -250,9 +265,48 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     }
 
     @Override
-    public DependencySources snapshot() {
+    public List<Endpoint> metadata(String template, String route, Proxy proxy) {
         DependencySourcesDo row = storage.current();
         List<Group> groups = parse(row);
+        List<Endpoint> destinations = new ArrayList<>();
+        for (ToolMetadata provider : ToolMetadata.values()) {
+            if (!provider.supports(template)) continue;
+            for (Group group : groups) {
+                if (!provider.ecosystem().id().equals(group.ecosystem())) continue;
+                if (!digest.equals(row.catalog())) throw stale();
+                validate(List.of(group));
+                for (Route item : group.routes()) {
+                    String base = "@official".equals(item.source())
+                        ? provider.url("")
+                        : repositories.get(item.source()).base();
+                    boolean inherit = "@inherit".equals(item.proxy());
+                    destinations.add(new Endpoint(provider.ecosystem().origin(),
+                            base,
+                            inherit
+                                ? route
+                                : "@direct".equals(item.proxy())
+                                  ? "direct"
+                                  : "proxy:" + item.proxy(),
+                            inherit
+                                ? proxy
+                                : approved.resolve(item.proxy(), null)));
+                }
+            }
+        }
+        return List.copyOf(destinations);
+    }
+
+    private List<Group> workerGroups(DependencySourcesDo row) {
+        return parse(row)
+            .stream()
+            .filter(group -> !group.ecosystem().startsWith("tool-"))
+            .toList();
+    }
+
+    @Override
+    public DependencySources snapshot() {
+        DependencySourcesDo row = storage.current();
+        List<Group> groups = workerGroups(row);
         if (groups.isEmpty()) return null;
         if (!digest.equals(row.catalog())) throw stale();
         validate(groups);
@@ -262,7 +316,7 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     @Override
     public boolean compatible(String fingerprint) {
         DependencySourcesDo row = storage.current();
-        return ("[]".equals(row.groupsJson()) ||
+        return (workerGroups(row).isEmpty() ||
             (digest.equals(fingerprint) && digest.equals(row.catalog())));
     }
 

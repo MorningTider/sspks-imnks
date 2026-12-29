@@ -44,6 +44,16 @@ class DependencyRoutingTest(unittest.TestCase):
             ]}]}
         self.deadline = time.monotonic() + 20
 
+    def test_platform_metadata_authorization_is_never_a_download_source(self):
+        metadata = dict(self.record, id="tools", credential=False, ecosystem="tool-npm")
+        with patch.dict(os.environ, SPK_DEPENDENCY_REPOSITORIES=json.dumps([metadata, self.record])):
+            self.policy["catalog"] = routes.catalog_hash()
+            with routes.bind(self.policy):
+                pass
+            self.policy["groups"][0]["routes"][0]["source"] = "tools"
+            with self.assertRaises(routes.DependencyArchiveError), routes.bind(self.policy):
+                self.fail("platform-only route entered a Worker lease")
+
     def test_partial_failure_switches_without_forwarding_bytes_or_auth(self):
         first, second = client(200, b"bad", 9), client(200, b"stable")
         body = bytearray()

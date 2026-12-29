@@ -21,6 +21,48 @@ import org.springframework.test.util.ReflectionTestUtils;
 class BuildLocationTest {
 
     @Test
+    void pythonWithUvLockDoesNotIncludeOldPipRequirements() {
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        List<BuildLocation> result = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("uv.lock",
+                    "pyproject.toml",
+                    "requirements.lock",
+                    "requirements.txt"),
+                Map.of("pyproject.toml",
+                    "[project]\ndependencies=['from-uv>=1']",
+                    "requirements.lock",
+                    "stale==1.0",
+                    "requirements.txt",
+                    "old",
+                    "app/requirements.txt",
+                    "stale==1.0"),
+                List.of("app/requirements.lock", "app/requirements.txt"),
+                false));
+        assertEquals(List.of("from-uv"), result.getFirst().dependencies());
+        assertTrue(result.get(1).dependencies().isEmpty());
+    }
+
+    @Test
+    void prioritizesPinnedPythonRequirementsAtRootAndInNestedProjects() {
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        List<BuildLocation> result = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("requirements.lock", "requirements.txt"),
+                Map.of("requirements.lock",
+                    "root==1.0.0",
+                    "requirements.txt",
+                    "old",
+                    "api/requirements.lock",
+                    "nested==2.0.0",
+                    "api/requirements.txt",
+                    "other"),
+                List.of("api/requirements.lock", "api/requirements.txt"),
+                false));
+        assertEquals(List.of("root"), result.get(0).dependencies());
+        assertEquals(List.of("nested"), result.get(1).dependencies());
+    }
+
+    @Test
     void matchesOnlyCompleteManagedMarkerSetsInsideOneDirectory() {
         LanguageRules rules = mock(LanguageRules.class);
         String template = "custom:crystal:long";

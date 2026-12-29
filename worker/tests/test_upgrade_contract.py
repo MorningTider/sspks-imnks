@@ -66,7 +66,7 @@ class UpgradeContractTest(unittest.TestCase):
         with patch.dict(os.environ, SPK_UPGRADE_DATABASE=str(self.root / "db"),
                         SPK_UPGRADE_ARTIFACTS=str(self.root)):
             self.assertEqual(list(gate.baselines(self.root / "absent", "demo", (2, 0), "x86_64")),
-                             [(self.fixture, "1-0", "ab", 10)])
+                             [(self.fixture, "1-0", "ab", 10, "x86_64")])
 
     def make_spk(self, name):
         data = io.BytesIO()

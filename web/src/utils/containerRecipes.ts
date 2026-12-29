@@ -1,3 +1,8 @@
+import composePolicy from "../../../server/src/main/resources/compose-policy.json" with { type: "json" };
+
+export const composeDependency =
+    composePolicy.packageId + ">=" + composePolicy.minimumBuild;
+
 export interface ContainerInsight {
     file: string;
     digest: string;
@@ -440,15 +445,22 @@ export function suggestInfo(
             /^[ \t]*install_dep_packages[ \t]*=[ \t]*(["'])([^"'\n]*)\1[ \t]*$/m;
         const match = pattern.exec(info);
         if (!match && !/^[ \t]*install_dep_packages\s*=/m.test(info))
-            fields.install_dep_packages = "ContainerManager>=1432";
-        else if (match && !/(^|:)ContainerManager\b/.test(match[2]))
+            fields.install_dep_packages = composeDependency;
+        else if (
+            match &&
+            !match[2]
+                .split(":")
+                .some(
+                    (entry) =>
+                        entry.split(/[=<>]/, 1)[0].trim() ===
+                        composePolicy.packageId,
+                )
+        )
             info = info.replace(
                 pattern,
                 () =>
                     'install_dep_packages="' +
-                    [match[2], "ContainerManager>=1432"]
-                        .filter(Boolean)
-                        .join(":") +
+                    [match[2], composeDependency].filter(Boolean).join(":") +
                     '"',
             );
     }

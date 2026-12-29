@@ -23,7 +23,8 @@ class MonitorValidationTest(unittest.TestCase):
         self.check_item("https://gitee.com/org/proj", "LATEST_TAG", "app-")
         self.check_item("https://git.example:9443/a/b/project", "BRANCH", "feature/build")
         self.check_item("https://git.example:9443/a/b/project", "TAG", "v1.0")
-        for url in ("https://git.example/org/proj", "https://git.example:9443/foo/../other",
+        self.check_item("https://git.example:9443/demo.git", "TAG", "v1.2.3+build.5")
+        for url in ("https://github.com/demo", "https://git.example:9443/.git", "https://git.example/org/proj", "https://git.example:9443/foo/../other",
                     "https://user@gitee.com/org/proj", "https://gitee.com/org/proj?key=bad",
                     "https://not.example/org/proj", "http://gitee.com/org/proj"):
             with self.subTest(url=url), self.assertRaises(SystemExit):

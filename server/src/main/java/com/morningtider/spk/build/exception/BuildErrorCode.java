@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.exception;
 
+import com.morningtider.spk.build.support.ComposePolicy;
 import com.morningtider.spk.common.component.ServiceCode;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
@@ -147,7 +148,10 @@ public enum BuildErrorCode implements ServiceCode {
         "自动发布需要有效的 DSM 构建号和再分发授权"),
     BUILD_COMPOSE_CONFIGURATION_REQUIRED("0040019",
         HttpStatus.BAD_REQUEST,
-        "Compose 流水线要求项目允许容器运行、提供 Compose 文件。请用 >= 声明一次 ContainerManager 依赖，最低构建号不得低于 1432"),
+        "Compose 流水线要求项目允许容器运行、提供 Compose 文件。请用 >= 声明一次 " +
+            ComposePolicy.RUNTIME.packageId() +
+            " 依赖，最低构建号不得低于 " +
+            ComposePolicy.RUNTIME.minimumBuild()),
     BUILD_NATIVE_CONTAINER_DEPENDENCY("0040020",
         HttpStatus.BAD_REQUEST,
         "原生 SPK 不可声明 Docker 或 Container Manager 依赖或 Docker 项目资源"),

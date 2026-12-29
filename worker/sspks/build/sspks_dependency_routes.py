@@ -98,6 +98,10 @@ def _catalog(bundle):
     additions = json.loads(extra, object_pairs_hook=_unique) if extra else []
     require(isinstance(additions, list) and len(additions) <= 128)
     for item in config["repositories"] + additions:
+        # Platform metadata routes are outside the Worker download policy.
+        require(isinstance(item, dict))
+        if item.get("ecosystem") in ("tool-npm", "tool-pypi", "tool-composer", "tool-packagist"):
+            continue
         require(set(item) == {"id", "base", "ecosystem", "credential", "kind"}
                 and _IDENTIFIER.fullmatch(item["id"]) and item["id"] not in repositories
                 and item["ecosystem"] in ecosystems and item["kind"] in ("DOMESTIC", "PRIVATE")

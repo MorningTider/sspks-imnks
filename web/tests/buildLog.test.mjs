@@ -321,17 +321,123 @@ test("依赖准备失败时区分来源、锁文件、出口和断网缓存", ()
     for (const [message, category] of [
         ["npm lock omits resolved.", "依赖锁不完整"],
         ["npm lock omits integrity.", "依赖锁不完整"],
-        ["A dependency is missing a supported integrity digest.", "依赖锁不完整"],
-        ["Provide a composer.lock with exact dependency versions.", "依赖锁不完整"],
-        ["Only standard pnpm tarballs with integrity are supported.", "依赖来源不支持"],
-        ["Only HTTPS tarballs from the public npm registry are allowed.", "依赖来源不支持"],
+        [
+            "A dependency is missing a supported integrity digest.",
+            "依赖锁不完整",
+        ],
+        [
+            "Provide a composer.lock with exact dependency versions.",
+            "依赖锁不完整",
+        ],
+        [
+            "Only standard pnpm tarballs with integrity are supported.",
+            "依赖来源不支持",
+        ],
+        [
+            "Only HTTPS tarballs from the public npm registry are allowed.",
+            "依赖来源不支持",
+        ],
         ["Cannot reach public registry registry.npmjs.org.", "依赖源连接失败"],
         ["npm error code ENOTCACHED", "离线依赖不完整"],
         ["module lookup disabled by GOPROXY=off", "离线依赖不完整"],
         ["Cannot access central in offline mode", "离线依赖不完整"],
     ]) {
-        const finding = diagnoseLog(["DependencyArchiveError: " + message], 0, 1);
+        const finding = diagnoseLog(
+            ["DependencyArchiveError: " + message],
+            0,
+            1,
+        );
         assert.equal(finding?.category, category, message);
         assert.ok(finding.suggestion.length > 10);
+    }
+});
+
+test("任务详情和工作流分别显示当前及历史尝试的项目测试结论，旧任务缺证据时不显示通过", async (t) => {
+    const vite = await createServer({
+        root: fileURLToPath(new URL("../", import.meta.url)),
+        server: { middlewareMode: true, hmr: false, watch: null, ws: false },
+        optimizeDeps: { noDiscovery: true },
+    });
+    t.after(() => vite.close());
+    const { default: Monitor } = await vite.ssrLoadModule(
+        "/src/components/WorkflowBuildMonitor.vue",
+    );
+    const report = {
+        stages: ["custom-stage-2"],
+        current: { status: "PASSED", label: "通过", passed: 1 },
+        attempts: { first: { status: "FAILED", label: "失败", passed: 0 } },
+    };
+    const render = (
+        projectTests,
+        attempt = "",
+        detailed = false,
+        running = false,
+    ) =>
+        renderToString(
+            h(
+                {
+                    ...Monitor,
+                    setup(props, context) {
+                        const state = Monitor.setup(props, context);
+                        state.progress.value = {
+                            task: {
+                                id: "task",
+                                state: running ? "RUNNING" : "SUCCEEDED",
+                            },
+                            phase: running ? "custom-stage-2" : null,
+                            projectTests,
+                        };
+                        state.attempt.value = attempt;
+                        return state;
+                    },
+                },
+                { buildId: "task", detailed },
+            ),
+        );
+    for (const detailed of [false, true]) {
+        assert.match(
+            await render(report, "", detailed),
+            /项目测试 · 通过.*1\/1/s,
+        );
+        assert.match(
+            await render(report, "first", detailed),
+            /项目测试 · 失败/,
+        );
+        assert.match(
+            await render(undefined, "", detailed),
+            /项目测试 · 未确认/,
+        );
+        assert.match(
+            await render(
+                {
+                    ...report,
+                    stages: [],
+                    current: {
+                        status: "NOT_CONFIGURED",
+                        label: "未配置",
+                        passed: 0,
+                    },
+                },
+                "",
+                detailed,
+            ),
+            /项目测试 · 未配置/,
+        );
+        assert.match(
+            await render(
+                {
+                    ...report,
+                    current: {
+                        status: "PENDING",
+                        passed: 0,
+                        label: "等待结果",
+                    },
+                },
+                "",
+                detailed,
+                true,
+            ),
+            /项目测试 · 执行中/,
+        );
     }
 });

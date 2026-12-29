@@ -21,4 +21,5 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --prefix web
-      - run: bash tools/check.sh flows
+      - name: Verify upstream, toolchains, Worker, acceptance and publication
+        run: bash tools/check.sh flows

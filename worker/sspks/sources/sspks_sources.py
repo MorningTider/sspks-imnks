@@ -262,6 +262,8 @@ def fetch_pinned_source(task, workspace, environment, lock_fd, access, *, requir
     if (url.scheme != "https" or not url.hostname or url.username is not None
             or url.query or url.fragment or not REPOSITORY_PATH.fullmatch(url.path)
             or any(part in (".", "..") for part in url.path.split("/"))
+            or url.path.rstrip("/").endswith("/.git")
+            or (url.hostname == "github.com" and "/" not in url.path.strip("/"))
             or not COMMIT.fullmatch(commit)):
         raise ValueError("Invalid source snapshot")
     remote = repository

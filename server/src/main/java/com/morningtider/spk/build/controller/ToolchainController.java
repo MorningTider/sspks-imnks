@@ -95,6 +95,16 @@ public class ToolchainController {
     }
 
     /**
+     * 检查匹配条件对应的本地选项与已授权查询出口。
+     * @param query 工具约束和目标平台
+     * @return 预设名称、缓存时效与查询路径
+     */
+    @PostMapping("/options")
+    public Result<ToolchainCatalog.Options> options(@RequestBody ToolchainCatalog.Query query) {
+        return ResultUtils.success(catalog.options(query));
+    }
+
+    /**
      * 解析工作目录的工具版本，不执行源码或写入修订。
      * @param query 工具约束和目标平台
      * @param refresh 是否重新联网核验

@@ -23,6 +23,7 @@ const notice = ref("");
 const ecosystem = computed(() =>
     current.value?.ecosystems.find((item) => item.id === active.value),
 );
+const metadata = computed(() => active.value.startsWith("tool-"));
 const choices = computed(
     () =>
         current.value?.repositories.filter(
@@ -267,12 +268,16 @@ onMounted(() => sync());
             <p v-if="current.requiresReview" role="alert" class="error">
                 部署授权已变化。请核对所有来源后重新保存，恢复任务领取。
             </p>
-            <p>
+            <p v-if="metadata">
+                平台按顺序查询工具版本和校验摘要，默认使用官方源和工具目录代理。仅对超时、临时网络错误、限流和服务暂时不可用尝试下一出口。修改后需重新核验对应的工具目录缓存。这里的选择不会下发给
+                Worker。
+            </p>
+            <p v-else>
                 Worker
                 按顺序下载锁定的依赖。未设置的生态使用官方源和平台依赖代理。设置顺序后仅访问列表中的出口。
             </p>
             <label
-                >语言生态与下载内容
+                >平台查询与 Worker 下载
                 <select v-model="active">
                     <option
                         v-for="item in current.ecosystems"
@@ -322,7 +327,9 @@ onMounted(() => sync());
                 <label
                     >代理
                     <select v-model="route.proxy">
-                        <option value="@inherit">继承依赖代理</option>
+                        <option value="@inherit">
+                            {{ metadata ? "继承工具目录代理" : "继承依赖代理" }}
+                        </option>
                         <option value="@direct">直连</option>
                         <option
                             v-for="alias in current.proxies"
@@ -404,7 +411,7 @@ onMounted(() => sync());
                     <strong>{{ routeLabel(row) }}</strong> · {{ row.message }}
                 </p>
             </section>
-            <section v-if="ecosystem" class="report">
+            <section v-if="ecosystem && !metadata" class="report">
                 <h3>Worker 实际下载 · {{ ecosystem.label }}</h3>
                 <p v-if="!recent.length">
                     暂无该生态的 Worker 下载记录。旧版 Worker 可能没有上报统计。

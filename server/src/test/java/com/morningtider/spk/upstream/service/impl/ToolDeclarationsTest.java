@@ -45,6 +45,60 @@ class ToolDeclarationsTest {
     }
 
     @Test
+    void localGitDefaultBranchTagAndPinnedPythonLockAgreeAcrossAnalysisAndPackaging(@TempDir Path repository) throws Exception {
+        git(repository, "init", "--quiet", "--template=");
+        git(repository, "symbolic-ref", "HEAD", "refs/heads/dev/trunk");
+        Path app = Files.createDirectories(repository.resolve("api"));
+        Files.writeString(app.resolve("requirements.lock"),
+            "demo==1.0 --hash=sha256:" + "3".repeat(64) + "\n");
+        Files.writeString(app.resolve("requirements.txt"), "obsolete==1.0\n");
+        git(repository, "add", ".");
+        git(repository,
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=Test",
+            "commit",
+            "--no-gpg-sign",
+            "-qm",
+            "fixed");
+        String tag = "v1.2.3+build.5";
+        git(repository, "tag", "--no-sign", tag);
+        String commit = git(repository, "rev-parse", "HEAD");
+        String head = git(repository,
+            "ls-remote",
+            "--symref",
+            "--exit-code",
+            "--",
+            ".",
+            "HEAD");
+        String tags = git(repository,
+            "ls-remote",
+            "--tags",
+            "--refs",
+            "--",
+            ".");
+        HttpsGitVersionLookup lookup = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(lookup, "httpsProxy", "");
+        ReflectionTestUtils.setField(lookup, "caFile", "");
+        ReflectionTestUtils.setField(lookup,
+            "allowedOrigins",
+            "https://git.example");
+        assertEquals(new UpstreamCandidateDto("BRANCH", "dev/trunk", commit),
+            lookup.parseHead("https://git.example/org/app.git", head));
+        String selected = HttpsGitVersionLookup.bestTag(tags, "");
+        assertEquals(tag, selected);
+        assertEquals("1.2.3", new WorkflowBuilds().versionFromTag(selected));
+        Files.writeString(app.resolve("requirements.lock"), "local==1.0\n");
+        BuildLocation location = service
+            .buildLocations(lookup.inspectCommit(repository, commit, null))
+            .getFirst();
+        assertEquals("api", location.workDirectory());
+        assertEquals(List.of("pip"), location.templates());
+        assertEquals(List.of("demo"), location.dependencies());
+    }
+
+    @Test
     void nearestPinIsSelectedForEachToolAcrossMixedLanguageModules() {
         Map<String, String> manifests = Map.of(".tool-versions",
             "nodejs 20\njava temurin-17\ngolang 1.23.4\npnpm 8",

@@ -7,4 +7,5 @@ public record BuildProgressDto(BuildTaskDto task,
     String phase,
     String phaseName,
     String logTail,
-    BuildClaimTimingDto claim) {}
+    BuildClaimTimingDto claim,
+    BuildTestReportDto projectTests) {}

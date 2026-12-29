@@ -29,6 +29,52 @@ import org.springframework.test.util.ReflectionTestUtils;
 class ForgeReleasesTest {
 
     @Test
+    void defaultBranchIsOnlyADirectReferenceUnderHeadsWithItsOwnPinnedCommit() {
+        HttpsGitVersionLookup git = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(git,
+            "allowedOrigins",
+            "https://git.example");
+        String repo = "https://git.example/team/demo";
+        String sha = "3".repeat(40);
+        String records = "ref: refs/heads/dev/trunk\tHEAD\n" + sha + "\tHEAD\n";
+        assertEquals(new UpstreamCandidateDto("BRANCH", "dev/trunk", sha),
+            git.parseHead(repo, records));
+        assertNull(git.parseHead(repo, sha + "\tHEAD\n").commitSha());
+        assertNull(git
+                .parseHead(repo, records.replace("refs/heads/", "refs/tags/"))
+                .commitSha());
+        assertThrows(UpstreamException.class, () ->
+            git.parseHead(repo, records.replace("trunk", "../title")));
+        assertThrows(UpstreamException.class, () ->
+            git.parseHead(repo, records.replace(sha, "not-a-commit")));
+    }
+
+    @Test
+    void genericSingleRepositorySupportsMetadataTagsWithoutWideningOrigins() {
+        HttpsGitVersionLookup git = new HttpsGitVersionLookup();
+        ReflectionTestUtils.setField(git,
+            "allowedOrigins",
+            "https://git.example");
+        GitForgeCatalog catalog = mock(GitForgeCatalog.class);
+        ReflectionTestUtils.setField(git, "catalog", catalog);
+        when(catalog.resolve("https://git.example")).thenReturn(new ForgeOriginDto("https://git.example", "GIT", 0));
+        String tag = "v1.2.3+build.5";
+        git.validate("https://git.example/demo.git", "TAG", tag);
+        assertEquals(tag,
+            HttpsGitVersionLookup.bestTag("5".repeat(40) + "\trefs/tags/" + tag + "\n",
+                ""));
+        for (String path : List.of("https://other.example/demo.git",
+            "https://git.example/.git",
+            "https://git.example/../demo")) {
+            assertThrows(UpstreamException.class, () ->
+                git.validate(path, "TAG", tag));
+        }
+        when(catalog.resolve("https://git.example")).thenReturn(new ForgeOriginDto("https://git.example", "GITLAB", 1));
+        assertThrows(UpstreamException.class, () ->
+            git.validate("https://git.example/demo.git", "TAG", tag));
+    }
+
+    @Test
     void releaseEndpointsRespectRepositoryAndNamespace() {
         assertEquals("https://git.example/api/v4/projects/team%2Fcore%2Ftool/releases?per_page=50&page=1",
             GitForge.GITLAB.releases("https://git.example/team/core/tool.git",

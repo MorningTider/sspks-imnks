@@ -23,14 +23,14 @@ description: Draft visual SPK workflows and node scripts for the SSPKS workbench
 - RESOLVE_RELEASE 解析指定 GitHub 发行版，可把 `release` 输出绑定给 ENVIRONMENT 中的发行附件。READ_SOURCE_VALUE 从固定提交读取 JSON、TOML 或字面赋值。离线 npm、uv 和归档依赖都由 ENVIRONMENT 准备。
 - BUILD_APPLICATION 使用 `canBuildApplication` 的已审批修订 ID 作为 `value`，按修订绑定归档并输出 `archive`。Git 项目从 RESOURCE 的 GIT 模式取本次运行的固定提交。独立工作区可从授权归档或脚本输出构建应用。
 - PACKAGE_SPK 的 `value` 取 `project.approvedRecipes` 中 `canPackageSpk` 为真的已审批打包修订 ID。将 `application` 绑定到前置应用归档（ARCHIVE），输出 `artifactId`。手动运行和周期任务复用保存的打包修订。需要跟随上游标签生成 SPK 版本时，仅对 RELEASE、TAG 或 LATEST_TAG 项目设置 `versionFromTag: true`。运行时从本次标签提取版本，TAG 项目仍使用配置的固定标签。只有打包规则变更时才需要选择新的已审批打包修订。
-- VERIFY_SPK 的 `value` 是目标 DSM，如 `7.4-90080`，可设 `targetArchitecture`。按需在 `settings.checks` 填写经确认的 `packageId` 和 `sha256`。固定文件可校验固定摘要。跟随新版时沿用本次来源提供的摘要和校验结果。静态校验结果与按同一产物摘要记录的 DSM 实机验证是两项证据。需要区分多个文件来源时，使用 `input` 指向该产物链上的前置节点。审批和发布通过 `after` 取得同一份文件，PUBLISH 的 `value` 留空。输出只描述草稿。计划触发、失败通知、正式审批和执行通过工作台配置。
+- VERIFY_SPK 的 `value` 是目标 DSM，如 `7.4-90080`，独立节点必须设置 `targetArchitecture`。按用户明确选择的架构或已确认机型填写，指定机型时同时填写 `settings.checks.targetModel` 的完整机型标识。架构循环内的校验节点继承本轮架构。没有确认目标时列入 `missing`，不要套用示例。按需在 `settings.checks` 填写经确认的 `packageId` 和 `sha256`。固定文件可校验固定摘要。跟随新版时沿用本次来源提供的摘要和校验结果。静态校验结果与按同一产物摘要记录的 DSM 实机验证是两项证据。需要区分多个文件来源时，使用 `input` 指向该产物链上的前置节点。审批和发布通过 `after` 取得同一份文件，PUBLISH 的 `value` 留空。输出只描述草稿。计划触发、失败通知、正式审批和执行通过工作台配置。
 
 以下例子适用于明确要求经过审批后发布的成品 SPK 流程。把示例 `artifactId` 替换为请求中提供的工作台文件 ID。切换到 DIRECT 时把 `value` 改为 `"DIRECT"`，把输入换成 `url` 和上游提供的 `sha256`，两者类型均为 STRING。
 
 ```json
 {"steps":[
   {"id":"source","kind":"RESOURCE","name":"资源来源","value":"UPLOAD","after":[],"values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"<已上传文件 ID>"}],"outputs":[]}},
-  {"id":"verify","kind":"VERIFY_SPK","name":"校验套件","value":"7.4-90080","after":["source"]},
+  {"id":"verify","kind":"VERIFY_SPK","name":"校验套件","targetArchitecture":"armv8","value":"7.4-90080","after":["source"]},
   {"id":"review","kind":"APPROVAL","name":"审批","value":"","after":["verify"],"settings":{"approval":{"mode":"MANUAL"}}},
   {"id":"publish","kind":"PUBLISH","name":"发布套件","value":"","after":["review"],"conditions":{"review":"TRUE"}}
 ],"missing":[]}

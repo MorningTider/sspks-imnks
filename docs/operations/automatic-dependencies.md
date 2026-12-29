@@ -29,6 +29,8 @@
 
 ## Python 项目怎样准备构建后端
 
+平台在固定提交的每个工作目录分别分析依赖。若同目录同时存在 `requirements.lock` 和 `requirements.txt`，按锁文件列出依赖名称，忽略旧的文本清单。锁文件超过分析上限时提示核对，不使用文本清单代替。Worker 会检查实际版本和摘要，锁定不完整时停止。Python 模板另有 `uv.lock` 时优先使用 uv 锁，`pyproject.toml` 仍用于核对项目声明与构建后端。
+
 Worker 使用本机的 [packaging](https://packaging.pypa.io/en/stable/requirements.html) 解析依赖表达式和目标环境标记。也兼容 pip 自带的 packaging。目标 Python 至少要锁定到次版本。以下项目可以在没有预装 setuptools 的 Python 镜像里构建。
 
 ```toml

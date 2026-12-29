@@ -70,6 +70,8 @@ public class ToolchainCache {
     private static String scope(Access access) {
         String value =
             access.origin() + "\n" + access.route() + "\n" + access.proxy();
+        if (!access.metadata().isEmpty()) value +=
+            "\nmetadata:" + access.metadata();
         if (access.revision() != 0) value += "\nmanaged:" + access.revision();
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
@@ -183,6 +185,17 @@ public class ToolchainCache {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             revoked.forEach(this::deleteRevoked);
         }
+    }
+
+    Verification preview(Query query,
+        List<ToolRequirement> rules,
+        Access access) {
+        ToolchainCacheDo row = records.find(scope(access), requirements(query));
+        if (row == null ||
+            revoked.contains(row) ||
+            row.verifiedAt() > System.currentTimeMillis() ||
+            !valid(query, row.image(), row.toolchainLock(), rules)) return null;
+        return describe(policy(), row.verifiedAt(), access, null, false);
     }
 
     Resolution resolve(Query query,

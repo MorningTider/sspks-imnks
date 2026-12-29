@@ -25,7 +25,7 @@ public class UpstreamVersionController {
      * 获取 Release、指定 Tag 或指定分支对应的提交。
      *
      * @param repository HTTPS Git 仓库地址
-     * @param source 版本来源，默认为 RELEASE
+     * @param source 版本来源，默认为 RELEASE。DEFAULT_BRANCH 预览会返回远端默认分支的实际名称和提交
      * @param ref 指定 Tag 或分支名
      * @param fallbackBranch 顺序回退最后尝试的分支
      * @param credentialId 源码拉取凭证

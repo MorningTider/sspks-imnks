@@ -118,6 +118,26 @@ class ForgeReleases {
         String repository,
         JsonNode release) {
         String tag = release.path("tag_name").asText();
+        return new UpstreamCandidateDto("RELEASE",
+            tag,
+            pinnedCommit(repository, release),
+            assets.read(protocol, repository, tag, release.path("assets")));
+    }
+
+    /** 仅查询公开说明，不读取附件或校验文件。标签发生漂移时不使用其他提交的说明。 */
+    String publicNotes(GitForge protocol,
+        String repository,
+        String tag,
+        String commit) {
+        git.validate(repository, "TAG", tag);
+        JsonNode release = find(protocol, repository, "", true, tag);
+        if (release == null || !pinnedCommit(repository, release).equals(commit)) return "";
+        JsonNode text = release.path(protocol == GitForge.GITLAB ? "description" : "body");
+        return text.isTextual() ? text.textValue() : "";
+    }
+
+    private String pinnedCommit(String repository, JsonNode release) {
+        String tag = release.path("tag_name").asText();
         UpstreamCandidateDto resolved = git.lookup(repository,
             "TAG",
             tag,
@@ -126,10 +146,7 @@ class ForgeReleases {
         if (resolved.commitSha() == null ||
             (!commit.isBlank() &&
                 !commit.equalsIgnoreCase(resolved.commitSha()))) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
-        return new UpstreamCandidateDto("RELEASE",
-            tag,
-            resolved.commitSha(),
-            assets.read(protocol, repository, tag, release.path("assets")));
+        return resolved.commitSha();
     }
 
     private JsonNode find(GitForge protocol,

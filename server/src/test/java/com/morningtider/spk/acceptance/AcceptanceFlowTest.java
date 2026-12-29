@@ -204,7 +204,7 @@ class AcceptanceFlowTest {
         ArrayNode steps = (ArrayNode) json.readTree("""
             [{"id":"draft","kind":"RESOURCE","value":"UPLOAD","after":[],
               "values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"%s"}],"outputs":[]}},
-             {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["draft"]},
+             {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["draft"]},
              {"id":"nas","kind":"DEVICE_ACCEPTANCE","after":["verify"],"input":"verify"},
              {"id":"approval","kind":"APPROVAL","after":["nas"]},
              {"id":"publish","kind":"PUBLISH","after":["approval"]}]

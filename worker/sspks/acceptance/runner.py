@@ -119,7 +119,7 @@ def inspect_archive(artifact, expected, target, source):
 
 def previous_candidate(package, version, arch):
     rows = store.baselines(store.data_root({}), package, store.version_key(version), arch, numeric=True)
-    return max(rows, key=lambda row: store.version_key(row[1]), default=None)
+    return max(rows, key=lambda row: store.version_key(row.version), default=None)
 
 
 def delivery_evidence(root, contract, version):
@@ -302,8 +302,7 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     except (store.UpgradeError, TypeError, ValueError, OSError, KeyError, sqlite3.Error):
         return failure(report, "history", HINTS["history"])
     if baseline:
-        path, old_version, old_digest, size = baseline
-        report["previousVersion"] = old_version
+        report["previousVersion"] = baseline.version
         report["scope"] = "CROSS"
     else:
         report["scope"] = "REPLAY"
@@ -323,10 +322,12 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         previous = work / "previous"
         previous.mkdir()
         try:
-            store.extract(path, previous / "payload", old_digest, size, expected=(package, old_version, arch))
+            store.extract(baseline.path, previous / "payload", baseline.digest, baseline.size,
+                          expected=(package, baseline.version, baseline.arch))
         except (OSError, ValueError, tarfile.TarError, TypeError):
             return failure(report, "baseline", HINTS["baseline"])
-    platform = "amd64" if arch == "noarch" else store.architecture(arch)
+    runtime_arch = baseline.arch if arch == "noarch" and baseline else arch
+    platform = "amd64" if runtime_arch == "noarch" else store.architecture(runtime_arch)
     if not platform:
         return failure(report, "architecture", "当前隔离运行环境未覆盖该目标架构。")
     if dedicated:
@@ -352,6 +353,8 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
             if runnable:
                 stage = "runner"
                 run_plan(gate, report, previous, target, work, platform)
+    except sandbox.RunnerUnavailable:
+        return failure(report, "runner", f"无法核验 linux/{platform} 通用验收镜像。请核对受信目录 acceptance-runners.json 中的清单摘要、本地镜像 ID 和架构。")
     except subprocess.TimeoutExpired:
         return failure(report, "timeout", HINTS["timeout"])
     except gate.Refused as exc:

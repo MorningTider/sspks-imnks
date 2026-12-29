@@ -58,6 +58,23 @@ class GithubUpstreamVersionServiceTest {
     }
 
     @Test
+    void previewUsesTheActualGithubDefaultBranchWithoutPersistingADynamicReference() {
+        upstream
+            .expect(requestTo(API))
+            .andRespond(withSuccess("{\"default_branch\":\"trunk\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/ref/heads/trunk"))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+        assertEquals(new UpstreamCandidateDto("BRANCH", "trunk", SHA),
+            service.preview(REPO, "DEFAULT_BRANCH", "", ""));
+        assertThrows(ServiceException.class, () ->
+            service.validate(REPO, "DEFAULT_BRANCH", "", ""));
+        upstream.verify();
+    }
+
+    @Test
     void usesProjectIdentityForReleaseAndTagResolutionWithoutChangingDefault() {
         PlatformSettingsService settings = mock(PlatformSettingsService.class,
             RETURNS_DEEP_STUBS);

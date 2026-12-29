@@ -12,11 +12,14 @@
 
 | 业务路径 | 必须同时成立的条件 | 回归入口 |
 | --- | --- | --- |
-| [识别工具链](automatic-build.md) | 预览、自动接入、缓存和复核对可选工具的要求一致。扩展工具的主版本锁只在项目允许整个主版本范围时生效，Worker 再检查实测版本 | `AutomaticToolchainFlowTest`、`ToolchainCatalogTest`、`test_toolchain` |
+| [识别工具链](automatic-build.md) | 预览、自动接入、缓存和复核对可选工具的要求一致。扩展工具的一段及两段锁要求整个区间都符合约束，三段及以上精确匹配，Worker 再检查实测版本 | `AutomaticToolchainFlowTest`、`ToolchainCatalogTest`、`test_toolchain` |
 | [上游发行附件](../projects/git-forges.md) | GitLab 原链接不合规时检查备用地址。两者都必须通过同一套仓库、标签和附件校验 | `ForgeReleasesTest` |
 | [依赖下载](../operations/dependency-sources.md) | 仅使用授权出口和私仓路径，故障按租约、生态和实际出口隔离，缓存命中不计请求。失败构建也能保留下载报告 | `test_dependency_routes`、`DependencyReportsTest`、`DependencySourcesApiTest`、`DsmPublishingFlowTest` |
 | [验收模板](../verification/templates.md) | 组合修订不能再次嵌套，同一模板早期的普通修订仍可复用 | `VerificationApiTest`、`managedRules.test.mjs` |
 | [审批与自动发布](../platform/device-targets.md) | 切换模式保留证据要求，发布事务复查设备和制品。旧版固件目标与已绑定设备的目标均不可误删 | `SpkRuntimeTargetTest`、`deviceApproval.test.mjs` |
+| Git 与 Python 资源 | 固定原始标签和提交，单层仓库只对通用 Git 开放。同目录 lock 优先。Python 资源从明确目标和锁定解释器推导 | `ToolDeclarationsTest`、`test_git_acquire`、`workflowResources.test.mjs`、`test_auto_dependencies` |
+| 查询出口与证据 | 版本查询和下载分别授权。项目测试状态与编译结论分别判定 | `ToolchainCacheTest`、`BuildProjectTestsTest`、`WorkflowBuildsTest`、`buildLog.test.mjs` |
+| 多架构发布 | Compose 目标与策略一致。先选兼容历史包再核对原包，验收镜像同时核对平台和身份，发布复核目标 | `containerRecipes.test.mjs`、`test_application_upgrade`、`test_acceptance_platform`、`WorkflowAcceptanceTest`、`DsmPublishingFlowTest` |
 
 上述检查使用本地样本、临时库和模拟网络。设备实机验证、私有仓库授权、候选发行包升级和线上切换需分别记录结果。
 

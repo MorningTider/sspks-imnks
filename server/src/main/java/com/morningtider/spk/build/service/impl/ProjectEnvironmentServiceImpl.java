@@ -215,7 +215,12 @@ public class ProjectEnvironmentServiceImpl
                     String required = pins.get(tool);
                     if (required != null &&
                         (version.equals(required) ||
-                            version.startsWith(required + "."))) {
+                            (version.startsWith(required + ".") &&
+                                (!template.startsWith("preset:custom:") ||
+                                    required
+                                        .chars()
+                                        .filter(c -> c == '.')
+                                        .count() < 2)))) {
                         versions.putIfAbsent(tool, version);
                     }
                 });

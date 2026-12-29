@@ -19,6 +19,9 @@ import {
 import SpkSourcePolicyPanel from "../components/SpkSourcePolicyPanel.vue";
 import { sourceLabel } from "../api/spkSources";
 import PackageVersionDialog from "../components/PackageVersionDialog.vue";
+import AdminFormDialog from "../components/AdminFormDialog.vue";
+import PublicationDevicePicker from "../components/PublicationDevicePicker.vue";
+import type { PublicationTarget } from "../api/deviceAcceptance";
 import RepositoryRetentionPanel from "../components/RepositoryRetentionPanel.vue";
 import AdminPagination from "../components/AdminPagination.vue";
 
@@ -247,8 +250,41 @@ function changePublication(id: string, action: string) {
     });
 }
 
+const publicationOpen = ref(false);
+const publicationItem = ref<AdminArtifact>();
+const publicationTarget = ref<PublicationTarget | null>(null);
+const useDevice = ref(true);
+
 function publish(item: AdminArtifact) {
-    return changePublication(item.id, "publish");
+    if (item.arch.trim().toLowerCase() !== "noarch")
+        return changePublication(item.id, "publish");
+    error.value = "";
+    publicationItem.value = item;
+    publicationTarget.value = null;
+    useDevice.value = true;
+    publicationOpen.value = true;
+}
+
+function publishNoarch() {
+    const item = publicationItem.value;
+    const target = useDevice.value ? publicationTarget.value : null;
+    if (!publicationOpen.value || !item || (useDevice.value && !target)) return;
+    return run(async () => {
+        await request(
+            "/api/admin/packages/" + encodeURIComponent(item.id) + "/publish",
+            {
+                method: "POST",
+                ...(target
+                    ? {
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify(target),
+                      }
+                    : {}),
+            },
+        );
+        publicationOpen.value = false;
+        await refresh();
+    });
 }
 
 function withdraw(item: AdminArtifact) {
@@ -624,6 +660,43 @@ function unlist(item: AdminArtifact) {
             @update:page="movePage"
         />
     </section>
+    <AdminFormDialog
+        v-if="publicationOpen"
+        v-model="publicationOpen"
+        title="发布 noarch 套件"
+        :busy="busy"
+    >
+        <form
+            v-if="publicationItem"
+            class="noarch-publication"
+            @submit.prevent="publishNoarch"
+        >
+            <strong>{{ versionSummary(publicationItem) }}</strong>
+            <label
+                >运行依赖检查
+                <select v-model="useDevice" :disabled="busy">
+                    <option :value="true">按已登记设备核验依赖</option>
+                    <option :value="false">不指定设备（仅限无必需依赖）</option>
+                </select>
+            </label>
+            <PublicationDevicePicker
+                v-if="useDevice"
+                v-model="publicationTarget"
+                :disabled="busy"
+                label="依赖检查设备"
+            />
+            <p>
+                发布到正式套件源后，所有兼容设备均可看到此版本。这里只读取设备清单，不会在设备上安装套件。
+            </p>
+            <p v-if="error" class="error" role="alert">{{ error }}</p>
+            <button
+                :disabled="busy || (useDevice && !publicationTarget)"
+                type="submit"
+            >
+                确认发布
+            </button>
+        </form>
+    </AdminFormDialog>
     <RepositoryRetentionPanel
         v-if="overview && retentionPackage"
         :key="retentionPackage.package_id"
@@ -643,6 +716,14 @@ function unlist(item: AdminArtifact) {
 </template>
 
 <style scoped>
+.noarch-publication {
+    display: grid;
+    gap: 1rem;
+}
+.noarch-publication button {
+    justify-self: start;
+}
+
 .package-heading {
     align-items: center;
     flex-wrap: wrap;

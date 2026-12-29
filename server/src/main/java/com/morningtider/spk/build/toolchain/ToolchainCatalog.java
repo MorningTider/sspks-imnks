@@ -8,6 +8,8 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
 import com.morningtider.spk.platform.dto.AutomationSettings.Environment;
+import com.morningtider.spk.platform.dto.ToolMetadata;
+import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.util.ArrayList;
@@ -448,12 +450,12 @@ public class ToolchainCatalog {
         return all;
     }
 
-    private Resolution preset(Query query,
+    private List<Environment> candidates(Query query,
         List<ToolRequirement> tools,
         boolean automaticOnly,
         LanguageRules.Rule preference) {
         boolean bound = preference != null && !preference.preset().isBlank();
-        List<Environment> available = settings
+        return settings
             .automation()
             .environments()
             .stream()
@@ -470,6 +472,64 @@ public class ToolchainCatalog {
                     !e.tools().isEmpty() &&
                     matches(query.template(), tools, e.tools()))
             .toList();
+    }
+
+    /** 已登记的查询路径，不返回代理地址。 */
+    public record Directory(String label, String host, String route) {}
+
+    /** 仅使用当前设置和本地数据给出可选项。 */
+    public record Options(List<String> presets,
+        ToolchainCache.Verification cache,
+        List<Directory> directories) {}
+
+    /**
+     * 按实际匹配条件枚举预设、缓存和查询顺序，不发起远端请求。
+     * @param query 模板、平台和版本要求
+     * @return 可用来源和缓存时效
+     */
+    public Options options(Query query) {
+        LanguageRules.Rule preference = preference(query);
+        List<ToolRequirement> tools = constrained(query, preference);
+        List<String> presets = candidates(query, tools, false, preference)
+            .stream()
+            .map(Environment::name)
+            .toList();
+        if ((preference != null && !preference.preset().isBlank()) ||
+            !publicAllowed(query.template())) return new Options(presets, null, List.of());
+        TrustedToolImages.Access access = images.access(query.template());
+        List<Directory> paths = new ArrayList<>();
+        paths.add(new Directory("镜像版本", access.origin(), access.route()));
+        for (ToolMetadata item : ToolMetadata.values()) {
+            if (!item.supports(query.template())) continue;
+            if ("npm".equals(query.template()) &&
+                tools
+                    .stream()
+                    .noneMatch(rule ->
+                            "npm".equals(rule.tool()) &&
+                            !"*".equals(rule.constraint()))) continue;
+            String origin = item.ecosystem().origin();
+            String label = item.ecosystem().label();
+            List<Endpoint> routes = access
+                .metadata()
+                .stream()
+                .filter(endpoint -> origin.equals(endpoint.origin()))
+                .toList();
+            if (routes.isEmpty()) paths.add(new Directory(label, origin, access.route()));
+            for (Endpoint endpoint : routes)
+                paths.add(new Directory(label, endpoint.base(), endpoint.route()));
+        }
+        return new Options(presets, cache.preview(query, tools, access), paths);
+    }
+
+    private Resolution preset(Query query,
+        List<ToolRequirement> tools,
+        boolean automaticOnly,
+        LanguageRules.Rule preference) {
+        boolean bound = preference != null && !preference.preset().isBlank();
+        List<Environment> available = candidates(query,
+            tools,
+            automaticOnly,
+            preference);
         if (available.isEmpty() && bound) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
         if (available.size() > 1) throw new BuildException(BuildErrorCode.TOOLCHAIN_AMBIGUOUS);
         if (!available.isEmpty()) {

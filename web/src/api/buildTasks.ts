@@ -37,7 +37,26 @@ export interface BuildTask {
     spkRevision?: string | null;
 }
 
+interface ProjectTestResult {
+    status:
+        | "NOT_CONFIGURED"
+        | "UNCONFIRMED"
+        | "PENDING"
+        | "RUNNING"
+        | "PASSED"
+        | "FAILED"
+        | "SKIPPED";
+    label: string;
+    passed: number;
+}
+
 export interface BuildProgress {
+    projectTests?: {
+        stages: string[];
+        currentAttemptId: string | null;
+        current: ProjectTestResult;
+        attempts: Record<string, ProjectTestResult>;
+    };
     task: BuildTask;
     phase: string | null;
     phaseName: string | null;

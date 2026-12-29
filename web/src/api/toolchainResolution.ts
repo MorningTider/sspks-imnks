@@ -28,6 +28,25 @@ export interface ToolchainResolution {
     environment: Environment | null;
 }
 
+export interface ToolchainOptions {
+    presets: string[];
+    cache:
+        ToolchainResolution["cache"] | { state: "EXPIRED"; verifiedAt: number };
+    directories: { label: string; host: string; route: string }[];
+}
+
+export function toolchainOptions(
+    template: string,
+    platform: string,
+    tools: ToolRequirement[],
+) {
+    return request<ToolchainOptions>("/api/admin/toolchains/options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template, platform, tools }),
+    });
+}
+
 export async function resolveToolchain(
     template: string,
     platform: string,

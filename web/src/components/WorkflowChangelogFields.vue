@@ -38,7 +38,8 @@ const mode = computed({
             </small>
             <template v-else>
                 <small>
-                    每次打包时按本次标签读取公开 GitHub
+                    每次打包时按本次标签读取 GitHub、GitLab、Gitee 或 Forgejo
+                    的公开
                     发行说明。没有正文时写入上游名称和标签，分支使用本次提交。无公开来源时写入套件名称和版本。
                 </small>
                 <small v-if="mode === 'AI' || mode === 'AI_CUSTOM'">

@@ -6,6 +6,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.platform.component.NetworkRoutes;
+import com.morningtider.spk.platform.dto.ToolMetadata;
+import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
+import com.morningtider.spk.platform.service.DependencySourcesService;
 import jakarta.annotation.Resource;
 import java.io.IOException;
 import java.io.InputStream;
@@ -43,7 +46,15 @@ public class TrustedToolImages {
     private static final Pattern JAVA = Pattern.compile("([0-9]{1,8}[.][0-9]{1,8}[.][0-9]{1,8})-(?:eclipse-temurin-|jdk)([0-9]{1,3})(?:-(?:noble|jammy|bookworm|trixie))?");
     private static final Pattern PREFIX = Pattern.compile("^(?:[=v]+)?([0-9]{1,8}(?:[.][0-9]{1,8}){0,3})(?:[.][xX*])?$");
 
-    record Access(String origin, String route, Proxy proxy, long revision) {
+    record Access(String origin,
+        String route,
+        Proxy proxy,
+        long revision,
+        List<Endpoint> metadata) {
+        Access(String origin, String route, Proxy proxy, long revision) {
+            this(origin, route, proxy, revision, List.of());
+        }
+
         Access(String origin, String route, Proxy proxy) {
             this(origin, route, proxy, 0);
         }
@@ -55,6 +66,9 @@ public class TrustedToolImages {
 
     @Resource
     private NetworkRoutes routes;
+
+    @Resource
+    private DependencySourcesService sources;
 
     @Resource
     private ObjectMapper mapper;
@@ -229,7 +243,7 @@ public class TrustedToolImages {
     Supplement cmake(String platform, List<ToolRequirement> rules) {
         String arch = platform.equals("linux/arm64") ? "aarch64" : "x86_64";
         Supplement best = null;
-        JsonNode releases = read("https://pypi.org/pypi/cmake/json").path("releases");
+        JsonNode releases = read(ToolMetadata.PYPI.url("/pypi/cmake/json")).path("releases");
         for (Map.Entry<String, JsonNode> release : releases.properties()) {
             String version = release.getKey();
             if (!satisfies("cmake", version, rules) ||
@@ -252,7 +266,7 @@ public class TrustedToolImages {
 
     /** Packagist 的 p2 响应只保存相对前一条发生变化的字段，发布摘要从 Composer 官网获取。 */
     Supplement composer(String php, List<ToolRequirement> rules) {
-        JsonNode metadata = read("https://repo.packagist.org/p2/composer/composer.json");
+        JsonNode metadata = read(ToolMetadata.PACKAGIST.url("/p2/composer/composer.json"));
         boolean compressed = "composer/2.0".equals(metadata.path("minified").asText());
         String constraint = null;
         String best = null;
@@ -269,7 +283,7 @@ public class TrustedToolImages {
                 (best == null || ToolVersions.compare(version, best) > 0)) best = version;
         }
         if (best == null) return null;
-        String digest = read("https://getcomposer.org/download/" +
+        String digest = read(ToolMetadata.COMPOSER.url("/download/") +
                 best +
                 "/composer.phar.sha256sum")
             .path("sha256")
@@ -284,7 +298,7 @@ public class TrustedToolImages {
         String node,
         String platform) {
         if (!Set.of("npm", "pnpm", "yarn").contains(name)) throw unavailable();
-        JsonNode versions = read("https://registry.npmjs.org/" + name).path("versions");
+        JsonNode versions = read(ToolMetadata.NPM.url("/" + name)).path("versions");
         String best = null;
         for (Map.Entry<String, JsonNode> entry : versions.properties()) {
             String value = entry.getKey();
@@ -315,10 +329,7 @@ public class TrustedToolImages {
             release.path("optionalDependencies").has(binary);
         if (nativeBinary) {
             if (!best.equals(release.path("optionalDependencies").path(binary).asText())) throw unavailable();
-            release = read("https://registry.npmjs.org/@pnpm%2fexe.linux-" +
-                    arch +
-                    "/" +
-                    best);
+            release = read(ToolMetadata.NPM.url("/@pnpm%2fexe.linux-") + arch + "/" + best);
             if (!binary.equals(release.path("name").asText()) ||
                 !best.equals(release.path("version").asText())) throw unavailable();
         }
@@ -339,12 +350,15 @@ public class TrustedToolImages {
         if ("dotnet".equals(template)) return routeForOrigin("mcr.microsoft.com");
         MirrorCatalog.Endpoint endpoint = mirrors.current();
         Access access = routeForOrigin(endpoint.host());
-        if (!endpoint.managed()) return access;
-        if (access.proxy() != Proxy.NO_PROXY) throw new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT);
+        if (endpoint.managed() && access.proxy() != Proxy.NO_PROXY) throw new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT);
         return new Access(access.origin(),
             access.route(),
             access.proxy(),
-            endpoint.revision());
+            endpoint.managed() ? endpoint.revision() : 0,
+            java.util.Arrays.stream(ToolMetadata.values()).anyMatch(item ->
+                item.supports(template))
+                ? sources.metadata(template, access.route(), access.proxy())
+                : List.of());
     }
 
     Access routeForOrigin(String origin) {
@@ -397,19 +411,49 @@ public class TrustedToolImages {
         Map<String, JsonNode> responses = lookup.get().responses();
         JsonNode result = responses.get(endpoint);
         if (result != null) return result;
+        URI uri = URI.create(endpoint);
+        List<Endpoint> configured = lookup
+            .get()
+            .access()
+            .metadata()
+            .stream()
+            .filter(item -> item.origin().equals(uri.getHost()))
+            .toList();
+        result = configured.isEmpty()
+            ? standard(endpoint)
+            : routed(uri, configured);
+        if (responses.size() >= 8) responses.remove(responses.keySet().iterator().next());
+        responses.put(endpoint, result);
+        return result;
+    }
+
+    private JsonNode routed(URI uri, List<Endpoint> destinations) {
+        for (int i = 0; i < destinations.size(); i++) {
+            Endpoint target = destinations.get(i);
+            try {
+                return download(target.base() + uri.getRawPath(),
+                    target.proxy(),
+                    uri.getHost());
+            } catch (BuildException failure) {
+                if (!transientFailure(failure) ||
+                    i + 1 == destinations.size() ||
+                    Thread.currentThread().isInterrupted()) throw failure;
+            }
+        }
+        throw unavailable();
+    }
+
+    private JsonNode standard(String endpoint) {
         try {
-            result = fetch(endpoint);
+            return fetch(endpoint);
         } catch (BuildException failure) {
             if (!transientFailure(failure) ||
                 failure
                     .getErrorCode()
                     .equals(BuildErrorCode.TOOLCHAIN_RATE_LIMIT.getCode()) ||
                 Thread.currentThread().isInterrupted()) throw failure;
-            result = fetch(endpoint);
+            return fetch(endpoint);
         }
-        if (responses.size() >= 8) responses.remove(responses.keySet().iterator().next());
-        responses.put(endpoint, result);
-        return result;
     }
 
     static boolean transientFailure(BuildException failure) {
@@ -430,18 +474,24 @@ public class TrustedToolImages {
     }
 
     JsonNode fetch(String endpoint) {
+        return download(endpoint,
+            currentProxy(),
+            URI.create(endpoint).getHost());
+    }
+
+    JsonNode download(String endpoint, Proxy connectionProxy, String origin) {
         HttpsURLConnection connection = null;
         try {
             connection = (HttpsURLConnection) URI.create(endpoint)
                 .toURL()
-                .openConnection(currentProxy());
+                .openConnection(connectionProxy);
             connection.setConnectTimeout(5000);
             connection.setReadTimeout(8000);
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept",
                 endpoint.startsWith("https://mcr.microsoft.com/")
                     ? "application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json, application/json"
-                    : endpoint.startsWith("https://registry.npmjs.org/")
+                    : ToolMetadata.NPM.ecosystem().origin().equals(origin)
                       ? "application/vnd.npm.install-v1+json"
                       : endpoint.endsWith(".sha256sum")
                         ? "text/plain"

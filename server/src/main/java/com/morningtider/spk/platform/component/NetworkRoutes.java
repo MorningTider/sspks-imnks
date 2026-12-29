@@ -220,6 +220,21 @@ public class NetworkRoutes {
             endpoint);
     }
 
+    /**
+     * 按工具目录的代理策略检测元数据服务，不改变镜像站选择。
+     * @param endpoint 经过目录校验的服务地址
+     * @param proxyId 授权出口或继承标识
+     * @return 连接结果
+     */
+    public Check probeMetadata(URI endpoint, String proxyId) {
+        String selection = "@inherit".equals(proxyId)
+            ? settings.automation().services().toolchainProxy()
+            : proxyId;
+        return probe(new Test(Kind.toolchain, selection),
+            new Target(endpoint.getRawAuthority()),
+            endpoint);
+    }
+
     private Check probe(Test test, Target target, URI endpoint) {
         long started = System.nanoTime();
         String host = target.host();

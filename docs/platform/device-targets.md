@@ -16,8 +16,12 @@
 1. 在「群晖服务器」登记设备并同步清单。核对机型、架构、DSM 版本和上次成功同步时间。选择设备和刷新候选列表只读取平台已采纳的清单。
 2. 在「上游资源 → 自动接入」查看校验目标。只有一个有效组合时自动填入，多个组合时先选目标。相同机型、芯片和固件合并成一条建议。缺少有效组合时，源码接入可选择通用架构，成品 SPK 可在流水线编排中手动指定机型。
 3. 核对构建架构与实际芯片。例如清单中的芯片为 `rtd1296` 时，构建建议为 `armv8`，容器平台为 `linux/arm64`，静态校验仍保留 `rtd1296` 及完整机型。芯片映射未知时自动接入不会猜测编译环境。
-4. 在编排中打开「校验套件」检查机型和版本。单独新建节点可从已同步机型填入，架构矩阵中的节点沿用每轮架构。未指定目标的独立校验节点沿用旧版目标，新增项目应显式选择机型或通用架构。
+4. 在编排中打开「校验套件」检查机型和版本。单独新建节点可从已同步机型填入，架构矩阵中的节点沿用每轮架构。新建、补全或导入的独立校验节点必须选择机型或架构。没有目标时保存返回 `0030106`，原定时设置和修订保持不变。已保存的旧修订中，同一节点原先没有目标时可沿用旧版机型，页面会标明「旧修订」。替换节点或改成明确目标后，不能再靠清空目标回退。
 5. 要求设备上实际安装运行时，在审批前另行配置实机验收节点。校验套件只读取 SPK 的兼容声明。点击预览、读取机型和保存目标均不会向 NAS 下发脚本。
+
+## 手动发布 noarch 套件
+
+在「发布审批」打开已审核或已下架的 `noarch` 版本，点击「发布」。有必需依赖时，选择一台已启用、最近五分钟内同步成功的设备。平台按该设备的机型、芯片与 DSM 版本检查套件能否安装，以及依赖能否从可见来源取得。没有必需依赖时可明确选择「不指定设备」。指定设备只对本次发布检查生效，不会触发安装或生成实机验收证据。发布成功后正式源对所有兼容设备生效。
 
 ## 独立审批节点如何选择证据
 
@@ -73,10 +77,13 @@ sequenceDiagram
 
 `GET /api/admin/platform/settings/target` 的 `profiles` 返回有效的机型组合，`buildArchitecture` 为服务端从芯片映射推导的编译建议。上游自动接入请求的 `target` 使用 `model`、`arch`、`firmware`。选择机型后，服务端在初始化流水线时再次核对清单。已保存修订中的 `VERIFY_SPK` 节点保留 `settings.checks.targetModel`、`targetArchitecture` 和固件值。
 
+手动发布使用 `POST /api/admin/packages/{id}/publish`。选择设备时，直接传入含 `deviceId`、`model`、`architecture`、`firmware` 的 JSON 对象。服务器预检后在发布事务内重新读取设备清单、复核制品摘要和依赖。目标过期或变化返回 `0010032`，套件与指定目标不匹配返回 `0010056`，依赖无法核验返回 `0010036`。原空请求沿用制品架构检查，依赖目标无法确定时仍会拒绝。
+
 按设备自动发布请求的 `publishTarget` 包含 `deviceId`、`model`、`architecture`、`firmware`。兼容字段 `publishFirmware` 必须与所选设备的固件一致。外部目录查询只发送查询所需的机型、芯片和 DSM 版本等信息，不发送平台内的设备 ID。
 
 - `PublicationTargets` 校验设备身份、启用状态、在线快照和运行版本。`PublicationTargetMapper` 查询对应设备、制品及摘要的最新结果，较新的失败记录阻止沿用过去的通过结果。
 - `PackageStoreImpl.publishVerified` 在写事务前及事务中复核条件。`SpkReleaseDependencies` 将相同机型和固件传入依赖检查，数据库写事务内复用已验证的数据。
 - `spk_build_publication_targets` 和 `spk_external_publication_targets` 分别随自动化配置和发布规则删除。删除设备保留规则中的设备 ID，防止误用未绑定记录。`spk_external_source_targets` 保存第三方套件源默认机型。
 - `GET /api/admin/repository/packages/{packageId}/automatic-publication` 查询暂停状态，`POST /api/admin/repository/packages/{packageId}/resume-auto-publication` 恢复规则。两者均按套件操作。
+- 流程补全与手动发布回归覆盖见 `DsmPublishingFlowTest`、`workflowCompletion.test.mjs` 和 `repositoryRetention.test.mjs`。
 - 回归覆盖见 `DeviceSupplyTest`、`SpkRuntimeTargetTest`、`ExternalFeedTest`、`ExternalCatalogServiceTest`，以及前端的 `deviceRollback.test.mjs`、`upstreamMonitors.test.mjs`、`workflowChangelog.test.mjs`。

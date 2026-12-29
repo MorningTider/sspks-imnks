@@ -14,10 +14,20 @@ final class GitVersions {
 
     private static final String VERSION_CORE =
         "v?([0-9]+)[.]([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?";
-    private static final Pattern STABLE_VERSION = Pattern.compile(VERSION_CORE + "(?:-r([0-9]+))?");
+    private static final String BUILD_METADATA =
+        "[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*";
+    private static final Pattern METADATA_SUFFIX = Pattern.compile(BUILD_METADATA + "$");
+    private static final Pattern STABLE_VERSION = Pattern.compile(VERSION_CORE + "(?:-r([0-9]+))?(?:" + BUILD_METADATA + ")?");
     private static final Pattern RELEASE_VERSION = Pattern.compile(VERSION_CORE +
             "(?:-r([0-9]+)|-([A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*))?" +
-            "(?:[+][A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)*)?");
+            "(?:" +
+            BUILD_METADATA +
+            ")?");
+
+    // 只有转换为 DSM 数字版本时移除构建元数据。Git 定位和审计保留完整标签。
+    static String withoutMetadata(String tag) {
+        return METADATA_SUFFIX.matcher(tag).replaceFirst("");
+    }
 
     static VersionTag versionTag(String name, String prefix) {
         if (name.length() > 255 || !name.startsWith(prefix)) {

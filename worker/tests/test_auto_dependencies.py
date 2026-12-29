@@ -356,6 +356,24 @@ wheels=[{{url="{url}",hash="sha256:{sha(wheel)}",size={len(wheel)}}}]
         with self.assertRaisesRegex(DependencyArchiveError, "exact requirements"):
             self.stage("pip")
 
+    def test_python_requirements_lock_precedes_stale_text_and_does_not_silently_fall_back(self):
+        filename = "demo-1.0-py3-none-any.whl"
+        path = "/packages/aa/bb/" + "c" * 60 + "/" + filename
+        wheel = b"fixed"
+        self.content[(auto.WHEELS, path)] = wheel
+        self.content[("pypi.org", "/pypi/demo/1.0/json")] = json.dumps({"urls": [{
+            "url": "https://" + auto.WHEELS + path, "digests": {"sha256": sha(wheel)}, "packagetype": "bdist_wheel",
+        }]}).encode()
+        self.add("requirements.txt", "obsolete==1.0")
+        self.add("requirements.lock", f"demo==1.0 --hash=sha256:{sha(wheel)}")
+        for template in ("pip", "python"):
+            self.assertEqual((self.stage(template) / filename).read_bytes(), wheel)
+        self.add("requirements.txt", f"demo==1.0 --hash=sha256:{sha(wheel)}")
+        self.add("requirements.lock", "obsolete>=1.0")
+        for template in ("pip", "python"):
+            with self.assertRaisesRegex(DependencyArchiveError, "exact requirements"):
+                self.stage(template)
+
     def test_jvm_and_nuget_layouts(self):
         jar = "org/example/demo/1.0/demo-1.0.jar"
         self.content[(auto.CENTRAL, "/maven2/" + jar)] = b"demo"

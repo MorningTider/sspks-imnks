@@ -572,10 +572,29 @@ test("确认后修订冲突时显示错误，重新加载后识别自定义流�
     assert.equal(calls.length, 7);
 });
 
-test("普通仓库自动探测未命中正式版和标签时保留分支接入路径", async (t) => {
+test("优先采用远端默认分支，保存实际引用", async (t) => {
+    const branch = { ...project, source: "BRANCH", refName: "dev/trunk" };
+    const calls = requests(t, [
+        [],
+        { commitSha: null },
+        { commitSha: null },
+        { ...candidate, source: "BRANCH", ref: "dev/trunk", assets: [] },
+        branch,
+        { items: [branch], total: 1, page: 1, pageSize: 20 },
+    ]);
+    const { state } = await form(Projects, {});
+    state.quickUrl.value = project.repository;
+    await state.connectRepository();
+    assert.match(calls[3][0], /source=DEFAULT_BRANCH/);
+    assert.equal(calls[4][2].source, "BRANCH");
+    assert.equal(calls[4][2].refName, "dev/trunk");
+});
+
+test("未公布远端默认分支时保留旧版分支接入路径", async (t) => {
     const branch = { ...project, source: "BRANCH", refName: "master" };
     const calls = requests(t, [
         [],
+        { commitSha: null },
         { commitSha: null },
         { commitSha: null },
         { commitSha: null },
@@ -587,20 +606,21 @@ test("普通仓库自动探测未命中正式版和标签时保留分支接入�
     state.quickUrl.value = project.repository;
     await state.connectRepository();
     assert.deepEqual(
-        calls.slice(1, 5).map(([url]) => {
+        calls.slice(1, 6).map(([url]) => {
             const query = new URL(url, "https://test.invalid").searchParams;
             return [query.get("source"), query.get("fallbackBranch")];
         }),
         [
             ["RELEASE", ""],
             ["LATEST_TAG", ""],
+            ["DEFAULT_BRANCH", ""],
             ["FALLBACK", "main"],
             ["FALLBACK", "master"],
         ],
     );
-    assert.equal(calls[5][2].source, "BRANCH");
-    assert.equal(calls[5][2].deploymentPolicy, "NATIVE_PREFERRED");
-    assert.equal(calls[5][2].refName, "master");
+    assert.equal(calls[6][2].source, "BRANCH");
+    assert.equal(calls[6][2].deploymentPolicy, "NATIVE_PREFERRED");
+    assert.equal(calls[6][2].refName, "master");
     assert.equal(state.quick.value, true);
 });
 
@@ -1501,7 +1521,7 @@ test("通用 Git 选择最高稳定标签，没有发行附件时不创建取件
     const origin = "https://git.example";
     const saved = {
         ...project,
-        repository: origin + "/org/service",
+        repository: origin + "/service.git",
         source: "LATEST_TAG",
     };
     const calls = requests(t, [
@@ -1522,6 +1542,8 @@ test("通用 Git 选择最高稳定标签，没有发行附件时不创建取件
     await state.connectRepository();
     assert.match(calls[2][0], /source=LATEST_TAG/);
     assert.equal(calls[3][2].source, "LATEST_TAG");
+    assert.equal(calls[3][2].name, "service");
+    assert.equal(calls[3][2].repository, saved.repository);
 });
 
 test("多个已同步目标等待明确选择，按实际芯片选择构建环境并冻结固件", async (t) => {
@@ -1563,4 +1585,64 @@ test("成品自动发布没有有效机型时不回退到固定机型", async (t
     assert.match(await render(), /没有已同步的有效机型/);
     await state.initialize({ packageId: "App", assetName: "app.spk" });
     assert.equal(calls.length, 3);
+});
+
+test("Compose 自动接入按 ARM64 设备写入 INFO，预备与归档只选同架构镜像", async (t) => {
+    const [policy, target, layout] = analysis();
+    const arm = "sha256:" + "b".repeat(64);
+    policy.environments[0].platform = "linux/amd64";
+    policy.environments.push({
+        name: "arm",
+        image: arm,
+        executor: "shell",
+        platform: "linux/arm64",
+    });
+    target.profiles = [{ ...inventoryArm, buildArchitecture: "armv8" }];
+    layout.buildLocations = [];
+    layout.containerAllowed = true;
+    layout.composeFiles = ["compose.yaml"];
+    layout.containers = [
+        {
+            file: "compose.yaml",
+            digest: "a".repeat(64),
+            service: "app",
+            image: "example/app@sha256:" + "c".repeat(64),
+            ports: ["5678:1234"],
+            volumes: [],
+            dependencies: [],
+            checks: [],
+        },
+    ];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        policy,
+        target,
+        layout,
+        enabled,
+    ]);
+    const { state } = await form(Automation, {
+        project: { ...tag, deploymentPolicy: "CONTAINER_ALLOWED" },
+        quick: true,
+    });
+    await state.load(true);
+    if (calls.at(-1)[0] !== setupPath) {
+        state.confirmed.value = true;
+        await state.initialize();
+    }
+    const [url, , body] = calls.at(-1);
+    assert.equal(url, setupPath, state.error.value);
+    assert.deepEqual(body.target, inventoryArm);
+    assert.match(body.recipe.packageInfo, /^arch="armv8"$/m);
+    assert.match(
+        body.recipe.packageInfo,
+        /^install_dep_packages="ContainerManager>=1432"$/m,
+    );
+    assert.deepEqual(
+        body.recipe.stages.map((step) => [step.executor, step.image]),
+        [
+            ["shell", arm],
+            ["compose", arm],
+        ],
+    );
 });

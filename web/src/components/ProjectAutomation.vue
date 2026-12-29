@@ -175,7 +175,7 @@ const targetMissing = computed(
 );
 const suggestedInfo = ref("");
 const info = computed(() =>
-    item.value?.tools?.length
+    item.value?.tools?.length || item.value?.compose
         ? writeInfoField(suggestedInfo.value, "arch", architecture.value)
         : suggestedInfo.value,
 );

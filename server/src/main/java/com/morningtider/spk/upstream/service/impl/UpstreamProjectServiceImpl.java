@@ -371,8 +371,19 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
             includePrereleases,
             assetSuffix);
         String branch = clean(draft.fallbackBranch());
+        if ("DEFAULT_BRANCH".equals(source) &&
+            (!ref.isEmpty() || !branch.isEmpty())) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
         UpstreamCandidateDto candidate;
         if (usesHttpsGit(repository, credential.isEmpty() ? null : credential)) {
+            if ("DEFAULT_BRANCH".equals(source)) {
+                httpsGit.validate(repository, "BRANCH", "HEAD");
+                return httpsGit.defaultBranch(repository,
+                    credential.isEmpty()
+                        ? null
+                        : gitCredentials.resolve(credential, repository));
+            }
             if ("TAG".equals(source) || "BRANCH".equals(source)) {
                 httpsGit.validate(repository, source, ref);
                 return httpsGit.lookup(repository,

@@ -257,3 +257,17 @@ test("新上游流水线与定时入口默认跟踪新版，已有每次触发�
     assert.equal(state.configuration.value.entries[0].newVersionOnly, false);
     assert.deepEqual(calls, []);
 });
+
+test("补全成品流程必须选择校验目标，只有旧修订中原有的空目标可沿用", async (t) => {
+    const { state, calls, render } = await editor(t, template(true), {
+        release: true,
+    });
+    await state.completeWorkflow();
+    await state.saveConfiguration();
+    assert.equal(state.selectedId.value, "verify");
+    assert.match(state.error.value, /选择校验目标/);
+    assert.match(await render(), /请选择校验目标/);
+    assert.deepEqual(calls, [[workflow + "/template", "GET"]]);
+    state.useConfiguration(template(true));
+    assert.match(await render(), /旧修订未指定校验目标/);
+});

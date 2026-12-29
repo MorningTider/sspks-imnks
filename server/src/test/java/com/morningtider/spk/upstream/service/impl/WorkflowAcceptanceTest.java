@@ -155,7 +155,7 @@ class WorkflowAcceptanceTest {
         ArrayNode steps = (ArrayNode) json.readTree("""
             [{"id":"draft","kind":"RESOURCE","value":"UPLOAD","after":[],
               "values":{"inputs":[{"name":"artifactId","type":"STRING","literal":"%s"}],"outputs":[]}},
-             {"id":"verify","kind":"VERIFY_SPK","value":"7.4-90080","after":["draft"]},
+             {"id":"verify","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["draft"]},
              {"id":"nas","kind":"DEVICE_ACCEPTANCE","name":"实机验证","after":["verify"],"input":"verify"},
              {"id":"approval","kind":"APPROVAL","after":["nas"]},
              {"id":"publish","kind":"PUBLISH","after":["approval"]}]
@@ -329,7 +329,7 @@ class WorkflowAcceptanceTest {
         graph.insert(0, duplicate);
         graph.insert(1,
             json.readTree("""
-                {"id":"verifyOther","kind":"VERIFY_SPK","value":"7.4-90080","after":["second"]}
+                {"id":"verifyOther","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["second"]}
                 """));
         graph.insert(2,
             json.readTree("""
@@ -380,7 +380,7 @@ class WorkflowAcceptanceTest {
             other.getId());
         graph.add(duplicate);
         graph.add(json.readTree("""
-                {"id":"verifyOther","kind":"VERIFY_SPK","value":"7.4-90080","after":["second"]}
+                {"id":"verifyOther","kind":"VERIFY_SPK","targetArchitecture":"geminilake","value":"7.4-90080","after":["second"]}
                 """));
         graph.add(json.readTree("""
                 {"id":"otherApproval","kind":"APPROVAL","after":["verifyOther"]}

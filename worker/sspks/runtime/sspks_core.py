@@ -19,7 +19,7 @@ from typing import BinaryIO
 
 
 INSTALL_DIR = Path(__file__).resolve().parents[2]
-REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?")
+REPOSITORY_PATH = re.compile(r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*/?")
 COMMIT = re.compile(r"[a-f0-9]{40}")
 IDENTIFIER = re.compile(r"[a-f0-9-]{36}")
 IMAGE_COMPONENT = r"[a-z0-9]+(?:[._-]+[a-z0-9]+)*"

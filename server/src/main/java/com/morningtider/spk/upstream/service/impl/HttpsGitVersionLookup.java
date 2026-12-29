@@ -5,6 +5,7 @@ import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.service.GitForgeCatalog;
 import jakarta.annotation.Resource;
 import java.io.File;
 import java.io.IOException;
@@ -80,6 +81,7 @@ public class HttpsGitVersionLookup {
         "Cargo.toml",
         "go.mod",
         "pom.xml",
+        "requirements.lock",
         "requirements.txt",
         "pyproject.toml",
         "build.gradle",
@@ -164,6 +166,9 @@ public class HttpsGitVersionLookup {
     @Resource
     private GithubUpstreamVersionService github;
 
+    @Resource
+    private GitForgeCatalog catalog;
+
     /**
      * 校验 Git 仓库地址和版本来源。
      *
@@ -185,14 +190,16 @@ public class HttpsGitVersionLookup {
             uri.getRawFragment() != null ||
             !uri
                 .getRawPath()
-                .matches("/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)+/?") ||
+                .matches("/[a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)*/?") ||
+            uri.getRawPath().replaceFirst("/$", "").endsWith("/.git") ||
+            Arrays.asList(uri.getRawPath().split("/")).contains("..") ||
             !uri.normalize().equals(uri) ||
             uri.getPort() == 0 ||
             uri.getPort() > 65535 ||
             !("BRANCH".equals(source) ||
                 "TAG".equals(source) ||
                 "RELEASE".equals(source)) ||
-            !ref.matches("[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,254}") ||
+            !ref.matches("[a-zA-Z0-9_][a-zA-Z0-9_./+-]{0,254}") ||
             ref.contains("..") ||
             ref.contains("//") ||
             ref.endsWith("/") ||
@@ -211,6 +218,10 @@ public class HttpsGitVersionLookup {
                 .toList()
                 .contains(origin)) {
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_ORIGIN_DENIED);
+        }
+        if (uri.getRawPath().matches("/[^/]+/?") &&
+            !"GIT".equals(catalog.resolve(origin).provider())) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_INVALID);
         }
     }
 
@@ -294,15 +305,58 @@ public class HttpsGitVersionLookup {
         validate(repository, source, ref);
         String fullRef =
             ("BRANCH".equals(source) ? "refs/heads/" : "refs/tags/") + ref;
+        String output = remoteReferences(repository,
+            access,
+            fullRef,
+            fullRef + "^{}");
+        if (output.isEmpty()) return new UpstreamCandidateDto(source,
+            null,
+            null);
+        String sha = readRef(output, fullRef + "^{}");
+        if (sha == null) sha = readRef(output, fullRef);
+        if (sha == null) throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        return new UpstreamCandidateDto(source, ref, sha);
+    }
+
+    /** 从同一份远端 HEAD 响应取得真实分支和提交，不跟随未来的默认分支变动。 */
+    UpstreamCandidateDto defaultBranch(String repository,
+        GitRepositoryAccessDto access) {
+        validate(repository, "BRANCH", "HEAD");
+        return parseHead(repository,
+            remoteReferences(repository, access, "HEAD"));
+    }
+
+    UpstreamCandidateDto parseHead(String repository, String output) {
+        String prefix = "ref: refs/heads/";
+        String suffix = "\tHEAD";
+        String branch = output
+            .lines()
+            .filter(line -> line.startsWith(prefix) && line.endsWith(suffix))
+            .map(line ->
+                line.substring(prefix.length(), line.length() - suffix.length()))
+            .findFirst()
+            .orElse(null);
+        if (branch == null) return new UpstreamCandidateDto("BRANCH",
+            null,
+            null);
+        validate(repository, "BRANCH", branch);
+        String sha = readRef(output, "HEAD");
+        if (sha == null) throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        return new UpstreamCandidateDto("BRANCH", branch, sha);
+    }
+
+    private String remoteReferences(String repository,
+        GitRepositoryAccessDto access,
+        String... refs) {
         ProcessBuilder command = new ProcessBuilder(GIT,
             "-c",
             "http.followRedirects=false",
             "ls-remote",
+            "--symref",
             "--exit-code",
             "--",
-            repository,
-            fullRef,
-            fullRef + "^{}");
+            repository);
+        command.command().addAll(List.of(refs));
         command.directory(new File("/"));
         command.redirectError(ProcessBuilder.Redirect.DISCARD);
         configure(command, access);
@@ -312,22 +366,10 @@ public class HttpsGitVersionLookup {
             if (!process.waitFor(12, TimeUnit.SECONDS)) {
                 throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
             }
-            if (process.exitValue() == 2) {
-                return new UpstreamCandidateDto(source, null, null);
-            }
-            if (process.exitValue() != 0) {
-                throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
-            }
-            String output = new String(process.getInputStream().readNBytes(4096),
+            if (process.exitValue() == 2) return "";
+            if (process.exitValue() != 0) throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+            return new String(process.getInputStream().readNBytes(4096),
                 StandardCharsets.UTF_8);
-            String sha = readRef(output, fullRef + "^{}");
-            if (sha == null) {
-                sha = readRef(output, fullRef);
-            }
-            if (sha == null) {
-                throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
-            }
-            return new UpstreamCandidateDto(source, ref, sha);
         } catch (IOException exception) {
             throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
         } catch (InterruptedException exception) {

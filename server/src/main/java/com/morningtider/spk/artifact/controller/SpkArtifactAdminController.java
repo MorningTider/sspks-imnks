@@ -5,6 +5,7 @@ import com.morningtider.spk.artifact.dto.SpkUploadFailure;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkDownloadService;
 import com.morningtider.spk.artifact.service.SpkUploadHistoryService;
+import com.morningtider.spk.artifact.vo.PublicationTargetVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactPageVo;
 import com.morningtider.spk.artifact.vo.SpkArtifactVo;
 import com.morningtider.spk.artifact.vo.SpkCompatibilityVo;
@@ -354,11 +355,19 @@ public class SpkArtifactAdminController {
      *
      * @param id 待发布的安装包记录标识
      * @param principal 当前登录管理员
+     * @param target 手动发布 noarch 时选择的依赖检查设备
      * @return 发布成功的响应
      */
     @PostMapping("/{id}/publish")
-    public Result<Void> publish(@PathVariable String id, Principal principal) {
-        packages.state(id, "PUBLISHED", principal.getName());
+    public Result<Void> publish(@PathVariable String id,
+        @RequestBody(required = false) PublicationTargetVo target,
+        Principal principal) {
+        if (target == null) packages.state(id,
+            "PUBLISHED",
+            principal.getName());
+        else packages.publishForTarget(id,
+            PublicationTargetVo.toDto(target),
+            principal.getName());
         return ResultUtils.success();
     }
 

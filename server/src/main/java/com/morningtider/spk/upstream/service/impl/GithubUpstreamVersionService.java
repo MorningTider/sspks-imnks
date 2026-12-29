@@ -195,12 +195,32 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         String fallbackBranch,
         boolean includePrereleases,
         String githubCredentialId) {
-        validate(repository, source, ref, fallbackBranch);
+        // DEFAULT_BRANCH 仅用于预览，不作为动态分支写入项目。
+        boolean defaultBranch = "DEFAULT_BRANCH".equals(source);
+        validate(repository,
+            defaultBranch ? "RELEASE" : source,
+            ref,
+            fallbackBranch);
         GitRepositoryAccessDto auth = access(githubCredentialId);
         Matcher address = REPOSITORY.matcher(repository.strip());
         address.matches();
         String owner = address.group(1);
         String repo = address.group(2).replaceFirst("[.]git$", "");
+        if (defaultBranch) {
+            JsonNode project = get(auth, "/repos/{owner}/{repo}", owner, repo);
+            String branch =
+                project == null
+                    ? ""
+                    : project.path("default_branch").asText("");
+            if (branch.isBlank()) return new UpstreamCandidateDto("BRANCH",
+                null,
+                null);
+            requireRef(branch);
+            String sha = resolveIfPresent(auth, owner, repo, "heads", branch);
+            return new UpstreamCandidateDto("BRANCH",
+                sha == null ? null : branch,
+                sha);
+        }
         return switch (source) {
             case "RELEASE" -> release(auth,
                 owner,

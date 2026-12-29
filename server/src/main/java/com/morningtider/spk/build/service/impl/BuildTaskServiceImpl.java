@@ -22,6 +22,7 @@ import com.morningtider.spk.build.dto.BuildAttemptPhaseDetailDto;
 import com.morningtider.spk.build.dto.BuildAttemptPhaseDto;
 import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildClaimTimingDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
@@ -35,6 +36,7 @@ import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
+import com.morningtider.spk.build.dto.BuildTestReportDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -916,6 +918,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public BuildProgressDto progress(String id) {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         if (task == null) {
@@ -934,25 +937,40 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 ? buildTaskMapper.liveOutput(id, task.getLeaseId())
                 : null;
         String phase = current == null ? null : current.phase();
+        boolean packageOnly =
+            task.getPipelineRevisionId() != null &&
+            pipelineMapper.findTaskArchive(id,
+                BuildClaimDto.APPLICATION_INPUT) != null;
+        List<BuildPipelineStageDto> stages =
+            task.getPipelineRevisionId() == null || packageOnly
+                ? List.of()
+                : pipelineMapper.findStages(task.getPipelineRevisionId());
         String name = null;
-        if (phase != null &&
-            phase.startsWith(STEP_PREFIX) &&
-            task.getPipelineRevisionId() != null) {
-            int position =
-                Integer.parseInt(phase.substring(STEP_PREFIX.length())) - 1;
-            List<BuildPipelineStageDto> stages = pipelineMapper.findStages(task.getPipelineRevisionId());
-            if (position < stages.size()) {
-                name = stages.get(position).name();
-            }
+        List<String> tests = new ArrayList<>();
+        for (int i = 0; i < stages.size(); i++) {
+            String key = STEP_PREFIX + (i + 1);
+            BuildPipelineStageDto step = stages.get(i);
+            if (key.equals(phase)) name = step.name();
+            if ("test-shell".equals(step.executor())) tests.add(key);
         }
+        BuildClaimTimingDto claim =
+            task.getLeaseId() == null
+                ? null
+                : buildTaskMapper.claimTiming(id,
+                      WorkerLease.token(task.getLeaseId()));
+        BuildTestReportDto report = BuildProjectTests.report(task,
+            tests,
+            packageOnly,
+            phase,
+            claim,
+            tests.isEmpty() ? List.of() : buildTaskMapper.listPhases(id),
+            BUILD_PHASES);
         return new BuildProgressDto(BuildTaskDto.from(task),
             phase,
             name,
             current == null ? null : current.logTail(),
-            task.getLeaseId() == null
-                ? null
-                : buildTaskMapper.claimTiming(id,
-                      WorkerLease.token(task.getLeaseId())));
+            claim,
+            report);
     }
 
     @Override

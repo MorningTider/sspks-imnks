@@ -207,15 +207,16 @@ async function connectRepository() {
         const architecture =
             mode === "release" ? "auto" : quickArchitecture.value;
         const match =
-            /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?\/(?:[a-zA-Z0-9_.-]+\/)*([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
+            /^https:\/\/[a-zA-Z0-9.-]+(?::[0-9]{1,5})?\/(?:(?:[a-zA-Z0-9_.-]+\/)*([a-zA-Z0-9_][a-zA-Z0-9_.-]*)\/)?([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,109})$/.exec(
                 identity,
             );
-        if (!match)
-            throw new Error(
-                "请填写公开 Git 仓库的 HTTPS 地址，包括组织和仓库名。",
-            );
+        if (!match) throw new Error("请填写公开 Git 仓库的完整 HTTPS 地址。");
         const origin = new URL(repo).origin;
         const generic = protocolOf(origin) === "GIT";
+        if (!generic && !match[1])
+            throw new Error(
+                "请填写包含组织和仓库名的 HTTPS 地址。只有已授权的通用 Git 支持单层路径。",
+            );
         if (mode === "release" && generic)
             throw new Error(
                 "通用 Git 只提供标签和分支。如站点支持发行 API，请先选择对应的来源协议。",
@@ -289,13 +290,15 @@ async function connectRepository() {
                     : await probe("LATEST_TAG");
             source = "LATEST_TAG";
             if (!tag?.commitSha) {
-                const branch = await probe("FALLBACK", "main");
-                const latest = branch?.commitSha
-                    ? branch
-                    : await probe("FALLBACK", "master");
+                let latest = await probe("DEFAULT_BRANCH");
+                // 旧 Git 服务可能没有返回 HEAD 对应的分支名。
+                if (!latest?.commitSha)
+                    latest = await probe("FALLBACK", "main");
+                if (!latest?.commitSha)
+                    latest = await probe("FALLBACK", "master");
                 if (!latest?.commitSha || !latest.ref)
                     throw new Error(
-                        "没有可构建的正式版本、稳定标签、main 或 master 分支。",
+                        "未找到可构建的发行版、稳定标签或默认分支。请手动指定分支。",
                     );
                 source = latest.source;
                 if (source === "BRANCH") refName = latest.ref;
@@ -314,7 +317,7 @@ async function connectRepository() {
                 deploymentPolicy: "NATIVE_PREFERRED",
                 packageMetadata: {
                     ...emptyPackageMetadata(),
-                    developer: match[1],
+                    developer: match[1] ?? "",
                     developerUrl: repo,
                 },
             }),
@@ -1179,8 +1182,10 @@ onMounted(loadCredentials);
             <details>
                 <summary>自动接入会做什么？</summary>
                 <p>
-                    平台依次查找正式 Release、稳定标签、main 和 master
-                    分支。根据源码和目标架构匹配构建工具、依赖和流水线。遇到成品
+                    平台依次查找正式
+                    Release、稳定标签和远端默认分支。若服务未返回默认分支，再尝试
+                    main 和
+                    master。根据源码和目标架构匹配构建工具、依赖和流水线。遇到成品
                     SPK、自定义脚本或多种可选方案时，先核对再启用。
                 </p>
                 <p>
