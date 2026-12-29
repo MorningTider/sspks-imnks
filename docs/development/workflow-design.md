@@ -316,3 +316,22 @@ Path(os.environ["SPK_OUTPUTS"]).write_text(json.dumps(outputs), encoding="utf-8"
 - [自动工具链流转测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/AutomaticToolchainFlowTest.java)覆盖版本兼容复用、变更派生、歧义、手动锁及 Worker 接收的实际步骤。[构建节点测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowBuildsTest.java)用于核对构建提交和输出。
 - [恢复规则测试](../../server/src/test/java/com/morningtider/spk/upstream/component/WorkflowRecoveryTest.java)覆盖补试间隔、次数与禁止重放的副作用。
 - [自动验证测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowVerificationTest.java)和[设备验收测试](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowAcceptanceTest.java)覆盖证据失效、不同草稿隔离、多架构部分失败和取消。设备测试使用隔离替身，真实 DSM 行为仍需现场验收。
+
+### 在空库验证持续更新和人工审批
+
+使用 JDK 21 和[开发环境中的 Python 3.12](architecture.md#构建和测试)，从仓库根目录运行以下命令。验收工具需要支持安全解包的 Python 归档接口。
+
+```sh
+cd server
+mvn -Dplatform.local-build.python="$(command -v python3.12)" \
+    -Dtest=DsmPublishingFlowTest#scheduledSourceUpdateRequiresVerificationAndManualApproval test
+```
+
+用例在临时 SQLite 中创建三个合成项目。每个项目先按日历记录 `v1.0.0`，再用 `MANUAL` 和 `startNow: false` 启用源码构建。测试推进到下一次检查时间，让上游返回 `v1.1.0` 和新提交，检查两阶段任务使用同一版本 `1.1.0-1`，组包引用本次应用归档的摘要。
+
+| 验收要求 | 预期结果 |
+| --- | --- |
+| 两个工作目录不同的项目只强制检查归档 | 归档检查通过，未提供启动入口的进程检查标记为 `UNCOVERED`。草稿等待人工决定，审批后才执行发布。套件源出现新版本，下载字节与回传的 SPK 一致 |
+| 第三个项目强制检查进程 | 缺少启动入口使验收失败，审批和发布节点未执行。强行提交审批返回 HTTP 409，套件源不展示该草稿，下载接口返回 HTTP 404 |
+
+等待审批、发布完成或验收失败后再次检查相同标签，调度记录均指向原运行。每个项目只产生一项应用构建和一项组包任务，成功时仅有一条发布记录。测试模拟上游 HTTP 响应和 Worker 构建产物，调用真实的[验收工具](../../worker/sspks_acceptance.py)做静态检查，通过 MockMvc 验证领取、回传、审批及套件源响应。整个过程无需生产项目、Docker 或 NAS，未覆盖应用启动和实机升级。

@@ -57,10 +57,10 @@ esac
                         SPK_UPGRADE_DATA_ROOT=str(self.work))
         self.app = app
 
-    def spk(self, name, root, scripts):
+    def spk(self, name, root, scripts, package="unknown-example"):
         version = (root / "version").read_text()
         info = self.work / "INFO"
-        info.write_text(f'package="unknown-example"\nversion="{version}"\narch="x86_64"\nadminport="18901"\n')
+        info.write_text(f'package="{package}"\nversion="{version}"\narch="x86_64"\nadminport="18901"\n')
         payload = self.work / "package.tgz"
         with tarfile.open(payload, "w:gz") as tar:
             for item in sorted(root.iterdir()):
@@ -70,6 +70,14 @@ esac
             for item in (info, payload, scripts):
                 tar.add(item, arcname="scripts" if item == scripts else item.name)
         return artifact, hashlib.sha256(artifact.read_bytes()).hexdigest()
+
+    def repack_pair(self, package="unknown-example"):
+        old, digest = self.spk("old", self.app.previous, self.app.old_scripts, package)
+        self.artifact, self.digest = self.spk("new", self.app.target, self.app.scripts, package)
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE spk_artifacts SET package_id=?, sha256=?, size_bytes=? WHERE id='old'",
+                       (package, digest, old.stat().st_size))
+            db.commit()
 
     def verify(self, config, *args, code=0):
         output, spec = self.work / "report", self.work / "policy"
@@ -218,8 +226,7 @@ echo "$SPK_DATA_DIR/catalog.db"
         self.assertEqual("FAILED", states["coverage"])
         self.assertNotIn("PASSED", [states.get("upgrade"), states.get("restart")])
 
-    @integration
-    def test_candidate_hooks_run_in_their_own_container_before_upgrade(self):
+    def prepare_candidate(self):
         app = self.app
         app.configure_candidate()
         fixture.executable(app.target / "service", "#!/usr/local/bin/python3 -B\n" +
@@ -229,12 +236,106 @@ echo "$SPK_DATA_DIR/catalog.db"
             script.write("touch /tmp/uninstalled\n")
         with (app.scripts / "preupgrade").open("a") as script:
             script.write("test ! -e /tmp/uninstalled\n")
+
+    @integration
+    def test_candidate_hooks_run_in_their_own_container_before_upgrade(self):
+        self.prepare_candidate()
+        app = self.app
         self.artifact, self.digest = self.spk("lifecycle", app.target, app.scripts)
         result = self.verify(dict(self.plan, required=["uninstall", "files", "business"]))
         self.assertEqual("CROSS", result["scope"])
         self.assertEqual("PASSED", result["status"], result["checks"])
         passed = {item["id"] for item in result["checks"] if item["status"] == "PASSED"}
         self.assertTrue({"install", "uninstall", "process", "files", "business", "upgrade", "restart"} <= passed)
+
+    def verify_controlled_service(self, *, code=0):
+        self.repack_pair("standalone-service")
+        self.plan.pop("entrypoint")
+        self.plan.update(port=19027, dataPaths=["state/inbox", "config/app.ini"],
+                         required=["install", "uninstall", "upgrade", "restart", "files", "sqlite", "backup", "business"])
+        self.plan["checks"].append(dict(self.plan["checks"][1], id="reread", phase="RESTART"))
+        return self.verify(self.plan, code=code)
+
+    @integration
+    def test_control_script_preserves_old_and_new_rows_and_recovers_original(self):
+        self.prepare_candidate()
+        result = self.verify_controlled_service()
+        self.assertEqual(("standalone-service", "CROSS", "1-1", "2-1", "PASSED"),
+                         tuple(result[k] for k in ("packageId", "scope", "previousVersion", "version", "status")))
+        passed = {row["id"] for row in result["checks"] if row["status"] == "PASSED"}
+        self.assertTrue(set(self.plan["required"]) <= passed)
+        self.assertTrue({"process", "tcp", "http", "api.seed", "api.read", "api.second", "api.check",
+                         "api.reread", "api.recover"} <= passed)
+
+    @integration
+    def test_candidate_redirect_is_not_ready_and_blocks_uninstall(self):
+        self.prepare_candidate()
+        self.plan.update(healthPath="/readiness", startupSeconds=5)
+        result = self.verify_controlled_service(code=2)
+        rows = {row["id"]: row for row in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("FAILED", rows["install"]["status"])
+        self.assertIn("首次启动", rows["install"]["detail"])
+        self.assertNotIn("not-for-report", json.dumps(result))
+        self.assertEqual("SKIPPED", rows["uninstall"]["status"])
+        self.assertNotIn("upgrade", rows)
+
+    @integration
+    def test_failed_first_stop_blocks_uninstall_and_upgrade(self):
+        self.prepare_candidate()
+        script = self.app.scripts / "start-stop-status"
+        script.write_text(script.read_text().replace("set -eu\n", 'set -eu\ntest "$1" != stop\n'))
+        result = self.verify_controlled_service(code=2)
+        rows = {row["id"]: row for row in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("FAILED", rows["install"]["status"])
+        self.assertIn("首次停止", rows["install"]["detail"])
+        self.assertEqual("SKIPPED", rows["uninstall"]["status"])
+        self.assertNotIn("upgrade", rows)
+
+    @integration
+    def test_lost_data_directory_blocks_upgrade_despite_working_api(self):
+        self.prepare_candidate()
+        with (self.app.scripts / "postupgrade").open("a") as script:
+            script.write('mv "$SYNOPKG_PKGVAR/state/inbox" "$SYNOPKG_PKGVAR/state/misplaced"\n')
+            script.write('mkdir "$SYNOPKG_PKGVAR/state/inbox"\n')
+        result = self.verify_controlled_service(code=2)
+        states = {row["id"]: row["status"] for row in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        for key in ("install", "uninstall", "api.seed", "api.read", "api.second"):
+            self.assertEqual("PASSED", states[key], key)
+        self.assertEqual("FAILED", states["files"])
+        for key in ("upgrade", "restart", "api.reread", "api.recover", "backup"):
+            self.assertEqual("SKIPPED", states[key], key)
+
+    @integration
+    def test_uninstall_protection_blocks_upgrade_without_retry(self):
+        self.prepare_candidate()
+        self.plan["retries"] = 1
+        with (self.app.scripts / "preuninst").open("a") as script:
+            script.write("echo private-content >&2\nexit 1\n")
+        result = self.verify_controlled_service(code=2)
+        rows = {row["id"]: row for row in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("PASSED", rows["install"]["status"])
+        self.assertEqual("FAILED", rows["uninstall"]["status"])
+        self.assertIn("卸载前脚本", rows["uninstall"]["detail"])
+        self.assertNotIn("private-content", json.dumps(result))
+        self.assertNotIn("重新创建隔离环境", "".join(result["diagnostics"]))
+        self.assertNotIn("upgrade", rows)
+
+    @integration
+    def test_uninstall_leaving_background_process_blocks_upgrade(self):
+        self.prepare_candidate()
+        with (self.app.scripts / "postuninst").open("a") as script:
+            script.write("sleep 60 &\n")
+        result = self.verify_controlled_service(code=2)
+        rows = {row["id"]: row for row in result["checks"]}
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("PASSED", rows["install"]["status"])
+        self.assertEqual("FAILED", rows["uninstall"]["status"])
+        self.assertIn("卸载后脚本", rows["uninstall"]["detail"])
+        self.assertNotIn("upgrade", rows)
 
     @integration
     def test_zero_config_runs_discovered_service_and_health(self):
@@ -261,11 +362,7 @@ echo "$SPK_DATA_DIR/catalog.db"
                 service = service.replace('"title":title', '"title":"wrong-value"')
             fixture.executable(root / "service", "#!/usr/local/bin/python3 -B\n" + service)
             (root / "openapi.json").write_text(json.dumps(automatic.resource_document()))
-        old, digest = self.spk("old", app.previous, app.old_scripts)
-        self.artifact, self.digest = self.spk("new", app.target, app.scripts)
-        with closing(sqlite3.connect(self.db)) as db:
-            db.execute("UPDATE spk_artifacts SET sha256=?, size_bytes=?", (digest, old.stat().st_size))
-            db.commit()
+        self.repack_pair()
 
     @integration
     def test_unregistered_service_writes_and_recovers_without_a_saved_plan(self):

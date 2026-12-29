@@ -136,6 +136,11 @@ test("示例清单均可预览，未确认前不写入", async (t) => {
         "utf8",
     );
     await state.preview();
-    assert.equal(state.rows.value.length, 6);
+    assert.equal(state.rows.value.length, 2);
+    for (const row of state.rows.value)
+        assert.equal(
+            new URL(row.draft.repository).hostname.endsWith(".example.org"),
+            true,
+        );
     assert.deepEqual(calls, [[path, "GET", undefined]]);
 });

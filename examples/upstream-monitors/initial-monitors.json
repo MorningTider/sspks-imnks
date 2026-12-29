@@ -1,8 +1,4 @@
 [
-    { "name": "Czkawka", "repository": "https://github.com/qarmin/czkawka", "source": "RELEASE", "minute": 3 },
-    { "name": "BentoPDF", "repository": "https://github.com/alam00000/bentopdf", "source": "RELEASE", "minute": 13 },
-    { "name": "Paperless-ngx", "repository": "https://github.com/paperless-ngx/paperless-ngx", "source": "RELEASE", "minute": 23 },
-    { "name": "changedetection.io", "repository": "https://github.com/dgtlmoon/changedetection.io", "source": "RELEASE", "minute": 33 },
-    { "name": "Firefly III", "repository": "https://github.com/firefly-iii/firefly-iii", "source": "RELEASE", "minute": 43 },
-    { "name": "Mealie", "repository": "https://github.com/mealie-recipes/mealie", "source": "RELEASE", "minute": 53 }
+    { "name": "示例发布", "repository": "https://github.example.org/team/service", "source": "LATEST_TAG", "minute": 8 },
+    { "name": "示例分支", "repository": "https://git.example.org/team/application", "source": "BRANCH", "prefix": "main", "minute": 38 }
 ]

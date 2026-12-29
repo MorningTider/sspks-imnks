@@ -1,0 +1,4 @@
+[package]
+name = "stack-smoke"
+version = "1.0.0"
+edition = "2021"

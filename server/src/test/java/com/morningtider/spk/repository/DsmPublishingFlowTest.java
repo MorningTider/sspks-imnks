@@ -107,6 +107,8 @@ import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
 import com.morningtider.spk.upstream.service.impl.UpstreamAnalysisServiceImpl;
 import com.morningtider.spk.upstream.service.impl.UpstreamAssetImportServiceImpl;
+import com.morningtider.spk.verification.dto.VerificationDto.Report;
+import com.morningtider.spk.verification.service.VerificationService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.Cookie;
 import java.awt.image.BufferedImage;
@@ -155,6 +157,8 @@ import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mockito;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -254,6 +258,9 @@ class DsmPublishingFlowTest {
     private UpstreamWorkflowService workflowService;
 
     @Resource
+    private VerificationService verificationService;
+
+    @Resource
     private WorkflowNotificationService workflowNotifications;
 
     @Resource
@@ -328,6 +335,8 @@ class DsmPublishingFlowTest {
             () -> "jdbc:sqlite:" + directory.resolve("test.db"));
         registry.add("platform.storage", () ->
             directory.resolve("artifacts").toString());
+        registry.add("platform.local-build.state-directory", () ->
+            directory.resolve("acceptance").toString());
         registry.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
             directory.resolve("dependency-archives").toString());
         registry.add("SPK_BUILD_IMAGE_ARCHIVES", () ->
@@ -11372,6 +11381,268 @@ class DsmPublishingFlowTest {
         }
     }
 
+    /**
+     * 仅模拟上游响应和 Worker 的构建产物。使用真实验收工具核对归档，
+     * 并验证同一份缺少启动入口的样本在要求进程检查时会被挡在审批之前。
+     */
+    @ParameterizedTest
+    @CsvSource({
+        "release-alpha,.,archive",
+        "release-beta,src/cli,archive",
+        "release-gamma,services/api,process",
+    })
+    @Transactional
+    void scheduledSourceUpdateRequiresVerificationAndManualApproval(String packageId,
+        String workDirectory,
+        String required) throws Exception {
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        String project = createMonitor("""
+            {"name":"%s","repository":"https://github.com/example/%s",
+             "source":"RELEASE","prefix":"","assetPattern":"","minute":17}
+            """.formatted(packageId, packageId));
+        String workflow =
+            "/api/admin/upstream/projects/" + project + "/workflow";
+        String api = "https://api.github.com/repos/example/" + packageId;
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer upstream = MockRestServiceServer.bindTo(builder).build();
+        String previous = "a".repeat(40);
+        String commit = "b".repeat(40);
+        expectRelease(upstream, api, "v1.0.0", previous);
+        expectRelease(upstream, api, "v1.1.0", commit);
+        upstream.expect(requestTo(api + "/releases/tags/v1.1.0")).andRespond(withSuccess("""
+                {"tag_name":"v1.1.0","body":"合成更新"}
+                """,
+                MediaType.APPLICATION_JSON));
+        expectRelease(upstream, api, "v1.1.0", commit);
+        boolean blocked = "process".equals(required);
+        if (!blocked) expectRelease(upstream, api, "v1.1.0", commit);
+        byte[] payload = packagePayload(false, "1.1.0-1");
+        Path archives = Files.createDirectory(directory.resolve("dependency-archives"));
+        Object client = ReflectionTestUtils.getField(github, "client");
+        Object tool = ReflectionTestUtils.getField(verificationService, "tool");
+        Object toolsDirectory = ReflectionTestUtils.getField(tool,
+            "toolsDirectory");
+        try {
+            ReflectionTestUtils.setField(github, "client", builder.build());
+            ReflectionTestUtils.setField(tool,
+                "toolsDirectory",
+                Path.of("../worker").toRealPath());
+            UpstreamWorkflowDto monitor = workflowService.configuration(project);
+            workflowService.dispatchCalendarSchedules(monitor.calendar().nextCheckAt());
+            workflowService.executeNext();
+            assertEquals("SUCCEEDED",
+                workflowService.recent(project).getFirst().state());
+            assertEquals("v1.0.0",
+                workflowService.recent(project).getFirst().ref());
+            JsonNode recipe = objectMapper.readTree(SOURCE_MONITOR_RECIPE.replace("source-monitor",
+                    packageId).replace("4.10.3.0", "1.0.0"));
+            ObjectNode stage = (ObjectNode) recipe.at("/stages/0");
+            stage
+                .put("workDirectory", workDirectory)
+                .put("command",
+                    "mkdir dist && echo $SPK_PACKAGE_VERSION > dist/VERSION");
+            mvc.perform(authenticatedPost(workflow + "/initialize", session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""
+                        {"commitSha":"%s","expectedRevision":"%s","startNow":false,
+                         "approvalMode":"MANUAL","recipe":%s}
+                        """.formatted(previous, monitor.revision(), recipe)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.scheduled").value(true));
+            verificationService.save(project,
+                0,
+                objectMapper.readTree("""
+                    {"mode":"AUTO","required":["%s"]}
+                    """.formatted(required)),
+                "admin");
+            assertEquals(1, workflowService.recent(project).size());
+
+            workflowService.dispatchCalendarSchedules(workflowService.configuration(project).calendar().nextCheckAt());
+            UpstreamWorkflowDto.RunSummary run = workflowService
+                .history(project, "", "", "CRON", "", 1, 10)
+                .items()
+                .getFirst();
+            assertEquals("发现新版本", run.triggerReason());
+            assertEquals("v1.1.0", run.ref());
+            assertEquals(previous, run.previousCommitSha());
+            assertEquals(commit, run.commitSha());
+            byte[] spk = finishMonitoredBuild(project,
+                run,
+                workDirectory,
+                payload);
+            UpstreamWorkflowDto.Run candidate = workflowService.readRun(project,
+                run.id());
+            String id = candidate.nodes().get(2).artifactId();
+            String decision =
+                workflow +
+                "/runs/" +
+                run.id() +
+                "/nodes/" +
+                candidate.nodes().get(4).id() +
+                "/decision";
+            String download = "/downloads/" + id + ".spk";
+            String catalog = "$.packages[?(@.package == '" + packageId + "')]";
+            assertEquals("DRAFT", packageStore.find(id, false).getState());
+            mvc.perform(get(download)).andExpect(status().isNotFound());
+            mvc.perform(dsmQuery()).andExpect(jsonPath(catalog).isEmpty());
+            Report report = verificationService
+                .read(project)
+                .reports()
+                .getFirst();
+            assertEquals(id, report.artifactId());
+            assertEquals(run.id(), report.runId());
+            assertNotNull(report.report(),
+                report.message() + " 请确认验收工具使用 Python 3.12。");
+            assertEquals(packageId, report.report().packageId());
+            assertEquals("1.1.0-1", report.report().version());
+            assertEquals(DigestUtils.sha256Hex(spk), report.report().sha256());
+            assertEquals("STATIC", report.report().scope());
+            assertTrue(report
+                    .report()
+                    .checks()
+                    .stream()
+                    .anyMatch(item ->
+                            item.id().equals("archive") &&
+                            item.status().equals("PASSED")));
+            assertTrue(report
+                    .report()
+                    .checks()
+                    .stream()
+                    .anyMatch(item ->
+                            item.id().equals("process") &&
+                            item.status().equals("UNCOVERED")));
+            if (blocked) {
+                assertEquals("FAILED", report.status());
+                assertTrue(report
+                        .report()
+                        .checks()
+                        .stream()
+                        .anyMatch(item ->
+                                item.id().equals("coverage") &&
+                                item.status().equals("FAILED")));
+                assertEquals("FAILED", candidate.state());
+                assertEquals("FAILED", candidate.nodes().get(3).state());
+                assertEquals(0, candidate.nodes().get(4).attempts());
+                assertEquals(0, candidate.nodes().get(5).attempts());
+            } else {
+                assertEquals("UNCOVERED", report.status());
+                assertEquals("SUCCEEDED", candidate.nodes().get(3).state());
+                assertEquals("WAITING", candidate.nodes().get(4).state());
+                assertEquals("WAITING", candidate.state());
+                workflowService.dispatchCalendarSchedules(workflowService
+                        .configuration(project)
+                        .calendar()
+                        .nextCheckAt());
+                assertEquals(2, workflowService.recent(project).size());
+                mvc.perform(authenticatedPost(decision, session, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"approved":true,"note":"已确认此样本仅要求归档检查"}
+                            """)).andExpect(status().isOk());
+                assertEquals("APPROVED",
+                    packageStore.find(id, false).getState());
+                mvc.perform(get(download)).andExpect(status().isNotFound());
+                workflowService.executeNext();
+                assertEquals("SUCCEEDED",
+                    workflowService.readRun(project, run.id()).state());
+                mvc.perform(get(download))
+                    .andExpect(status().isOk())
+                    .andExpect(content().bytes(spk));
+                mvc.perform(dsmQuery()).andExpect(jsonPath(catalog + ".version").value(contains("1.1.0-1")));
+            }
+            mvc.perform(authenticatedPost(decision, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"approved\":true}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("0030050"));
+            workflowService.dispatchCalendarSchedules(workflowService.configuration(project).calendar().nextCheckAt());
+            workflowService.executeNext();
+            assertEquals(2, workflowService.recent(project).size());
+            List<UpstreamWorkflowDto.ScheduleCheck> skipped = workflowService
+                .scheduleHistory(project, "", "", "SKIPPED", 1, 10)
+                .items();
+            assertEquals(blocked ? 1 : 2, skipped.size());
+            assertTrue(skipped
+                    .stream()
+                    .allMatch(check -> run.id().equals(check.runId())));
+            assertEquals(2,
+                jdbcTemplate.queryForObject("SELECT count(*) FROM spk_build_tasks WHERE project_id=?",
+                    Integer.class,
+                    project));
+            assertEquals(blocked ? "DRAFT" : "PUBLISHED",
+                packageStore.find(id, false).getState());
+            assertEquals(blocked ? 0 : 1,
+                jdbcTemplate.queryForObject("SELECT count(*) FROM spk_publication_events WHERE artifact_id=? AND new_state='PUBLISHED'",
+                    Integer.class,
+                    id));
+            if (blocked) {
+                mvc.perform(get(download)).andExpect(status().isNotFound());
+                mvc.perform(dsmQuery()).andExpect(jsonPath(catalog).isEmpty());
+            }
+            upstream.verify();
+        } finally {
+            ReflectionTestUtils.setField(github, "client", client);
+            ReflectionTestUtils.setField(tool,
+                "toolsDirectory",
+                toolsDirectory);
+            Files.deleteIfExists(archives.resolve(DigestUtils.sha256Hex(payload) + ".tar.gz"));
+            Files.delete(archives);
+        }
+    }
+
+    private void expectRelease(MockRestServiceServer upstream,
+        String api,
+        String tag,
+        String commit) {
+        upstream
+            .expect(requestTo(api + "/releases/latest"))
+            .andRespond(withSuccess("{\"tag_name\":\"" + tag + "\"}",
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(api + "/git/ref/tags/" + tag))
+            .andRespond(withSuccess(gitRef(commit), MediaType.APPLICATION_JSON));
+    }
+
+    private byte[] finishMonitoredBuild(String project,
+        UpstreamWorkflowDto.RunSummary run,
+        String workDirectory,
+        byte[] payload) throws Exception {
+        workflowService.executeNext();
+        prioritizeMatrixJobs(project);
+        BuildClaimVo build = claimSplitTask();
+        assertEquals(project, build.task().projectId());
+        assertEquals(run.commitSha(), build.task().commitSha());
+        assertEquals(workDirectory,
+            build.pipeline().stages().getFirst().workDirectory());
+        assertEquals("1.1.0-1", build.packageVersion());
+        finishSplitTask(build.task().id(),
+            build.leaseId(),
+            payload,
+            "upload-archive");
+        List<UpstreamWorkflowDto.Step> steps = workflowService
+            .readRun(project, run.id())
+            .steps();
+        wakeWorkflow(run.id(), steps.get(1).id());
+        workflowService.executeNext();
+        workflowService.executeNext();
+        prioritizeMatrixJobs(project);
+        BuildClaimVo pack = claimSplitTask();
+        assertEquals(project, pack.task().projectId());
+        assertEquals(DigestUtils.sha256Hex(payload), pack.applicationArchive());
+        assertEquals(build.packageVersion(), pack.packageVersion());
+        byte[] bytes = spkWithPayload(pack
+                .pipeline()
+                .packageInfo()
+                .replace("1.0.0", pack.packageVersion()),
+            null,
+            payload);
+        finishSplitTask(pack.task().id(), pack.leaseId(), bytes, "upload-spk");
+        wakeWorkflow(run.id(), steps.get(2).id());
+        for (int n = 0; n < 3; n++) workflowService.executeNext();
+        return bytes;
+    }
+
     @Test
     @Transactional
     void scheduledReleaseRecoversAndPublishesOnlyOnce() throws Exception {
@@ -14164,12 +14435,19 @@ class DsmPublishingFlowTest {
     }
 
     private byte[] packagePayload(boolean xz) throws IOException {
+        return packagePayload(xz, "1.0-1");
+    }
+
+    private byte[] packagePayload(boolean xz,
+        String version) throws IOException {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (OutputStream compressed = xz
                 ? new XZCompressorOutputStream(output)
                 : new GZIPOutputStream(output);
             TarArchiveOutputStream tar = new TarArchiveOutputStream(compressed)) {
-            entry(tar, "VERSION", "1.0-1\n".getBytes(StandardCharsets.UTF_8));
+            entry(tar,
+                "VERSION",
+                (version + "\n").getBytes(StandardCharsets.UTF_8));
         }
         return output.toByteArray();
     }

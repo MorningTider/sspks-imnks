@@ -31,6 +31,11 @@ const filter = ref("all");
 const page = ref(1);
 const pageSize = 20;
 const rows = computed(() => report.value?.rows ?? []);
+const inconsistent = computed(
+    () =>
+        rows.value.filter((row) => row.result === "正式目录与预览不一致")
+            .length,
+);
 const absent = computed(() => rows.value.filter((row) => !row.offered).length);
 const degraded = computed(
     () => report.value?.sources.filter((s) => s.outcome !== "LIVE") ?? [],
@@ -39,6 +44,11 @@ const matches = computed(() => {
     const query = keyword.value.trim().toLowerCase();
     return rows.value.filter((row) => {
         if (filter.value === "absent" && row.offered) return false;
+        if (
+            filter.value === "mismatch" &&
+            row.result !== "正式目录与预览不一致"
+        )
+            return false;
         if (filter.value === "older" && row.result !== "目录较低") return false;
         if (filter.value === "newer" && row.result !== "目录较高") return false;
         return [
@@ -47,6 +57,7 @@ const matches = computed(() => {
             row.version,
             row.offered,
             row.source,
+            row.dependencies,
         ].some((value) => value?.toLowerCase().includes(query));
     });
 });
@@ -184,11 +195,22 @@ defineExpose({ show });
                     >{{ degraded.length ? "未查到，待复核" : "未覆盖" }}
                     {{ absent }} 个</strong
                 >
+                <span>正式目录共 {{ report.catalogSize }} 个</span>
                 <span>查询于 {{ formatDateTime(report.checkedAt) }}</span>
             </div>
-            <p v-if="!report.sources.length">
-                此 DSM 构建号未启用第三方聚合，仅核对平台本地正式版。
+            <p class="notice" role="alert" v-if="inconsistent">
+                {{ inconsistent }}
+                个已安装套件的正式目录与预览结果不同，来源待核实。请稍后重查，先保留原地址。
             </p>
+            <ul v-if="report.sources.length">
+                <li v-for="entry in report.sources" :key="entry.id">
+                    {{ entry.name }} · 预览入选
+                    {{ entry.offered }} 个，匹配已安装
+                    {{ entry.matched }} 个，其中版本相同或更高
+                    {{ entry.sameOrNewer }} 个
+                </li>
+            </ul>
+            <p v-else>此 DSM 构建号未启用第三方聚合，仅核对平台本地正式版。</p>
             <ul v-if="degraded.length" class="notice">
                 <li v-for="source in degraded" :key="source.id">
                     {{ source.name }} ·
@@ -203,10 +225,10 @@ defineExpose({ show });
                 </li>
             </ul>
             <p>
-                仅对照公开源
+                已匿名查询工作台同站点的
                 <code>/repository</code
-                >。清单也可能包含群晖官方或手动安装的套件。移除旧源前，请在 NAS
-                上验证下载、依赖、安装和升级。
+                >。来源按本地候选和聚合预览核对，依赖为目录声明。群晖官方和手动安装的套件也在清单里。移除旧源前，请在
+                NAS 上验证下载、依赖、安装和升级。
             </p>
             <div class="admin-list-filters">
                 <label class="list-keyword"
@@ -224,6 +246,7 @@ defineExpose({ show });
                         <option value="absent">
                             {{ degraded.length ? "未查到，待复核" : "未覆盖" }}
                         </option>
+                        <option value="mismatch">正式目录与预览不一致</option>
                         <option value="older">目录较低</option>
                         <option value="newer">目录较高</option>
                     </select>
@@ -259,7 +282,10 @@ defineExpose({ show });
                             </td>
                             <td data-label="目录版本">
                                 {{ row.offered || "—"
-                                }}<small
+                                }}<small v-if="row.dependencies"
+                                    >依赖 {{ row.dependencies }}</small
+                                >
+                                <small
                                     v-if="
                                         row.offeredId &&
                                         row.offeredId !== row.packageId
@@ -282,7 +308,8 @@ defineExpose({ show });
                                 :class="{
                                     attention:
                                         !row.offered ||
-                                        row.result === '目录较低',
+                                        row.result === '目录较低' ||
+                                        row.result === '正式目录与预览不一致',
                                 }"
                             >
                                 {{ row.result }}

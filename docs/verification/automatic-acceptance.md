@@ -225,10 +225,16 @@ cd worker
 SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest tests.test_acceptance tests.test_accept_runtime tests.test_accept_services
 ```
 
-测试使用没有登记过包名的应用，包含候选包全新安装、卸载、旧版写入、新版读写、重启和还原。反例覆盖安装脚本缺失、卸载保护拒绝和业务断言错误。要单独复跑示例四的容器流程及缺少安装脚本的反例，在 `worker/` 目录执行以下命令。
+只复跑示例四涉及的 SPK 文件和断网容器测试时，在 `worker/` 目录执行以下命令。该组测试只需通用 Python 验收镜像，已发布旧版的登记信息和应用数据分别写入临时 SQLite 数据库。
 
 ```sh
-SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest \
-    tests.test_acceptance.ArchiveTest.test_candidate_hooks_run_in_their_own_container_before_upgrade \
-    tests.test_acceptance.ArchiveTest.test_incomplete_install_hooks_block_upgrade_and_disclose_missing_coverage
+SSPKS_ACCEPTANCE_INTEGRATION=1 python3 -B -m unittest -v tests.test_acceptance.ArchiveTest
 ```
+
+两组合成 SPK 使用不同的套件标识、端口和持久化路径。第一组直接运行应用入口，第二组由 `scripts/start-stop-status` 启停。每组先在空目录安装、启动、停止并卸载候选版，再用另一个容器从 `1-1` 升级到 `2-1`。第二组在新版重启后分别读回旧版样本和新版新增记录，恢复旧版备份后核对只剩原记录。
+
+| 故意引入的问题 | 报告中应看到的结果 |
+| --- | --- |
+| 缺少安装脚本、首次就绪请求返回 302 或首次停止失败 | 安装显示未覆盖或失败，卸载跳过，升级没有通过记录 |
+| 卸载保护拒绝操作，或卸载脚本成功退出后仍有后台进程 | 安装通过，卸载失败，不执行后续升级演练 |
+| 升级时将原目录移走并补建空目录，业务接口仍可正常读写 | 文件检查失败，重启与恢复步骤跳过 |

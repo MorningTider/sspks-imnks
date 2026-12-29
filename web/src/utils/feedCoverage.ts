@@ -46,10 +46,65 @@ function compareVersion(current: string, offered: string) {
     return "版本相同";
 }
 
+/** 读取工作台同源的正式目录，不携带管理员身份，也不外发设备的套件清单。 */
+type CatalogEntry = { package: string; version: string; deppkgs?: string };
+async function stableCatalog(target: NonNullable<Device["snapshot"]>) {
+    const [major, minor, build] = target.dsmVersion.split(/[.-]/);
+    const response = await fetch("/repository", {
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        cache: "no-store",
+        body: new URLSearchParams({
+            unique: target.model,
+            arch: target.architecture,
+            major,
+            minor,
+            build,
+            language: "chs",
+            package_update_channel: "stable",
+        }),
+    });
+    if (!response.ok) throw new Error("正式目录请求失败，请检查 /repository。");
+    const data = await response.json().catch(() => null);
+    if (!Array.isArray(data?.packages))
+        throw new Error("正式目录没有返回 DSM 套件列表。");
+    const entries = new Map<string, CatalogEntry>();
+    const nonempty = (field: unknown): field is string =>
+        typeof field === "string" && field.trim().length > 0;
+    for (const item of data.packages) {
+        const digest = nonempty(item?.md5) ? item.md5 : item?.checksum;
+        if (
+            !nonempty(item?.package) ||
+            !nonempty(item.version) ||
+            !nonempty(item.link) ||
+            !["number", "string"].includes(typeof item.size) ||
+            !Number.isSafeInteger(Number(item.size)) ||
+            Number(item.size) < 1 ||
+            !nonempty(digest) ||
+            !/^[a-f0-9]{32}$/i.test(digest)
+        )
+            throw new Error(
+                "正式目录含不完整的套件条目，请核对版本、下载地址、大小和摘要。",
+            );
+        const id = item.package.toLowerCase();
+        if (entries.has(id))
+            throw new Error("正式目录含重复套件 ID，请复核来源优先级。");
+        entries.set(id, {
+            package: item.package,
+            version: item.version,
+            deppkgs:
+                typeof item.deppkgs === "string" ? item.deppkgs : undefined,
+        });
+    }
+    return entries;
+}
+
 export function matchCoverage(
     installed: DevicePackage[],
     published: DeviceCandidate[],
     preview: FeedPreview,
+    catalog?: Map<string, CatalogEntry>,
 ) {
     const sources = new Map(preview.sources.map((s) => [s.id, s.outcome]));
     const partial = preview.sources.some((s) => s.outcome !== "LIVE");
@@ -59,6 +114,7 @@ export function matchCoverage(
             packageId: string;
             version: string;
             source: string;
+            sourceId?: string;
             outcome: "LOCAL" | "LIVE" | "FALLBACK";
         }
     >();
@@ -69,6 +125,7 @@ export function matchCoverage(
             packageId: item.packageId,
             version: item.version,
             source: item.sourceName,
+            sourceId: item.sourceId,
             outcome,
         });
     }
@@ -81,22 +138,32 @@ export function matchCoverage(
         });
     }
     return installed.map(({ packageId, name, version }) => {
-        const offer = offers.get(packageId.toLowerCase());
-        const result = !offer
-            ? partial
-                ? "未查到，待复核"
-                : "未覆盖"
-            : packageId !== offer.packageId
-              ? "ID 大小写不同"
-              : compareVersion(version, offer.version);
+        const key = packageId.toLowerCase();
+        const offer = offers.get(key);
+        const actual = catalog?.get(key);
+        const offeredId = catalog ? actual?.package : offer?.packageId;
+        const offered = catalog ? actual?.version : offer?.version;
+        const inconsistent =
+            offeredId !== offer?.packageId || offered !== offer?.version;
+        const result = inconsistent
+            ? "正式目录与预览不一致"
+            : !offered
+              ? partial
+                  ? "未查到，待复核"
+                  : "未覆盖"
+              : packageId !== offeredId
+                ? "ID 大小写不同"
+                : compareVersion(version, offered);
         return {
             packageId,
             name,
             version,
-            offeredId: offer?.packageId,
-            offered: offer?.version,
-            source: offer?.source,
-            outcome: offer?.outcome,
+            offeredId,
+            offered,
+            source: inconsistent ? undefined : offer?.source,
+            sourceId: inconsistent ? undefined : offer?.sourceId,
+            outcome: inconsistent ? undefined : offer?.outcome,
+            dependencies: actual?.deppkgs,
             result,
         };
     });
@@ -111,9 +178,10 @@ export async function checkFeedCoverage(device: Device) {
     );
     if (!settings?.publicBaseUrl?.trim())
         throw new Error("未配置套件源公开地址，正式目录不会提供套件。");
-    const [published, preview] = await Promise.all([
+    const [published, preview, catalog] = await Promise.all([
         deviceCandidates(device.id),
         previewFeeds(target.dsmVersion, target.model),
+        stableCatalog(target),
     ]);
     if (!preview) throw new Error("未收到聚合结果，请重试。");
     // 本地候选按设备 ID 取目标，聚合按机型取目标。查询期间切换机型时不能混用。
@@ -129,10 +197,22 @@ export async function checkFeedCoverage(device: Device) {
     ) {
         throw new Error("设备或清单目标已变化，请刷新设备列表后重新核对。");
     }
+    const rows = matchCoverage(snapshot.packages, published, preview, catalog);
     return {
         device: current,
         checkedAt: Date.now(),
-        sources: preview.sources,
-        rows: matchCoverage(snapshot.packages, published, preview),
+        catalogSize: catalog.size,
+        sources: preview.sources.map((source) => {
+            const hits = rows.filter((row) => row.sourceId === source.id);
+            return {
+                ...source,
+                matched: hits.length,
+                sameOrNewer: hits.filter(
+                    (row) =>
+                        row.result === "版本相同" || row.result === "目录较高",
+                ).length,
+            };
+        }),
+        rows,
     };
 }

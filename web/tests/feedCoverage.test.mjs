@@ -127,6 +127,15 @@ test("区分缺失、空清单、错误目标及需要标明历史状态的清�
 
 test("按实际清单查询，只发机型和固件，公开地址缺失、权限失败或设备变更均不能沿用结果", async (t) => {
     const requests = [];
+    const entry = {
+        package: "beta",
+        version: "2.10",
+        link: "https://source.example.org/a.spk",
+        checksum: "a".repeat(32),
+        size: "487",
+        deppkgs: "runtime>=1.2",
+    };
+    let packages = [entry];
     let configured = false;
     let latest = device;
     let denied = false;
@@ -137,6 +146,21 @@ test("按实际清单查询，只发机型和固件，公开地址缺失、权�
             return read({
                 publicBaseUrl: configured ? "https://sample.invalid" : "",
             });
+        if (url === "/repository") {
+            assert.equal(options.method, "POST");
+            assert.equal(options.credentials, "omit");
+            assert.equal(options.redirect, "error");
+            assert.deepEqual(Object.fromEntries(options.body), {
+                unique: "synology_r1000_923+",
+                arch: "r1000",
+                major: "7",
+                minor: "4",
+                build: "90080",
+                language: "chs",
+                package_update_channel: "stable",
+            });
+            return Response.json({ packages });
+        }
         if (url === "/api/admin/devices/nas%2B1") return read(latest);
         if (url === "/api/admin/devices/nas%2B1/candidates") return read(local);
         if (url === "/api/public/csrf")
@@ -157,6 +181,32 @@ test("按实际清单查询，只发机型和固件，公开地址缺失、权�
     const coverage = await checkFeedCoverage(device);
     assert.equal(coverage.rows.length, 4);
     assert.equal(coverage.sources.length, 1);
+    assert.equal(coverage.catalogSize, 1);
+    assert.equal(coverage.sources[0].matched, 1);
+    assert.equal(coverage.sources[0].sameOrNewer, 1);
+    assert.equal(coverage.rows[1].dependencies, "runtime>=1.2");
+    assert.equal(coverage.rows[0].result, "正式目录与预览不一致");
+    assert.equal(coverage.rows[0].offered, undefined);
+    packages = [
+        { ...entry, version: "1.0", checksum: undefined, md5: "b".repeat(32) },
+    ];
+    const mismatch = await checkFeedCoverage(device);
+    assert.equal(mismatch.rows[1].source, undefined);
+    assert.equal(mismatch.rows[1].offered, "1.0");
+    assert.equal(mismatch.rows[1].result, "正式目录与预览不一致");
+    assert.equal(mismatch.sources[0].matched, 0);
+    packages = [entry, { ...entry, package: "BETA" }];
+    await assert.rejects(checkFeedCoverage(device), /重复套件/);
+    for (const invalid of [
+        { link: "" },
+        { size: 0 },
+        { checksum: "bad" },
+        { package: "" },
+    ]) {
+        packages = [{ ...entry, ...invalid }];
+        await assert.rejects(checkFeedCoverage(device), /条目/);
+    }
+    packages = [entry];
     denied = true;
     await assert.rejects(checkFeedCoverage(device), /拒绝访问/);
     denied = false;
