@@ -71,10 +71,10 @@ SPK_TOOLCHAIN_OFFLINE_HOURS=24
 | --- | --- | --- |
 | Git 源码 `gitProxy` | 平台 Git 版本检测、读取固定提交和 Worker 的 HTTPS Git 子进程各自沿用 `SPK_GIT_HTTPS_PROXY` | `github.com` |
 | GitHub API 与发行附件 `githubProxy` | 平台 API、发行附件及 Worker 允许的公开源码归档回退、固定 Release 下载。平台默认按 JVM 出口，Worker 归档默认直连，固定附件沿用 Worker 下载配置 | `api.github.com/rate_limit` |
-| 工具版本目录 `toolchainProxy` | 平台查询镜像版本和辅助工具元数据。沿用 `SPK_TOOLCHAIN_HTTPS_PROXY`，未定义时回退到 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY` | Docker Hub 的官方 Go 标签接口。切到其他目录后仍需单独检测所选站点 |
+| 工具版本目录 `toolchainProxy` | 平台查询镜像版本和辅助工具元数据。沿用 `SPK_TOOLCHAIN_HTTPS_PROXY`，未定义时回退到 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY` | 当前版本目录的 Go 标签接口。检测仅确认连接，模板的架构、摘要与文件仍须单独核验 |
 | Docker 镜像拉取 `imageMirror` | 选择「沿用 Docker 引擎」或已授权镜像站标识。Worker 保留仓库路径和摘要，仅替换 Docker Hub 官方镜像的主机部分 | 平台直连所选镜像站的 `/v2/`，默认检查 `registry-1.docker.io` |
 | 编译依赖下载 `dependencyProxy` | 平台依赖下载默认用 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY`。Worker 自动依赖与固定 HTTPS 下载默认用其 `SPK_TOOLCHAIN_HTTPS_PROXY`。平台登记的公共依赖镜像要求直连 | `registry.npmjs.org` |
-| 第三方套件源 `externalProxy` | 平台访问部署允许的第三方目录及包地址，默认沿用 `SPK_EXTERNAL_HTTPS_PROXY`。仍受 `SPK_EXTERNAL_CATALOG_HOSTS` 和 `SPK_EXTERNAL_PACKAGE_HOSTS` 限制 | 已配置的首个第三方目录主机。未配置时不发请求 |
+| 外部套件源（含群晖官方）`externalProxy` | 平台访问部署允许的第三方目录及包地址，默认沿用 `SPK_EXTERNAL_HTTPS_PROXY`。第三方源仍受 `SPK_EXTERNAL_CATALOG_HOSTS` 和 `SPK_EXTERNAL_PACKAGE_HOSTS` 限制。群晖官方依赖检查只用固定的目录和文件域名 | 已配置的首个第三方目录主机。未配置时不发请求 |
 
 除 Docker 拉取外，选项包括沿用部署、明确直连和授权代理。接口分别用 `null`、`@direct` 和标识表示。测试只从平台向代表站点发起 HTTPS 请求，不跟随跳转，不发送项目凭据。超时、连接失败、HTTP 408 或 5xx 等情况最多再试一次。401、403、407 提示核对授权，429 提示限流。每类业务在本次平台启动期间只保留最近一次检测，切换选择后不会把另一个出口的结果显示为当前结果。
 
@@ -85,9 +85,22 @@ SPK_TOOLCHAIN_OFFLINE_HOURS=24
 「Docker 版本目录」负责确定版本和摘要。「Docker 镜像拉取」负责按已知摘要获取内容。Docker 引擎配置的加速器不会自动进入版本目录。启用自建目录意味着信任该站点返回的标签与摘要关系，应先核实运营方和同步策略。摘要校验能发现内容不匹配，不能单独证明该站点与官方发布者一致。
 
 1. 在「构建配置 → 构建环境 → 工具目录」选择支持自动匹配的 Docker Hub 模板和目标架构。例如选择 `go`、`linux/amd64`，留空版本要求代表不限版本。仅预设模板和 .NET SDK 不走 Docker Hub 镜像站检测。
-2. 展开「版本目录与本地缓存 → 检测与切换镜像源」，选择已登记的镜像站，点击「检测能力」。检测使用模板对应的固定仓库和目标架构，选择不同模板或架构时应重新检测。
+2. 点击「配置版本目录」展开「检测与切换镜像源」，选择已登记的镜像站，点击「检测能力」。检测使用模板对应的固定仓库和目标架构，选择不同模板或架构时应重新检测。
 3. 逐项查看「版本标签」「目标架构」「清单摘要」「配置与镜像层下载」。「检测能力」不会改变来源。点击「核验并启用」会重新检查，成功且出口未变时才保存。「恢复官方目录」会直接恢复官方来源，切回后需重新预览以确认连通性。已保存的流水线保持原修订。
 4. 若还要加速下载，单独在网络出口中选择 Docker 镜像拉取来源。到「构建环境 → 镜像缓存」按固定摘要预热，核对实际配置 ID 和架构。对实际使用的其他模板与架构分别验证。
+
+### Mac 上如何登记可直连的镜像站
+
+「配置版本目录」列出本机部署允许使用的来源。若只有官方目录，先由部署管理员在平台启动环境登记候选。使用独立安装账号的 Mac 以该账号的 `~/Library/Application Support/SSPKS Platform/config.env` 为准。先备份文件，保留原有变量和访问权限。以下是格式示例，请换成经过核对的地址。
+
+```sh
+export SPK_TOOLCHAIN_MIRRORS=edge=https://registry.example.org
+export SPK_TOOLCHAIN_CDN_HOSTS=edge=cdn.example.org
+```
+
+配置文件和镜像层没有跨站跳转时，省略第二行。多站在变量内用逗号分隔，保留已登记项。确认无在途任务后按[部署流程](operations.md)重新启动平台。仅切换标签查询无需更改 Docker 或 Worker。若还要将这个标识用于 Worker 拉取，须在实际执行机的启动环境单独登记同一镜像站。
+
+在「系统管理 → 服务连接与代理」检查工具版本目录出口。要验证直连能力，选择直连或确认部署未设代理。回到「构建环境 → 工具目录」选择模板和架构，再按上面的步骤核验。最终点击「重新检测」确认显示目标主机、直连和实时查询，第二次普通预览可复用有效缓存。若仍显示官方主机，请核实平台进程已加载变量、站点已启用、工作台是否保存了优先级更高的选择。对已完成能力测试且没有保存选择的部署，可以用 `SPK_TOOLCHAIN_DEFAULT_SOURCE=edge` 指定初始目录。
 
 ### 镜像站要满足的协议
 

@@ -14,10 +14,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URL;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -237,12 +236,26 @@ public class ExternalCatalogClient {
         }
     }
 
-    HttpURLConnection connect(URI uri, String mediaType) throws IOException {
-        URL url = uri.toURL();
+    /** 将一次核验的出口和时限绑定到同一份服务配置。 */
+    record Route(Proxy proxy, int catalogSeconds) {}
+
+    Route route() {
+        ServicePolicy policy = options();
         Proxy selected =
             proxies == null
                 ? proxy
-                : proxies.resolve(options().externalProxy(), proxy);
+                : proxies.resolve(policy.externalProxy(), proxy);
+        return new Route(selected, policy.catalogSeconds());
+    }
+
+    HttpURLConnection connect(URI uri, String mediaType) throws IOException {
+        return connect(uri, mediaType, route().proxy());
+    }
+
+    HttpURLConnection connect(URI uri,
+        String mediaType,
+        Proxy selected) throws IOException {
+        URL url = uri.toURL();
         HttpURLConnection connection = (HttpURLConnection) (selected == null
                 ? url.openConnection()
                 : url.openConnection(selected));
@@ -327,19 +340,6 @@ public class ExternalCatalogClient {
         return read(uri, null, type, form, headers, timeoutMillis);
     }
 
-    /** 仅从固定的群晖下载中心读取公开机型目录，沿用平台的代理、大小和超时限制。 */
-    byte[] synologyDirectory(String product,
-        String major,
-        String minor) throws IOException {
-        URI uri = URI.create("https://www.synology.com/api/support/findDownloadInfo?lang=en-us&product=" +
-                URLEncoder.encode(product, StandardCharsets.UTF_8) +
-                "&major=" +
-                URLEncoder.encode(major, StandardCharsets.UTF_8) +
-                "&minor=" +
-                URLEncoder.encode(minor, StandardCharsets.UTF_8));
-        return read(uri, null, "application/json", null, Map.of(), 4000);
-    }
-
     private byte[] read(URI uri,
         String token,
         String mediaType,
@@ -378,25 +378,34 @@ public class ExternalCatalogClient {
                 status == HttpURLConnection.HTTP_FORBIDDEN) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_AUTH_REJECTED);
             }
-            if (status != HttpURLConnection.HTTP_OK ||
-                connection.getContentLengthLong() > MAX_BYTES) {
+            if (status != HttpURLConnection.HTTP_OK) {
                 throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE);
             }
-            try (InputStream body = connection.getInputStream()) {
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                byte[] buffer = new byte[8192];
-                int read;
-                while ((read = body.read(buffer)) != -1) {
-                    if (bytes.size() + read > MAX_BYTES ||
-                        System.nanoTime() - started > catalogLimit) {
-                        throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE);
-                    }
-                    bytes.write(buffer, 0, read);
-                }
-                return bytes.toByteArray();
-            }
+            return catalogBody(connection, started + catalogLimit);
         } finally {
             connection.disconnect();
+        }
+    }
+
+    /** 对目录声明长度和实际字节数同时设限，拒绝超时返回的数据。 */
+    static byte[] catalogBody(HttpURLConnection connection,
+        long deadline) throws IOException {
+        if (connection.getContentLengthLong() > MAX_BYTES) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE);
+        }
+        try (InputStream body = connection.getInputStream()) {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            while (true) {
+                if (deadline - System.nanoTime() <= 0) throw new SocketTimeoutException();
+                int read = body.read(buffer);
+                if (deadline - System.nanoTime() <= 0) throw new SocketTimeoutException();
+                if (read == -1) return bytes.toByteArray();
+                if (bytes.size() + read > MAX_BYTES) {
+                    throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_CATALOG_UNAVAILABLE);
+                }
+                bytes.write(buffer, 0, read);
+            }
         }
     }
 }

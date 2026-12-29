@@ -387,7 +387,7 @@ test("目录查询失败显示实际出口，重新检测区分在线和离线�
     state.context("registry.example", "代理 lab");
     await state.preview();
     const html = await render();
-    for (const part of ["重新检测", "配置网络", "查看环境预设", "代理 lab", "无法连接工具目录", "可离线复用的缓存", "linux/arm64"]) {
+    for (const part of ["重新检测", "配置版本目录", "配置网络", "查看环境预设", "代理 lab", "无法连接工具目录", "可离线复用的缓存", "linux/arm64"]) {
         assert.ok(html.includes(part));
     }
     await state.preview(true);
@@ -408,4 +408,15 @@ test("镜像目录探测失败保留原选择，不能将未验证的下载标�
     assert.deepEqual(calls.at(-1), ["/api/admin/toolchains/mirrors/test", "POST", { id: "test", template: "go", platform: "linux/amd64" }]);
     assert.match(await render(), /清单摘要 · 失败.*配置与镜像层下载 · 未检测.*摘要不一致/s);
     assert.equal(state.active.value, "hub.docker.com");
+});
+
+test("未登记镜像站时提供部署位置与选择步骤，不自动启用第三方来源", async (t) => {
+    const calls = requests(t, [
+        { entries: 0, fresh: 0, stale: 0, offlineHours: 0, ttlMinutes: 15, route: "direct" },
+        { selected: "@official", mirrors: {} },
+    ]);
+    const { state, render } = await mount("components/ToolchainDirectoryPanel", { template: "npm", platform: "linux/amd64", automatic: ["npm"] });
+    await state.load();
+    assert.match(await render(), /配置版本目录.*SPK_TOOLCHAIN_MIRRORS.*config.env.*SPK_TOOLCHAIN_CDN_HOSTS.*核验并启用/s);
+    assert.equal(calls.length, 2);
 });

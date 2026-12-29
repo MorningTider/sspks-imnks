@@ -31,7 +31,7 @@ const notificationTimers = [
 const networkTimers = [
     ["httpSeconds", "流水线 HTTP", 120],
     ["mcpSeconds", "MCP 请求", 60],
-    ["catalogSeconds", "第三方目录", 120],
+    ["catalogSeconds", "外部套件目录", 120],
     ["packageSeconds", "套件下载", 900],
 ] as const;
 const routes = [
@@ -40,7 +40,7 @@ const routes = [
     ["toolchain", "toolchainProxy", "工具版本目录"],
     ["docker", "imageMirror", "Docker 镜像拉取"],
     ["dependency", "dependencyProxy", "编译依赖下载"],
-    ["external", "externalProxy", "第三方套件源"],
+    ["external", "externalProxy", "外部套件源（含群晖官方）"],
 ] as const;
 const testing = ref<NetworkKind>();
 function routeOptions(kind: NetworkKind) {
@@ -261,7 +261,9 @@ if (props.section !== "monitoring") onMounted(refresh);
                 仅允许选择部署已授权的代理或镜像源。平台与 Worker
                 请登记相同标识。保存后新请求与新任务生效。Docker
                 加速仅替换已锁定摘要的 Docker Hub
-                官方镜像的拉取地址，版本目录单独授权。
+                官方镜像的拉取地址，版本目录单独授权。 在「构建环境 → 工具目录 →
+                配置版本目录」检测并切换版本来源。
+                群晖官方依赖检查共用外部套件目录时限，最长 15 秒。
             </p>
             <div
                 class="network-row"

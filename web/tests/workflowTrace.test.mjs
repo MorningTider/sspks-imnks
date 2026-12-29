@@ -60,6 +60,11 @@ test("仅发布节点的依赖阻断提示 DSM 运行依赖和重试风险", () 
         message: "发布失败 · 依赖未满足 · Runtime · 未找到可见的兼容版本",
     };
     const hint = nodeFailureHint("PUBLISH", node);
+    for (const cause of ["群晖下载中心不可用", "群晖下载中心目录超时", "群晖官方下载检查返回 HTTP 503"]) {
+        const failed = { ...node, message: node.message + "，" + cause };
+        assert.match(nodeFailureHint("PUBLISH", failed), /外部套件源.*无需重新构建.*重试可能直接发布/);
+        assert.equal(nodeFailureHint("VERIFY_SPK", failed), "");
+    }
     assert.match(
         hint,
         /本次发布.*DSM 运行依赖.*编译器.*套件源.*重试可能直接发布/,

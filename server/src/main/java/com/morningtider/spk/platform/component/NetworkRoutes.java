@@ -2,6 +2,7 @@ package com.morningtider.spk.platform.component;
 
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.toolchain.MirrorCatalog;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import jakarta.validation.constraints.NotNull;
@@ -31,6 +32,9 @@ public class NetworkRoutes {
 
     @Resource
     private DeploymentProxies proxies;
+
+    @Resource
+    private MirrorCatalog catalog;
 
     @Resource
     private PlatformSettingsService settings;
@@ -109,15 +113,26 @@ public class NetworkRoutes {
         return checks
             .values()
             .stream()
+            .filter(this::current)
             .sorted(Comparator.comparing(Check::kind))
             .toList();
+    }
+
+    private boolean current(Check check) {
+        if (check.kind() != Kind.toolchain) return true;
+        try {
+            return check.target().equals(catalog.origin());
+        } catch (BuildException revoked) {
+            // 撤销目录授权后仍须能打开设置页并改选出口。
+            return false;
+        }
     }
 
     private String target(Test test) {
         return switch (test.kind()) {
             case git -> "github.com";
             case github -> "api.github.com";
-            case toolchain -> "hub.docker.com";
+            case toolchain -> catalog.origin();
             case docker -> test.selection() == null
                 ? "registry-1.docker.io"
                 : proxies.mirror(test.selection());
@@ -171,7 +186,9 @@ public class NetworkRoutes {
             String path = switch (test.kind()) {
                 case docker -> "/v2/";
                 case github -> "/rate_limit";
-                case toolchain -> "/v2/namespaces/library/repositories/golang/tags?page_size=1";
+                case toolchain -> "hub.docker.com".equals(host)
+                    ? "/v2/namespaces/library/repositories/golang/tags?page_size=1"
+                    : "/v2/library/golang/tags/list";
                 default -> "/";
             };
             URI uri = URI.create("https://" + host + path);

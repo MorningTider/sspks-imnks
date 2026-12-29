@@ -44,6 +44,13 @@ export function nodeFailureHint(
             node.message ===
                 "发布失败 · 必需依赖缺失或无法核验，请检查目标架构、固件和可见套件源，详见依赖分析")
     ) {
+        if (
+            node.message?.includes("群晖下载中心不可用") ||
+            node.message?.includes("群晖下载中心目录") ||
+            node.message?.includes("群晖官方下载检查")
+        ) {
+            return "平台未能从群晖官方核实 DSM 运行依赖。请检查「服务连接与代理」中的外部套件源出口和目录时限。网络恢复后可只重试发布节点，无需重新构建。重试可能直接发布并继续后续流程。";
+        }
         return "本次发布未通过 DSM 运行依赖检查。更换编译器无法补齐套件依赖，请核对目标架构、DSM 版本和可见套件源。重试可能直接发布并继续后续流程。";
     }
     return "";

@@ -4,11 +4,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.source.component.ExternalCatalogClient.Route;
 import com.morningtider.spk.source.component.SynologyCatalog.File;
 import com.morningtider.spk.source.component.SynologyCatalog.Profile;
 import jakarta.annotation.Resource;
 import java.io.IOException;
-import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -26,8 +27,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class SynologyDownloadCenter {
 
     private static final long TTL = Duration.ofMinutes(5).toNanos();
-    private static final long BUDGET = Duration.ofSeconds(15).toNanos();
-    private final Map<Profile, Snapshot> snapshots = new LinkedHashMap<>();
+
+    private record Key(Profile profile, Proxy proxy) {}
+
+    private final Map<Key, Snapshot> snapshots = new LinkedHashMap<>();
 
     @Resource
     private ExternalCatalogClient client;
@@ -71,47 +74,26 @@ public class SynologyDownloadCenter {
         return new Session(profile, refresh);
     }
 
-    private Snapshot snapshot(Profile profile,
-        boolean network) throws IOException {
+    private Snapshot snapshot(Key key, SynologyProbe probe) throws IOException {
         synchronized (snapshots) {
-            Snapshot cached = snapshots.get(profile);
+            Snapshot cached = snapshots.get(key);
             if (cached != null && cached.fresh()) return cached;
-            snapshots.remove(profile);
+            snapshots.remove(key);
         }
-        if (!network) return null;
+        if (probe == null) return null;
         long started = System.nanoTime();
-        byte[] data = client.synologyDirectory(profile.product(),
-            profile.major(),
-            profile.minor());
+        byte[] data = probe.directory(key.profile());
         JsonNode result = json.readTree(data);
         Snapshot loaded = new Snapshot(started,
-            SynologyCatalog.parse(profile, result),
+            SynologyCatalog.parse(key.profile(), result),
             ConcurrentHashMap.newKeySet());
         synchronized (snapshots) {
-            Snapshot cached = snapshots.get(profile);
+            Snapshot cached = snapshots.get(key);
             if (cached != null && cached.fresh()) return cached;
             if (snapshots.size() >= 16) snapshots.remove(snapshots.keySet().iterator().next());
-            snapshots.put(profile, loaded);
+            snapshots.put(key, loaded);
         }
         return loaded;
-    }
-
-    private boolean available(File file) throws IOException {
-        HttpURLConnection connection = client.connect(file.url(),
-            "application/octet-stream");
-        try {
-            connection.setRequestMethod("HEAD");
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) return false;
-            long size = connection.getContentLengthLong();
-            String type = connection.getContentType();
-            return (size > 0 &&
-                size <= 1024L * 1024 * 1024 &&
-                type != null &&
-                "application/octet-stream".equalsIgnoreCase(type.split(";", 2)[0].strip()));
-        } finally {
-            connection.disconnect();
-        }
     }
 
     private final class Session implements Lookup {
@@ -119,8 +101,7 @@ public class SynologyDownloadCenter {
         private final Profile profile;
         private final boolean refresh;
         private Snapshot directory;
-        private int probes;
-        private long started;
+        private SynologyProbe probe;
         private Match failure;
 
         Session(Profile profile, boolean refresh) {
@@ -135,16 +116,22 @@ public class SynologyDownloadCenter {
                 refresh &&
                 !TransactionSynchronizationManager.isActualTransactionActive();
             if (directory == null) {
-                started = System.nanoTime();
                 try {
-                    directory = snapshot(profile, network);
+                    Route route = client.route();
+                    if (network) probe = new SynologyProbe(client, route);
+                    directory = snapshot(new Key(profile, route.proxy()),
+                        network ? probe : null);
                 } catch (IllegalArgumentException mismatch) {
                     failure = new Match(null,
                         "群晖下载中心没有与目标机型及 DSM 构建号匹配的稳定目录");
                     return failure;
-                } catch (IOException | ServiceException unavailable) {
+                } catch (IOException unavailable) {
                     failure = new Match(null,
-                        "群晖下载中心不可用，请检查平台网络和代理后重试");
+                        SynologyProbe.problem("群晖下载中心目录", unavailable));
+                    return failure;
+                } catch (ServiceException unavailable) {
+                    failure = new Match(null,
+                        "群晖下载中心目录不可用，请检查平台出口授权和目录大小限制");
                     return failure;
                 }
             }
@@ -154,15 +141,14 @@ public class SynologyDownloadCenter {
             if (file == null) return new Match(null,
                 "群晖目录未提供与目标机型和 DSM 匹配的正式下载，请检查套件 ID 或启用适用的第三方源");
             if (!directory.checked().contains(id)) {
-                if (!network) return new Match(null,
+                if (!network || probe == null) return new Match(null,
                     "缺少有效的群晖下载检查记录，请重新分析依赖");
-                if (++probes > 8 || System.nanoTime() - started > BUDGET) return new Match(null, "本次群晖下载检查达到上限，请重试");
                 try {
-                    if (!available(file)) return new Match(null,
+                    if (!probe.available(file)) return new Match(null,
                         "群晖下载未返回可核实的套件，请稍后重试");
-                } catch (IOException | ServiceException unavailable) {
+                } catch (IOException unavailable) {
                     return new Match(null,
-                        "无法核实群晖官方下载，请检查平台网络和代理后重试");
+                        SynologyProbe.problem("群晖官方下载检查", unavailable));
                 }
                 if (!directory.fresh()) return new Match(null,
                     "群晖目录缓存已过期，请重新分析依赖");

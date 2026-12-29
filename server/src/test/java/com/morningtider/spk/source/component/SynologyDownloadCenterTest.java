@@ -1,6 +1,7 @@
 package com.morningtider.spk.source.component;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -12,10 +13,13 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import javax.net.ssl.SSLHandshakeException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -74,6 +78,114 @@ class SynologyDownloadCenterTest {
         assertEquals(List.of("GET https://www.synology.com/api/support/findDownloadInfo?lang=en-us&product=DS920%2B&major=7&minor=4",
                 "HEAD " + DOWNLOAD),
             client.requests);
+    }
+
+    @Test
+    void retriesOnlyTheFailedReadAndCachesOnlyAfterSuccessfulHead() {
+        client.timeouts = 1;
+        client.firstHead = 503;
+        assertEquals("2.5-14",
+            center.lookup(NAS, DSM, true).find("Tools.v2").version());
+        assertEquals(List.of("GET", "GET", "HEAD", "HEAD"), client.methods());
+        assertTrue(client.waits.getFirst() > 4000);
+        assertTrue(client.waits.stream().allMatch(ms -> ms > 0 && ms <= 15000));
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        assertEquals("2.5-14",
+            center.lookup(NAS, DSM, true).find("Tools.v2").version());
+        assertEquals(4, client.requests.size());
+    }
+
+    @Test
+    void sharesFailedDirectoryWithinAnalysisButAllowsFreshCheck() {
+        client.timeouts = 2;
+        Lookup lookup = center.lookup(NAS, DSM, true);
+        String problem = lookup.find("Tools.v2").problem();
+        assertTrue(problem.contains("超时"));
+        assertFalse(problem.contains("private"));
+        assertEquals(problem, lookup.find("Library").problem());
+        assertNull(center.lookup(NAS, DSM, false).find("Tools.v2").version());
+        assertEquals(List.of("GET", "GET"), client.methods());
+        assertEquals("2.5-14",
+            center.lookup(NAS, DSM, true).find("Tools.v2").version());
+    }
+
+    @Test
+    void rejectsTlsRateLimitAndInvalidJsonWithoutRetriesOrLeakingData() {
+        client.tlsFailure = true;
+        String problem = center
+            .lookup(NAS, DSM, true)
+            .find("Tools.v2")
+            .problem();
+        assertTrue(problem.contains("TLS"));
+        assertFalse(problem.contains("private"));
+        client.tlsFailure = false;
+        client.directoryStatus = 429;
+        assertTrue(center
+                .lookup(NAS, DSM, true)
+                .find("Tools.v2")
+                .problem()
+                .contains("429"));
+        client.directoryStatus = 200;
+        client.body = "<html>private</html>";
+        assertTrue(center
+                .lookup(NAS, DSM, true)
+                .find("Tools.v2")
+                .problem()
+                .contains("格式"));
+        assertEquals(List.of("GET", "GET", "GET"), client.methods());
+    }
+
+    @Test
+    void retriesAnIncompleteTransferButNeverAcceptsTruncatedEvidence() {
+        client.truncated = true;
+        assertNull(center.lookup(NAS, DSM, true).find("Tools.v2").version());
+        assertEquals(List.of("GET", "GET"), client.methods());
+        assertNull(center.lookup(NAS, DSM, false).find("Tools.v2").version());
+        client.truncated = false;
+        assertEquals("2.5-14",
+            center.lookup(NAS, DSM, true).find("Tools.v2").version());
+    }
+
+    @Test
+    void respectsRouteChangesAndConfiguredTimeLimit() {
+        client.seconds = 2;
+        assertEquals("2.5-14",
+            center.lookup(NAS, DSM, true).find("Tools.v2").version());
+        assertTrue(client.waits.stream().allMatch(ms -> ms > 0 && ms <= 1000));
+        client.proxy = Proxy.NO_PROXY;
+        assertNull(center.lookup(NAS, DSM, false).find("Tools.v2").version());
+        client.downloadStatus = 504;
+        String failure = center
+            .lookup(NAS, DSM, true)
+            .find("Tools.v2")
+            .problem();
+        assertTrue(failure.contains("下载检查"));
+        assertTrue(failure.contains("HTTP 504"));
+        assertNull(center.lookup(NAS, DSM, false).find("Tools.v2").version());
+        assertEquals(List.of("GET", "HEAD", "GET", "HEAD", "HEAD"),
+            client.methods());
+    }
+
+    @Test
+    void honorsRetryAfterAndCountsRetriesAgainstHeadLimit() {
+        client.retryAfter = "30";
+        client.directoryStatus = 503;
+        assertTrue(center
+                .lookup(NAS, DSM, true)
+                .find("Tools.v2")
+                .problem()
+                .contains("503"));
+        assertEquals(List.of("GET"), client.methods());
+        client.retryAfter = null;
+        client.directoryStatus = 200;
+        client.downloadStatus = 502;
+        Lookup lookup = center.lookup(NAS, DSM, true);
+        for (int i = 0; i < 4; i++) {
+            assertTrue(lookup.find("Tools.v2").problem().contains("HTTP 502"));
+        }
+        assertTrue(lookup.find("Tools.v2").problem().contains("上限"));
+        assertEquals(8,
+            client.methods().stream().filter("HEAD"::equals).count());
     }
 
     @Test
@@ -142,15 +254,53 @@ class SynologyDownloadCenterTest {
         private int downloadStatus = 200;
         private String media = "application/octet-stream";
         private final List<String> requests = new ArrayList<>();
+        private final List<Integer> waits = new ArrayList<>();
+        private int timeouts;
+        private boolean tlsFailure;
+        private boolean truncated;
+        private Integer firstHead;
+        private String retryAfter;
+        private int seconds = 15;
+        private Proxy proxy;
+
+        @Override
+        Route route() {
+            return new Route(proxy, seconds);
+        }
+
+        private List<String> methods() {
+            return requests
+                .stream()
+                .map(r -> r.split(" ")[0])
+                .toList();
+        }
 
         @Override
         HttpURLConnection connect(URI uri,
-            String mediaType) throws IOException {
+            String mediaType,
+            Proxy selected) throws IOException {
+            assertEquals(proxy, selected);
             return new HttpURLConnection(uri.toURL()) {
                 @Override
-                public int getResponseCode() {
+                public String getHeaderField(String name) {
+                    return "Retry-After".equals(name) ? retryAfter : null;
+                }
+
+                @Override
+                public int getResponseCode() throws IOException {
                     requests.add(getRequestMethod() + " " + url);
+                    waits.add(getReadTimeout());
                     assertNull(getRequestProperty("Authorization"));
+                    if (tlsFailure) throw new SSLHandshakeException("private");
+                    if (timeouts > 0) {
+                        timeouts--;
+                        throw new SocketTimeoutException("private");
+                    }
+                    if (getRequestMethod().equals("HEAD") && firstHead != null) {
+                        int status = firstHead;
+                        firstHead = null;
+                        return status;
+                    }
                     return getRequestMethod().equals("HEAD")
                         ? downloadStatus
                         : directoryStatus;
@@ -163,7 +313,10 @@ class SynologyDownloadCenterTest {
 
                 @Override
                 public long getContentLengthLong() {
-                    return 2048;
+                    return getRequestMethod().equals("HEAD")
+                        ? 2048
+                        : body.getBytes(StandardCharsets.UTF_8).length +
+                              (truncated ? 1 : 0);
                 }
 
                 @Override

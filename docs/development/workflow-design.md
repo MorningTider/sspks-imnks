@@ -230,6 +230,7 @@ sequenceDiagram
 - `VERIFY_SPK` 检查文件、可选包标识与摘要、DSM 兼容性和部署限制，再调用自动验证。此节点接受 `PASSED` 和 `UNCOVERED`。后者说明缺少对应的验证覆盖，不能据此声称实际业务或设备验收已通过。
 - [审批逻辑](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowReviews.java)区分普通流程决定和安装包审批。发布必须有同一草稿的肯定审批，明确拒绝会阻止该草稿发布。自动审批仍检查文件、来源策略、矩阵和适用的验收证据。
 - [发布事务](../../server/src/main/java/com/morningtider/spk/upstream/component/WorkflowPublication.java)在准备依赖、核对文件后，再次确认取消状态、自动验证、矩阵和要求的实机证据。审批后证据过期仍会阻止发布。同批制品任一项发布失败，数据库事务回滚。事务不能撤销之前已发送的外部请求。
+- [官方目录核验](../../server/src/main/java/com/morningtider/spk/source/component/SynologyDownloadCenter.java)按目标和出口隔离缓存。事务外按需取得版本目录，再逐项核对文件。只有 [SynologyProbe](../../server/src/main/java/com/morningtider/spk/source/component/SynologyProbe.java) 的 GET 和 HEAD 可在共享时限内重试。事务中仅使用仍然有效的证据，切换出口后须重新核验。回归入口为 [SynologyDownloadCenterTest](../../server/src/test/java/com/morningtider/spk/source/component/SynologyDownloadCenterTest.java)，覆盖断流、限流、证书、出口变更与失败不放行。
 
 ## 开发一个可复用的脚本节点
 

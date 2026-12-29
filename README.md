@@ -1,6 +1,6 @@
 # SSPKS-IMNKS
 
-**套件工作台 1.2.0** · [发行说明](docs/releases/1.2.0.md) · [后续计划与待办](docs/development/v1-follow-up.md)
+**套件工作台 1.2.1** · [发行说明](docs/releases/1.2.1.md) · [后续计划与待办](docs/development/v1-follow-up.md)
 
 [English](README.en.md) · [文档导航](docs/README.md) · [快速开始](docs/getting-started/quickstart.md) · [开发计划与进度](docs/development/roadmap.md) · [故障排查](docs/operations/troubleshooting.md)
 

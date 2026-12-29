@@ -1,6 +1,6 @@
 # SSPKS-IMNKS
 
-**SPK Workbench 1.2.0** · [Release notes](docs/releases/1.2.0.md) · [Follow-up plan](docs/development/v1-follow-up.md)
+**SPK Workbench 1.2.1** · [Release notes](docs/releases/1.2.1.md) · [Follow-up plan](docs/development/v1-follow-up.md)
 
 [简体中文](README.md) · [Documentation index](docs/README.md)
 

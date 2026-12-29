@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -12,6 +14,7 @@ import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.toolchain.MirrorCatalog;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.ServicePolicy;
 import java.net.Proxy;
@@ -61,6 +64,9 @@ class NetworkRoutesTest {
             }
         };
         ReflectionTestUtils.setField(routes, "proxies", proxies);
+        MirrorCatalog catalog = mock(MirrorCatalog.class);
+        when(catalog.origin()).thenReturn("hub.docker.com");
+        ReflectionTestUtils.setField(routes, "catalog", catalog);
         NetworkRoutes.Check check = routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.toolchain, "gateway"));
         assertEquals(2, check.attempts());
         assertEquals(200, check.status());
@@ -84,6 +90,30 @@ class NetworkRoutesTest {
             registered("mirror=https://127.0.0.1"));
         assertThrows(BuildException.class, () ->
             registered("mirror=https://one.example,mirror=https://two.example"));
+    }
+
+    @Test
+    void checksTheSelectedVersionDirectoryAndHidesPreviousOriginResult() {
+        NetworkRoutes routes = new NetworkRoutes() {
+            @Override
+            int connect(URI uri, Proxy proxy) {
+                assertEquals("https://mirror.example/v2/library/golang/tags/list",
+                    uri.toString());
+                assertSame(Proxy.NO_PROXY, proxy);
+                return 200;
+            }
+        };
+        MirrorCatalog catalog = mock(MirrorCatalog.class);
+        when(catalog.origin()).thenReturn("mirror.example");
+        ReflectionTestUtils.setField(routes, "catalog", catalog);
+        ReflectionTestUtils.setField(routes,
+            "proxies",
+            registered("edge=https://mirror.example"));
+        NetworkRoutes.Check result = routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.toolchain, "@direct"));
+        assertEquals("mirror.example", result.target());
+        assertEquals(1, routes.recent().size());
+        when(catalog.origin()).thenReturn("hub.docker.com");
+        assertTrue(routes.recent().isEmpty());
     }
 
     @Test

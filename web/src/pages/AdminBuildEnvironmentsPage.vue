@@ -282,6 +282,17 @@ onMounted(load);
                     >
                         重新检测
                     </button>
+                    <button
+                        v-if="
+                            template !== 'dotnet' &&
+                            overview.automaticTemplates.includes(template)
+                        "
+                        type="button"
+                        class="secondary"
+                        @click="directory?.showSources()"
+                    >
+                        配置版本目录
+                    </button>
                     <button type="button" class="secondary" @click="network">
                         配置网络
                     </button>

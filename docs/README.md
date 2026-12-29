@@ -23,7 +23,7 @@
 | 3. [流水线节点](development/workflow-design.md)与[调度](development/scheduling-design.md) | 谁推进节点，哪里会等待、重试或去重 |
 | 4. [Worker 设计](development/worker-design.md)与[资源配置](operations/resources.md) | 何时创建进程，何时阻止扩容，缩容后如何确认资源释放 |
 | 5. [自动构建](development/automatic-build.md)与[网络和目录](operations/network.md) | 怎样识别工具、核验镜像和处理断网 |
-| 6. [工程规范](../AGENTS.md)与[版本升级](releases/1.2.0.md) | 改哪几层、如何回归和怎样回切 |
+| 6. [工程规范](../AGENTS.md)与[版本升级](releases/1.2.1.md) | 改哪几层、如何回归和怎样回切 |
 
 技术文档中的流程图和时序图使用 Mermaid。GitHub 可直接查看，离线阅读可使用支持 Mermaid 的 Markdown 预览器。每张图旁的表格和文字说明包含状态判定条件。
 

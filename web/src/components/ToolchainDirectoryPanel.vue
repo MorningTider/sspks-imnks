@@ -32,6 +32,13 @@ const failure = ref("");
 const notice = ref("");
 const pending = ref(false);
 const official = "@official";
+const sourcePanel = ref<HTMLDetailsElement>();
+function showSources() {
+    if (!sourcePanel.value) return;
+    sourcePanel.value.open = true;
+    sourcePanel.value.querySelector("summary")?.focus({ preventScroll: true });
+    sourcePanel.value.scrollIntoView({ block: "start" });
+}
 const active = computed(() =>
     sources.value?.selected === official
         ? "hub.docker.com"
@@ -122,7 +129,7 @@ function time(value: number | null) {
         : "暂无";
 }
 onMounted(() => load());
-defineExpose({ load });
+defineExpose({ load, showSources });
 </script>
 <template>
     <section class="directory card">
@@ -134,6 +141,14 @@ defineExpose({ load });
                     v-model="seconds"
                     label="进度刷新"
                 />
+                <button
+                    v-if="sources"
+                    type="button"
+                    class="secondary"
+                    @click="showSources"
+                >
+                    配置版本目录
+                </button>
                 <button
                     type="button"
                     class="secondary"
@@ -194,7 +209,7 @@ defineExpose({ load });
                         : ""
                 }}
             </p>
-            <details>
+            <details ref="sourcePanel">
                 <summary>检测与切换镜像源</summary>
                 <p class="muted">
                     目录决定版本对应的摘要，镜像拉取出口单独配置。检测读取标签、多架构清单、配置文件并试读最小镜像层。超过
@@ -259,8 +274,24 @@ defineExpose({ load });
                     v-else-if="!Object.keys(sources.mirrors).length"
                     class="muted"
                 >
-                    未登记其他来源，可由部署管理员配置 SPK_TOOLCHAIN_MIRRORS。
+                    目前只有官方目录。请按下方说明登记可直连的镜像站。
                 </p>
+                <details class="registration">
+                    <summary>如何登记镜像站（SPK_TOOLCHAIN_MIRRORS）</summary>
+                    <p>
+                        在平台的启动环境中登记可信 HTTPS 主机。Mac
+                        单机版使用安装目录下的 <code>config.env</code>，每行以
+                        <code>export</code> 开头。以下域名仅作示例。
+                    </p>
+                    <pre>
+export SPK_TOOLCHAIN_MIRRORS=edge=https://registry.example.org
+export SPK_TOOLCHAIN_CDN_HOSTS=edge=cdn.example.org</pre>
+                    <p>
+                        多站用逗号分隔。只有文件下载跳转时才填写对应的 CDN
+                        域名。重启平台后，选择模板、架构和镜像站，点击「检测能力」，通过后再「核验并启用」。切换版本目录不会修改
+                        Docker 引擎配置。
+                    </p>
+                </details>
                 <div v-if="report" class="stages" role="status">
                     <span v-for="([key, title], i) in stages" :key="key"
                         >{{ title }} ·
@@ -328,5 +359,19 @@ dd {
 details summary {
     cursor: pointer;
     margin-bottom: 12px;
+}
+.directory details {
+    scroll-margin-top: 80px;
+    min-width: 0;
+}
+.registration {
+    padding: 12px;
+    background: var(--soft, #f2f8f7);
+    border-radius: 8px;
+    margin: 12px 0;
+}
+.registration pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 </style>

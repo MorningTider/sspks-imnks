@@ -73,7 +73,8 @@ public class MirrorCatalog {
         return new Options(id.isBlank() ? OFFICIAL : id, approved.mirrors());
     }
 
-    String origin() {
+    /** 返回当前生效的 Docker 版本目录主机，仅使用部署授权的地址。 */
+    public String origin() {
         String id = options().selected();
         return OFFICIAL.equals(id) ? "hub.docker.com" : approved.mirror(id);
     }
