@@ -17,9 +17,9 @@
 | qBittorrent | queue | WebUI 端口、配置目录、样本和队列操作 |
 | siyuan-native | notes | 笔记工作区、业务接口和重启检查 |
 | EmbyServerSSPKS | media | 媒体服务接口、认证头和读写检查 |
-| MoviePilot | stores | 配置和插件存储的写入与复读 |
+| MoviePilot | stores | 配置和插件存储的写入与复读，探测时使用 python314 与 Node.js_v22 的路径别名 |
 | postgresql18 | database | 指定运行用户和数据库验证步骤 |
-| bookorbit-native | drizzle-postgres | 迁移目录、升级策略、回执、PostgreSQL 18 和最低依赖版本 |
+| bookorbit-native | drizzle-postgres | 指定源码归档、迁移目录、数据库名、升级策略、回执和 postgresql18>=18.6-10020 |
 
 [Worker 配置合并](../../worker/sspks/config/registry.py)和[服务端启动检查](../../server/src/main/java/com/morningtider/spk/artifact/component/UpgradeDeclarations.java)只允许从受信目录追加规则。删除唯一的升级契约将触发启动校验失败。直接删掉业务绑定也会让存量项目失去附加检查。本次保留全部六项。新项目优先使用[工作台验收策略](../verification/automatic-acceptance.md)和可复用节点，普通构建无需登记包名。
 
@@ -33,6 +33,12 @@
 | DSM 服务依赖 | [Compose 修订检查](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildPipelineServiceImpl.java)原来按整串文本匹配 ContainerManager。现在按依赖语义检查，允许更高的最低版本，仍要求唯一的同名依赖及最低构建号 1432。 |
 | 来源服务 | [监测清单导入](../../deploy/common/check-release.py)及[监测项目创建](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowDefinitions.java)限制 GitHub 来源。自动依赖按生态核对公共仓库、版本和摘要，例如 Cargo 的 crates.io 索引。不能凭一个新 Git 地址让平台信任任意下载站。 |
 | 验收环境 | [业务探测器](../../worker/sspks/acceptance/sspks_app_probe.py)有固定的默认执行镜像摘要。其他架构要在受信配置中指定合适的 runnerImage。它只影响验收。 |
+
+## 发行包里的项目名从哪里来
+
+对 1.4 候选的 macOS 目录和 systemd 归档分别校验清单，逐一比较同版平台 JAR、Worker 和 Web 文件。解开嵌套包后另查 1,439 个 JAR 应用条目和 63 个网页文件。六项绑定出现在两份 JSON 中，服务端与 Worker 各带一份。业务检查还有固定的探测端口、路径和数据库版本。[升级演练](../../worker/sspks/upgrade/verify_schema_upgrade.py)使用 PostgreSQL 协议，换成其他数据库需要相应的验证能力。
+
+另有三处名称只用于示例。[参数字典](../../server/src/main/resources/db/schema.sql)在 example 字段展示 `Node.js_v22:python314:ffmpeg8>=8.1.2-3`，[目录表单](../../web/src/components/WorkflowCatalogFields.vue)的占位文字和[依赖格式提示](../../web/src/utils/packageInfoValidation.ts)举例使用 ffmpeg8。示例不会自动写入套件依赖。若发布被 Node.js_v22 拦截，要核对实际生成的 SPK 中 INFO 的 install_dep_packages 及目标设备可见的依赖目录。
 
 ## 如何复查
 
