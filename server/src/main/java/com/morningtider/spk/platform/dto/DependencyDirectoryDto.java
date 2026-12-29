@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.dto;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.morningtider.spk.platform.dto.DependencySources.Ecosystem;
 import com.morningtider.spk.platform.dto.DependencySources.Group;
 import com.morningtider.spk.platform.dto.DependencySources.Repository;
@@ -14,4 +15,19 @@ public record DependencyDirectoryDto(long revision,
     List<Ecosystem> ecosystems,
     List<Repository> repositories,
     List<String> proxies,
-    boolean requiresReview) {}
+    boolean requiresReview,
+    List<Activity> activity) {
+    /** 平台收到的单次构建统计，按提交时间倒序返回。 */
+    public record Activity(long reportedAt, List<Transfer> transfers) {}
+
+    /** 只记录规范域名、授权标识及计数，禁止保存具体下载地址。 */
+    public record Transfer(String origin,
+        String source,
+        String proxy,
+        int requests,
+        int successes,
+        @JsonProperty("transient") int transientFailures,
+        long bytes,
+        long elapsedMillis,
+        boolean cooling) {}
+}

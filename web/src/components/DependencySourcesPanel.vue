@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
+    checkDependencySource,
     readDependencySources,
+    type DependencyRoute,
+    type DependencyTransfer,
     saveDependencySources,
     type DependencyDirectory,
     type DependencyGroup,
 } from "../api/dependencySources";
+import { formatDateTime } from "../utils/dateTime";
+import { formatFileSize } from "../utils/packageFile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 
 const current = ref<DependencyDirectory>();
@@ -30,34 +35,148 @@ const dirty = computed(
         current.value &&
         JSON.stringify(current.value.groups) !== JSON.stringify(draft.value),
 );
-const validation = computed(() => {
+function invalidGroup(group: DependencyGroup) {
     const data = current.value;
     if (!data) return "";
-    for (const group of draft.value) {
-        const name =
-            data.ecosystems.find((e) => e.id === group.ecosystem)?.label ??
-            group.ecosystem;
-        const seen = new Set<string>();
-        for (const route of group.routes) {
-            if (
-                route.source !== "@official" &&
-                !data.repositories.some(
-                    (repo) =>
-                        repo.ecosystem === group.ecosystem &&
-                        repo.id === route.source,
-                )
+    const name =
+        data.ecosystems.find((e) => e.id === group.ecosystem)?.label ??
+        group.ecosystem;
+    const seen = new Set<string>();
+    for (const route of group.routes) {
+        if (
+            route.source !== "@official" &&
+            !data.repositories.some(
+                (repo) =>
+                    repo.ecosystem === group.ecosystem &&
+                    repo.id === route.source,
             )
-                return name + " 的源已撤销，请重新选择。";
-            if (!["@inherit", "@direct", ...data.proxies].includes(route.proxy))
-                return name + " 的代理已撤销，请重新选择。";
-            const key = route.source + "/" + route.proxy;
-            if (seen.has(key))
-                return name + " 有重复的来源与代理组合，请调整。";
-            seen.add(key);
-        }
+        )
+            return name + " 的源已撤销，请重新选择。";
+        if (!["@inherit", "@direct", ...data.proxies].includes(route.proxy))
+            return name + " 的代理已撤销，请重新选择。";
+        const key = route.source + "/" + route.proxy;
+        if (seen.has(key)) return name + " 有重复的来源与代理组合，请调整。";
+        seen.add(key);
     }
     return "";
+}
+const validation = computed(
+    () => draft.value.map(invalidGroup).find(Boolean) ?? "",
+);
+const selectedIssue = computed(() =>
+    invalidGroup({ ecosystem: active.value, routes: routes.value }),
+);
+
+const checks = ref<(DependencyRoute & { message: string; failed?: boolean })[]>(
+    [],
+);
+const checking = ref(false);
+let pending: AbortController | undefined;
+
+function clearChecks() {
+    pending?.abort();
+    pending = undefined;
+    checking.value = false;
+    checks.value = [];
+}
+watch([active, draft], clearChecks, { deep: true, flush: "sync" });
+onUnmounted(clearChecks);
+
+async function checkRoutes() {
+    if (
+        busy.value ||
+        checking.value ||
+        !current.value ||
+        !ecosystem.value ||
+        selectedIssue.value
+    )
+        return;
+    const catalog = current.value.catalog;
+    const id = active.value;
+    const controller = new AbortController();
+    pending = controller;
+    checking.value = true;
+    const selected = routes.value.length
+        ? routes.value
+        : [{ source: "@official", proxy: "@inherit" }];
+    checks.value = selected.map((route) => ({ ...route, message: "检测中…" }));
+    await Promise.all(
+        checks.value.map(async (row) => {
+            try {
+                const result = await checkDependencySource(
+                    catalog,
+                    id,
+                    row,
+                    controller.signal,
+                );
+                if (controller.signal.aborted) return;
+                if (!result) throw new Error("未收到检测结果。");
+                row.message = [
+                    result.result,
+                    result.target,
+                    result.status != null ? "HTTP " + result.status : "",
+                    result.elapsedMillis != null
+                        ? result.elapsedMillis + " ms"
+                        : "",
+                    result.attempts > 1 ? result.attempts + " 次尝试" : "",
+                    result.at ? formatDateTime(result.at) : "",
+                ]
+                    .filter(Boolean)
+                    .join(" · ");
+            } catch (error) {
+                if (controller.signal.aborted) return;
+                row.failed = true;
+                row.message =
+                    error instanceof Error ? error.message : "检测失败。";
+            }
+        }),
+    );
+    if (pending === controller) {
+        pending = undefined;
+        checking.value = false;
+    }
+}
+
+function routeLabel(route: DependencyRoute) {
+    const source = route.source === "@official" ? "官方源" : route.source;
+    const proxy =
+        route.proxy === "@inherit"
+            ? "继承依赖代理"
+            : route.proxy === "@direct"
+              ? "直连"
+              : route.proxy;
+    return source + " · " + proxy;
+}
+
+const recent = computed(() => {
+    // Worker 上报实际采用的代理，继承策略可能已解析成直连或一个具体别名。
+    const seen = new Set<string>();
+    const rows: { reportedAt: number; transfer: DependencyTransfer }[] = [];
+    for (const report of current.value?.activity ?? []) {
+        for (const transfer of report.transfers ?? []) {
+            if (transfer.origin !== ecosystem.value?.origin) continue;
+            const key = transfer.source + "/" + transfer.proxy;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            rows.push({ reportedAt: report.reportedAt, transfer });
+        }
+    }
+    return rows;
 });
+
+function successRate(row: DependencyTransfer) {
+    if (!(row.requests > 0) || row.successes == null) return "—";
+    const percent = ((100 * row.successes) / row.requests).toLocaleString(
+        "zh-CN",
+        { maximumFractionDigits: 1 },
+    );
+    return percent + "%（" + row.successes + "/" + row.requests + "）";
+}
+function throughput(row: DependencyTransfer) {
+    return row.elapsedMillis > 0 && row.bytes != null
+        ? formatFileSize((1000 * row.bytes) / row.elapsedMillis) + "/s"
+        : "—";
+}
 
 function routesFor(id: string) {
     return draft.value.find((group) => group.ecosystem === id)?.routes ?? [];
@@ -102,6 +221,7 @@ async function sync(save = false) {
         }))
     )
         return;
+    clearChecks();
     busy.value = true;
     issue.value = notice.value = "";
     try {
@@ -250,6 +370,14 @@ onMounted(() => sync());
                 </button>
                 <button
                     type="button"
+                    class="secondary"
+                    :disabled="!ecosystem || checking || !!selectedIssue"
+                    @click="checkRoutes"
+                >
+                    {{ checking ? "检测中…" : "检测出口" }}
+                </button>
+                <button
+                    type="button"
                     :disabled="
                         (!dirty && !current.requiresReview) || !!validation
                     "
@@ -262,6 +390,71 @@ onMounted(() => sync());
             <p v-if="dirty">
                 有未保存的修改。移除某一生态的全部出口将恢复该生态默认设置。
             </p>
+            <p>
+                检测出口仅从平台发起，按当前生态的草稿逐条检测，不保存设置，也不使用
+                Worker 的私有仓库凭据。
+            </p>
+            <section v-if="checks.length" aria-live="polite" class="report">
+                <h3>平台检测 · {{ ecosystem?.label }}</h3>
+                <p
+                    v-for="row in checks"
+                    :key="row.source + '/' + row.proxy"
+                    :class="{ error: row.failed }"
+                >
+                    <strong>{{ routeLabel(row) }}</strong> · {{ row.message }}
+                </p>
+            </section>
+            <section v-if="ecosystem" class="report">
+                <h3>Worker 实际下载 · {{ ecosystem.label }}</h3>
+                <p v-if="!recent.length">
+                    暂无该生态的 Worker 下载记录。旧版 Worker 可能没有上报统计。
+                </p>
+                <template v-else>
+                    <p>
+                        按实际来源和代理展示最近 50
+                        次构建中各出口最后一次上报的数据。继承的代理可能显示为直连或具体代理。冷却状态以上报时为准。
+                    </p>
+                    <div class="history">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>来源与代理</th>
+                                    <th>上报时间（北京）</th>
+                                    <th>成功率（成功/请求）</th>
+                                    <th>临时失败</th>
+                                    <th>平均吞吐量</th>
+                                    <th>当时状态</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr
+                                    v-for="{ transfer, reportedAt } in recent"
+                                    :key="
+                                        transfer.source + '/' + transfer.proxy
+                                    "
+                                >
+                                    <th scope="row">
+                                        {{ routeLabel(transfer) }}
+                                    </th>
+                                    <td>{{ formatDateTime(reportedAt) }}</td>
+                                    <td>{{ successRate(transfer) }}</td>
+                                    <td>{{ transfer.transient ?? "—" }}</td>
+                                    <td>{{ throughput(transfer) }}</td>
+                                    <td>
+                                        {{
+                                            transfer.cooling == null
+                                                ? "—"
+                                                : transfer.cooling
+                                                  ? "冷却中"
+                                                  : "未冷却"
+                                        }}
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </template>
+            </section>
             <p>
                 超时、缺失文件、限流或服务暂不可用时，依次尝试备用源。认证、证书、跳转或完整性检查失败会停止下载。涉及私有包时，请只选择可信的内网出口，避免向公共站点发送包名。
             </p>
@@ -322,6 +515,23 @@ onMounted(() => sync());
     grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr) auto;
     align-items: end;
     gap: 0.75rem;
+}
+.report {
+    min-width: 0;
+    display: grid;
+    gap: 0.6rem;
+}
+.report h3 {
+    margin: 0;
+}
+.history {
+    min-width: 0;
+    overflow: auto;
+    max-height: 22rem;
+}
+.history table {
+    width: 100%;
+    white-space: nowrap;
 }
 .dependency-sources details p {
     margin-top: 0.7rem;

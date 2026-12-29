@@ -10,4 +10,13 @@
             last_md5 = CASE WHEN source_url = excluded.source_url THEN last_md5 ELSE NULL END,
             source_url = excluded.source_url, use_download_token = excluded.use_download_token
     </insert>
+    <select id="publicationTargets" resultType="com.morningtider.spk.source.dto.ExternalCatalogTargetDto">
+        SELECT DISTINCT COALESCE(t.model, #{legacy.unique}) AS "unique",
+               COALESCE(t.architecture, #{legacy.arch}) AS arch, p.firmware
+        FROM spk_external_source_release_rules p
+        LEFT JOIN spk_external_publication_targets t ON t.rule_id = p.rule_id
+        JOIN spk_external_source_draft_rules r ON r.id = p.rule_id
+        JOIN spk_external_sources s ON s.id = r.source_id AND s.url = r.source_url
+        WHERE r.source_id = #{id}
+    </select>
 </mapper>

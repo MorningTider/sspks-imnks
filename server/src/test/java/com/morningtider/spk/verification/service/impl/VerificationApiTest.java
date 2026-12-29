@@ -401,7 +401,22 @@ class VerificationApiTest {
             .getResponse()
             .getContentAsString();
         ObjectNode content = (ObjectNode) mapper.readTree(json).path("data");
-        createModule("combined", content.toString());
+        String combined = createModule("combined", content.toString());
+        mvc.perform(post(TEMPLATES + "/" + combined + "/1/approve")
+                .with(user("reviewer").roles("ADMIN"))
+                .with(csrf()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.composite").value(true));
+        mvc.perform(get(TEMPLATES).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].composite").value(true))
+            .andExpect(jsonPath("$.data[0].policy").doesNotExist())
+            .andExpect(jsonPath("$.data[1].composite").value(false));
+        mvc.perform(post(modules)
+                .with(user("operator").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(refs.replace(first, combined))).andExpect(status().isBadRequest());
         content.remove("checks");
         mvc.perform(post(TEMPLATES)
                 .with(user("admin").roles("ADMIN"))

@@ -162,3 +162,180 @@ class DependencyRoutingTest(unittest.TestCase):
             with self.assertRaisesRegex(auto.DependencyArchiveError, "Certificate"):
                 auto.fetch(auto.NPM, "/pkg", self.deadline, 16, self.fail)
             self.assertEqual(calls.call_count, 1)
+
+    def test_transient_failure_cools_one_route_and_probes_again_in_same_lease(self):
+        sequence = [client(503), client(200), client(200), client(200)]
+        with patch.object(auto.http.client, "HTTPSConnection", side_effect=sequence) as calls, \
+                patch.object(routes, "_now", return_value=100) as clock, routes.bind(self.policy) as stats:
+            for path in ("/one", "/two"):
+                auto.fetch(auto.NPM, path, self.deadline, 16, bytearray().extend)
+            self.assertEqual([c.args[0] for c in calls.call_args_list],
+                             ["proxy.example", "registry.npmmirror.com", "registry.npmmirror.com"])
+            clock.return_value = 130
+            auto.fetch(auto.NPM, "/probe", self.deadline, 16, bytearray().extend)
+            self.assertEqual(calls.call_args.args[0], "proxy.example")
+        self.assertEqual(stats, [
+            {"origin": auto.NPM, "source": "internal", "proxy": "relay", "requests": 2, "successes": 1,
+             "transient": 1, "bytes": 2, "elapsedMillis": 0, "cooling": False},
+            {"origin": auto.NPM, "source": "npm-cn", "proxy": "@direct", "requests": 2, "successes": 2,
+             "transient": 0, "bytes": 4, "elapsedMillis": 0, "cooling": False}])
+
+    def test_missing_is_per_file_and_another_lease_starts_fresh(self):
+        with patch.object(auto.http.client, "HTTPSConnection", side_effect=[
+                client(404), client(200), client(429), client(200), client(200)]) as calls:
+            with routes.bind(self.policy) as stats:
+                for path in ("/one", "/two"):
+                    auto.fetch(auto.NPM, path, self.deadline, 16, bytearray().extend)
+            self.assertEqual(stats[0]["requests"], 2)
+            self.assertEqual(stats[0]["transient"], 1)
+            self.assertTrue(stats[0]["cooling"])
+            with routes.bind(self.policy):
+                auto.fetch(auto.NPM, "/three", self.deadline, 16, bytearray().extend)
+            self.assertEqual(calls.call_args.args[0], "proxy.example")
+
+    def test_default_lease_stats_capture_inherited_proxy_even_on_failure(self):
+        token = POLICY.set({"network": {"dependency": "relay"}})
+        try:
+            with self.assertRaises(auto.DependencyArchiveError), routes.bind(None) as stats, \
+                    patch.object(auto.http.client, "HTTPSConnection", return_value=client(403)):
+                auto.fetch(auto.NPM, "/never-log-this", self.deadline, 16, self.fail)
+        finally:
+            POLICY.reset(token)
+        self.assertEqual(stats[0]["source"], "@official")
+        self.assertEqual(stats[0]["proxy"], "relay")
+        self.assertEqual(stats[0]["successes"], 0)
+        self.assertNotIn("never-log-this", json.dumps(stats))
+
+    def selected_private(self, ecosystem):
+        base = "https://packages.example.com:8443/repos/private"
+        record = dict(self.record, ecosystem=ecosystem, base=base, credential=False)
+        os.environ["SPK_DEPENDENCY_REPOSITORIES"] = json.dumps([record])
+        self.policy.update(catalog=routes.catalog_hash(), groups=[{"ecosystem": ecosystem, "routes": [
+            {"source": "@official", "proxy": "@direct"}, {"source": "internal", "proxy": "relay"},
+            {"source": "internal", "proxy": "@direct"}]}])
+        return base
+
+    def test_wheel_link_requires_selected_file_repository_and_only_retries_its_proxies(self):
+        base = self.selected_private("python")
+        path = "/packages/ab/cd/" + "a" * 60 + "/demo-1.0.0-py3-none-any.whl"
+        digest = hashlib.sha256(b"ok").hexdigest()
+        stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+        first, second = client(503), client(200)
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",
+                                                   side_effect=[first, second]) as calls:
+            for wrong in (base + "x", base.replace(":8443", ""), base + "/..", "https://other.example"):
+                with self.assertRaises(auto.DependencyArchiveError):
+                    auto.wheel_blob(stage, "demo", "1.0.0", wrong + path, digest, 2, "x86_64")
+            stage.materialize(auto.wheel_blob(stage, "demo", "1.0.0", base + path, digest, 2, "x86_64"))
+            self.assertEqual([c.args[0] for c in calls.call_args_list],
+                             ["proxy.example", "packages.example.com:8443"])
+            first.set_tunnel.assert_called_once_with("packages.example.com", 8443)
+            self.assertEqual(second.request.call_args.args[1], "/repos/private" + path)
+        with self.assertRaises(auto.DependencyArchiveError):
+            auto.wheel_blob(stage, "demo", "1.0.0", base + path, digest, 2, "x86_64")
+
+    def test_nuget_private_catalog_and_package_preserve_path_and_verified_identity(self):
+        base = self.selected_private("nuget")
+        catalog = "/v3/catalog0/data/2023.11.14.13.49.43/demo.1.0.0.json"
+        source = "/v3-flatcontainer/demo/1.0.0/demo.1.0.0.nupkg"
+        digest = base64.b64encode(hashlib.sha512(b"ok").digest()).decode()
+        lock = json.dumps({"version": 1, "dependencies": {"net8.0": {
+            "Demo": {"type": "Direct", "resolved": "1.0.0", "contentHash": digest}}}})
+        registration = json.dumps({"catalogEntry": base + catalog, "packageContent": base + source}).encode()
+        record = {"@id": base + catalog, "id": "Demo", "version": "1.0.0", "packageHashAlgorithm": "SHA512",
+                  "packageHash": digest, "packageSize": 2}
+        stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+        sessions = [client(404), client(200, registration), client(200, json.dumps(record).encode()), client(200)]
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection", side_effect=sessions):
+            auto.nuget_lock(stage, lock)
+            stage.finish("dotnet")
+            for session, path in zip(sessions[-2:], [catalog, source]):
+                self.assertEqual(session.request.call_args.args[1], "/repos/private" + path)
+            self.assertEqual((self.root / "nuget/demo.1.0.0.nupkg").read_bytes(), b"ok")
+        record["@id"] = "https://other.example" + catalog
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection", side_effect=[
+                client(200, registration), client(200, json.dumps(record).encode())]):
+            with self.assertRaisesRegex(auto.DependencyArchiveError, "identity"):
+                auto.nuget_lock(stage, lock)
+
+    def test_repeated_probe_failures_back_off_one_proxy_only_and_reset_after_recovery(self):
+        self.policy["groups"][0]["routes"] = [{"source": "internal", "proxy": proxy}
+                                               for proxy in ("relay", "@direct")]
+        sequence = [client(status) for status in [503, 200, 502, 200, 200, 200, 500, 200, 200]]
+        with patch.object(auto.http.client, "HTTPSConnection", side_effect=sequence) as calls, \
+                patch.object(routes, "_now") as clock, routes.bind(self.policy) as stats:
+            for when in (0, 30, 89, 90, 95, 125):
+                clock.return_value = when
+                auto.fetch(auto.NPM, "/item", self.deadline, 16, bytearray().extend)
+        relay, local = "proxy.example", "packages.example.com"
+        self.assertEqual([c.args[0] for c in calls.call_args_list],
+                         [relay, local, relay, local, local, relay, relay, local, relay])
+        self.assertEqual([(entry["proxy"], entry["transient"], entry["successes"]) for entry in stats],
+                         [("relay", 3, 2), ("@direct", 0, 4)])
+
+    def test_official_proxy_failure_does_not_cool_other_ecosystems_or_duplicate_effective_routes(self):
+        token = POLICY.set({"network": {"dependency": "relay"}})
+        self.addCleanup(POLICY.reset, token)
+        self.policy["groups"] = [{"ecosystem": key, "routes": [
+            {"source": "@official", "proxy": proxy} for proxy in ("@inherit", "relay", "@direct")]}
+            for key in ("python", "pypi")]
+        with patch.object(auto.http.client, "HTTPSConnection", side_effect=[
+                client(504), client(200), client(200), client(200)]) as calls, routes.bind(self.policy) as stats:
+            for origin in ("pypi.org", auto.WHEELS, "pypi.org"):
+                auto.fetch(origin, "/item", self.deadline, 16, bytearray().extend)
+        self.assertEqual([c.args[0] for c in calls.call_args_list],
+                         ["proxy.example", "pypi.org", "proxy.example", "pypi.org"])
+        self.assertEqual([(e["origin"], e["proxy"], e["cooling"]) for e in stats],
+                         [("pypi.org", "relay", True), ("pypi.org", "@direct", False),
+                          (auto.WHEELS, "relay", False)])
+
+    def test_no_private_link_is_rerouted_to_another_base_if_all_matching_endpoints_fail(self):
+        base = self.selected_private("python")
+        path = "/packages/ab/cd/" + "a" * 60 + "/demo-1.0.0-py3-none-any.whl"
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",
+                                                   side_effect=[client(503), client(503)]) as calls:
+            with self.assertRaises(auto.DependencyFetchUnavailable):
+                auto.fetch(auto.WHEELS, path, self.deadline, 16, self.fail, base=base)
+            with self.assertRaises(auto.DependencyArchiveError):
+                auto.fetch(auto.WHEELS, path, self.deadline, 16, self.fail, base=base + "/unknown")
+        self.assertEqual(calls.call_count, 2)
+
+    def test_pypi_metadata_and_wheel_routes_require_separate_authorization(self):
+        base = self.selected_private("python")
+        metadata = dict(self.record, id="json", ecosystem="pypi", base=base, credential=False)
+        os.environ["SPK_DEPENDENCY_REPOSITORIES"] = json.dumps(
+            json.loads(os.environ["SPK_DEPENDENCY_REPOSITORIES"]) + [metadata])
+        self.policy.update(catalog=routes.catalog_hash())
+        self.policy["groups"].append({"ecosystem": "pypi", "routes": [{"source": "json", "proxy": "@direct"}]})
+        path = "/packages/ab/cd/" + "a" * 60 + "/demo-1.0.0-py3-none-any.whl"
+        digest = hashlib.sha256(b"ok").hexdigest()
+        lock = "demo==1.0.0 --hash=sha256:" + digest
+        data = json.dumps({"urls": [{"url": base + path, "digests": {"sha256": digest}, "size": 2,
+                                     "packagetype": "bdist_wheel"}]}).encode()
+        stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+        first, second = client(200, data), client(200)
+        with routes.bind(self.policy) as stats, patch.object(auto.http.client, "HTTPSConnection",
+                                                             side_effect=[first, second]):
+            auto.python_lock(stage, "requirements.txt", lock, "x86_64")
+            stage.finish("pip")
+        self.assertEqual(first.request.call_args.args[1], "/repos/private/pypi/demo/1.0.0/json")
+        self.assertEqual(second.request.call_args.args[1], "/repos/private" + path)
+        self.assertEqual([entry["source"] for entry in stats], ["json", "internal"])
+        self.policy["groups"].pop(0)
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",
+                                                   return_value=client(200, data)) as calls:
+            with self.assertRaisesRegex(auto.DependencyArchiveError, "PyPI"):
+                auto.python_lock(stage, "requirements.txt", lock, "x86_64")
+        self.assertEqual(calls.call_count, 1)
+
+    def test_timing_counts_failed_transfers_but_not_bytes_from_incomplete_bodies(self):
+        first, second = client(200, b"bad", 4), client(200, b"good")
+        with patch.object(routes, "_now", return_value=1) as clock, \
+                patch.object(auto.http.client, "HTTPSConnection", side_effect=[first, second]), \
+                routes.bind(self.policy) as stats:
+            first.request.side_effect = lambda *a, **kw: setattr(clock, "return_value", 1.25)
+            second.request.side_effect = lambda *a, **kw: setattr(clock, "return_value", 1.75)
+            auto.fetch(auto.NPM, "/pkg", self.deadline, 16, bytearray().extend)
+        self.assertEqual([(rec["elapsedMillis"], rec["bytes"]) for rec in stats], [(250, 0), (500, 4)])
+        self.assertNotIn("packages.example", json.dumps(stats))
+        self.assertNotIn("private-example", json.dumps(stats))

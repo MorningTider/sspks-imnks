@@ -60,21 +60,29 @@ class ForgeAssets {
         Map<String, Link> result = new LinkedHashMap<>();
         JsonNode list =
             protocol == GitForge.GITLAB ? assets.path("links") : assets;
+        List<String> fields =
+            protocol == GitForge.GITLAB
+                ? List.of("url", "direct_asset_url")
+                : List.of("browser_download_url");
         for (JsonNode item : list) {
-            String url = item.path("browser_download_url").asText("");
-            if (protocol == GitForge.GITLAB) url = item
-                .path("url")
-                .asText(item.path("direct_asset_url").asText(""));
-            String name = item.path("name").asText("");
-            if (protocol == GitForge.GITLAB && !url.endsWith("/" + name)) name =
-                url.substring(url.lastIndexOf('/') + 1);
-            try {
-                URI uri = URI.create(url);
+            // 一个附件可能同时有任务地址和同仓库发行地址。保留原来能用的地址，每项只选一次。
+            for (String field : fields) {
+                String url = item.path(field).asText("");
+                if (url.isBlank()) continue;
+                String name =
+                    protocol == GitForge.GITLAB
+                        ? url.substring(url.lastIndexOf('/') + 1)
+                        : item.path("name").asText("");
+                URI uri;
+                try {
+                    uri = URI.create(url);
+                } catch (IllegalArgumentException invalidLink) {
+                    continue;
+                }
                 if (!allowed(root, tag, name, uri, protocol)) continue;
                 if (result.size() >= 100 ||
                     result.putIfAbsent(name, new Link(uri, item)) != null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_ASSET_AMBIGUOUS);
-            } catch (IllegalArgumentException invalidLink) {
-                // 外部链接或不合法的 URL 不是仓库内附件，不参与下载。
+                break;
             }
         }
         return result;

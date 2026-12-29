@@ -68,8 +68,23 @@ public class PublicationTargets {
     /** 验收结果必须属于同一设备及同一制品，且目前仍在运行已验收版本。 */
     public boolean passed(SpkArtifactDto artifact,
         PublicationTargetDto target) {
+        return "PASSED".equals(result(artifact, target));
+    }
+
+    /**
+     * 按设备和制品摘要读取最新结果。失败记录始终拒绝，清单失效时通过记录视为缺失。
+     *
+     * @param artifact 待发布制品
+     * @param target 规则指定的设备
+     * @return PASSED、FAILED 或缺少有效证据时的 null
+     */
+    public String result(SpkArtifactDto artifact, PublicationTargetDto target) {
+        String latest = mapper.latestResult(artifact.getId(),
+            artifact.getSha256(),
+            row(target));
+        if (!"PASSED".equals(latest)) return latest;
         DeviceSnapshotDto snapshot = current(target);
-        return (snapshot != null &&
+        return snapshot != null &&
             snapshot.packages() != null &&
             snapshot
                 .packages()
@@ -77,8 +92,9 @@ public class PublicationTargets {
                 .anyMatch(item ->
                         artifact.getPackageId().equals(item.packageId()) &&
                         artifact.getVersion().equals(item.version()) &&
-                        "RUNNING".equals(item.status())) &&
-            "PASSED".equals(mapper.latestResult(artifact.getId(), row(target))));
+                        "RUNNING".equals(item.status()))
+            ? latest
+            : null;
     }
 
     private DeviceSnapshotDto current(PublicationTargetDto target) {

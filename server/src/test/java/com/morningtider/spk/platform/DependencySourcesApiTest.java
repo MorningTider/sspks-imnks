@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
@@ -60,6 +62,82 @@ class DependencySourcesApiTest {
 
     @Resource
     private DependencySourcesService policies;
+
+    @Test
+    void dependencyCheckRejectsUnknownRoutesWithoutSavingOrConnecting() throws Exception {
+        String catalog = policies.read().catalog();
+        for (String source : List.of("go-cn",
+            "missing",
+            "https://example.invalid")) {
+            mvc.perform(post(API + "/check")
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(mapper.writeValueAsBytes(new Probe(catalog, "npm", source, "@direct")))).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post(API + "/check")
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsBytes(new Probe("old", "npm", "@official", "@direct")))).andExpect(status().isConflict());
+        assertNull(policies.snapshot());
+    }
+
+    @Test
+    void downloadSummariesAreBoundedAndBelongToTheirAttempt() throws Exception {
+        String summary = """
+        [dependency-summary] [{"origin":"registry.npmjs.org","source":"private","proxy":"relay","requests":2,"successes":1,"transient":1,"bytes":123,"elapsedMillis":345,"cooling":false}]
+        """;
+        for (String invalid : List.of("plain text",
+            summary.substring(0, 34),
+            summary.replace("private", "missing"),
+            summary.replace("relay", "unapproved"),
+            summary.replace("registry.npmjs.org", "pypi.org"),
+            summary.replace("123", "-1"),
+            summary.replace("123", "null"),
+            summary.replace("345", "15.2"),
+            summary.replace("private", "https://example.invalid"))) {
+            policies.recordTransfers("task", "bad", invalid);
+        }
+        assertTrue(policies.read().activity().isEmpty());
+        for (int index = 0; index < 51; index++) {
+            String attempt = "a" + index;
+            jdbc.update("INSERT INTO spk_build_attempt_logs(task_id,attempt_id,output) VALUES('task',?,'log')",
+                attempt);
+            policies.recordTransfers("task",
+                attempt,
+                summary.replace("123", Integer.toString(index)));
+            policies.recordTransfers("task", attempt, summary);
+        }
+        byte[] response = mvc
+            .perform(get(API))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        JsonNode activity = mapper
+            .readTree(response)
+            .path("data")
+            .path("activity");
+        assertEquals(50, activity.size());
+        assertEquals(50,
+            activity.get(0).path("transfers").get(0).path("bytes").asInt());
+        assertEquals(1,
+            activity.get(0).path("transfers").get(0).path("transient").asInt());
+        assertEquals(1,
+            activity.get(49).path("transfers").get(0).path("bytes").asInt());
+        assertEquals(50,
+            jdbc.queryForObject("SELECT count(*) FROM spk_dependency_activity",
+                Integer.class));
+        tasks.deleteLogs("task");
+        assertEquals(0,
+            jdbc.queryForObject("SELECT count(*) FROM spk_dependency_activity",
+                Integer.class));
+        assertTrue(policies.read().activity().isEmpty());
+    }
+
+    private record Probe(String catalog,
+        String ecosystem,
+        String source,
+        String proxy) {}
 
     private ResultActions save(DependencySources input) throws Exception {
         return mvc.perform(put(API)

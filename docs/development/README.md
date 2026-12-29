@@ -6,6 +6,20 @@
 
 从[一次真实执行的对象、代码和关联查询](engineering.md)入手，再读下方负责该阶段的设计。确定跨模块影响后按[工程规范](../../AGENTS.md)实现。遇到设计与现场不一致，先核对发行提交、部署配置和运行快照，再修改代码或文档。旧版实施记录只用来还原背景。
 
+## 跨模块回归
+
+推送和合并请求通过[业务流程检查](../../.github/workflows/platform-flows.yml)自动运行 `bash tools/check.sh flows`。本地使用 JDK 21、Maven、Python 3.12 和 Node.js 22，首次执行前在 web 目录运行 `npm ci`。提交前先检查受影响的正常、失败和兼容路径，发行前仍运行[全量验证](../releases/README.md)。
+
+| 业务路径 | 必须同时成立的条件 | 回归入口 |
+| --- | --- | --- |
+| [识别工具链](automatic-build.md) | 预览、自动接入、缓存和复核对可选工具的要求一致。扩展工具的主版本锁只在项目允许整个主版本范围时生效，Worker 再检查实测版本 | `AutomaticToolchainFlowTest`、`ToolchainCatalogTest`、`test_toolchain` |
+| [上游发行附件](../projects/git-forges.md) | GitLab 原链接不合规时检查备用地址。两者都必须通过同一套仓库、标签和附件校验 | `ForgeReleasesTest` |
+| [依赖下载](../operations/dependency-sources.md) | 仅使用授权出口和私仓路径，故障按租约、生态和实际出口隔离，缓存命中不计请求。失败构建也能保留下载报告 | `test_dependency_routes`、`DependencyReportsTest`、`DependencySourcesApiTest`、`DsmPublishingFlowTest` |
+| [验收模板](../verification/templates.md) | 组合修订不能再次嵌套，同一模板早期的普通修订仍可复用 | `VerificationApiTest`、`managedRules.test.mjs` |
+| [审批与自动发布](../platform/device-targets.md) | 切换模式保留证据要求，发布事务复查设备和制品。旧版固件目标与已绑定设备的目标均不可误删 | `SpkRuntimeTargetTest`、`deviceApproval.test.mjs` |
+
+上述检查使用本地样本、临时库和模拟网络。设备实机验证、私有仓库授权、候选发行包升级和线上切换需分别记录结果。
+
 ## 通用构建验证
 
 [24 个 Git 仓库的构建结果](git-build-matrix.md) · [套件、服务和机型的固定规则](project-coupling.md)

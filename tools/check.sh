@@ -11,6 +11,12 @@ check_module() {
             python3 -B tools/docs/check-links.py
             python3 -B tools/docs/roadmap-progress.py --check-local
             ;;
+        flows)
+            (cd worker && python3 -B -m unittest tests.test_dependency_routes tests.test_toolchain \
+                tests.test_build_worker.DependencyReportsTest)
+            (cd web && node --test tests/{dependencySources,deviceApproval,managedRules,toolchains}.test.mjs)
+            (cd server && mvn -Dtest=AutomaticToolchainFlowTest,ToolchainCatalogTest,ProjectEnvironmentTest,ForgeReleasesTest,SpkRuntimeTargetTest,VerificationApiTest,DependencySourcesApiTest,NetworkRoutesTest,DsmPublishingFlowTest#publishesImmutableBuildRecipeVersionsFromApprovedRevisions test)
+            ;;
         web)
             (cd web && npm run typecheck && npm test && npm run format:check && npm run build)
             ;;
@@ -32,8 +38,8 @@ check_module() {
 
 case "${1:-all}" in
     -h|--help)
-        echo "用法  bash tools/check.sh [all | docs web server worker deploy]"
-        echo "可指定多个模块。先在 web 运行 npm ci。可选集成测试需要另行准备 Docker 镜像和工具。"
+        echo "用法  bash tools/check.sh [all | flows | docs web server worker deploy]"
+        echo "flows 快速检查跨模块业务，all 包含其全部用例。可指定多个模块。先在 web 运行 npm ci。可选集成测试需要另行准备 Docker 镜像和工具。"
         exit 0 ;;
     all) [[ $# -le 1 ]] || exit 2; set -- docs worker deploy web server ;;
 esac

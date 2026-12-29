@@ -15,7 +15,8 @@ public record DependencySourcesVo(long revision,
     List<Ecosystem> ecosystems,
     List<Repository> repositories,
     List<String> proxies,
-    boolean requiresReview) {
+    boolean requiresReview,
+    List<DependencyDirectoryDto.Activity> activity) {
     /**
      * 提取页面可见的部署目录与策略。
      *
@@ -29,8 +30,15 @@ public record DependencySourcesVo(long revision,
             data.ecosystems(),
             data.repositories(),
             data.proxies(),
-            data.requiresReview());
+            data.requiresReview(),
+            data.activity());
     }
+
+    /** 仅选择已授权的来源，不接收地址或认证信息。 */
+    public record Probe(String catalog,
+        String ecosystem,
+        String source,
+        String proxy) {}
 
     /**
      * 保存时只接收修订、摘要和有序标识。

@@ -20,6 +20,7 @@ public final class VerificationVo {
         long createdAt,
         String approvedBy,
         Long approvedAt,
+        boolean composite,
         JsonNode policy) {
         /**
          * 映射模板及审批状态。
@@ -35,6 +36,7 @@ public final class VerificationVo {
                 value.createdAt(),
                 value.approvedBy(),
                 value.approvedAt(),
+                value.composite(),
                 value.policy());
         }
     }

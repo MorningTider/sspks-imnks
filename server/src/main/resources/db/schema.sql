@@ -3130,6 +3130,22 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_dependency_sources','actor','修改管理员'),
  ('spk_dependency_sources','updated_at','保存时间戳');
 
+-- 每次尝试只接受一份下载摘要，日志清理时同步删除。
+CREATE TABLE IF NOT EXISTS spk_dependency_activity (
+    task_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    reported_at INTEGER NOT NULL,
+    samples_json TEXT NOT NULL,
+    PRIMARY KEY(task_id,attempt_id),
+    FOREIGN KEY(task_id,attempt_id) REFERENCES spk_build_attempt_logs(task_id,attempt_id) ON DELETE CASCADE
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_dependency_activity','','最近 50 次有依赖下载统计的构建尝试'),
+ ('spk_dependency_activity','task_id','所属构建任务标识'),
+ ('spk_dependency_activity','attempt_id','所属构建尝试标识'),
+ ('spk_dependency_activity','reported_at','平台接收统计的毫秒时间戳'),
+ ('spk_dependency_activity','samples_json','按生态、来源和代理汇总的下载计数与耗时');
+
 -- 主查询目标和独立编辑的多机型矩阵互不覆盖。
 CREATE TABLE IF NOT EXISTS spk_external_source_targets (
     source_id TEXT PRIMARY KEY REFERENCES spk_external_sources(id) ON DELETE CASCADE,

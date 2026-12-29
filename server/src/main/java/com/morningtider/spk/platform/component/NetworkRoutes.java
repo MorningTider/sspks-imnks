@@ -199,8 +199,29 @@ public class NetworkRoutes {
 
     /** 真实 HTTPS 检测，只对瞬时失败重试一次。Docker 401 只代表服务可达。 */
     public Check probe(Test test) {
+        Check result = probe(test, target(test), null);
+        checks.put(test.kind(), result);
+        return result;
+    }
+
+    /**
+     * 测试服务端从部署目录选出的依赖仓库，不使用 Worker 凭据，也不覆盖通用出口检测。
+     *
+     * @param endpoint 已登记的仓库基址
+     * @param proxyId 已登记的代理、直连或继承策略
+     * @return 平台侧本次连接结果
+     */
+    public Check probeDependency(URI endpoint, String proxyId) {
+        String selection = "@inherit".equals(proxyId)
+            ? settings.automation().services().dependencyProxy()
+            : proxyId;
+        return probe(new Test(Kind.dependency, selection),
+            new Target(endpoint.getRawAuthority()),
+            endpoint);
+    }
+
+    private Check probe(Test test, Target target, URI endpoint) {
         long started = System.nanoTime();
-        Target target = target(test);
         String host = target.host();
         Proxy proxy = route(test);
         int attempts = 0;
@@ -215,7 +236,10 @@ public class NetworkRoutes {
                     : "/v2/library/golang/tags/list";
                 default -> "/";
             };
-            URI uri = URI.create("https://" + host + path);
+            URI uri =
+                endpoint == null
+                    ? URI.create("https://" + host + path)
+                    : endpoint;
             while (attempts < 2) {
                 attempts++;
                 status = null;
@@ -240,7 +264,7 @@ public class NetworkRoutes {
                 }
             }
         } else host = "";
-        Check check = new Check(test.kind(),
+        return new Check(test.kind(),
             test.selection(),
             host,
             result,
@@ -248,8 +272,6 @@ public class NetworkRoutes {
             TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
             attempts,
             Instant.now());
-        checks.put(test.kind(), check);
-        return check;
     }
 
     int connect(URI uri, Proxy proxy, boolean managed) throws IOException {

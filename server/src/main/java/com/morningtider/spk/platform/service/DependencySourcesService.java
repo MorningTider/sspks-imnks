@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.service;
 
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
 import com.morningtider.spk.platform.dto.DependencySources;
 
@@ -13,6 +14,27 @@ public interface DependencySourcesService {
      * @return 可选项和当前策略
      */
     DependencyDirectoryDto read();
+
+    /**
+     * 保存随构建结果上报的汇总。缺失或格式不符时不计入统计。
+     *
+     * @param task 构建任务
+     * @param attempt 单次尝试
+     * @param summary Worker 领取阶段日志
+     */
+    void recordTransfers(String task, String attempt, String summary);
+
+    /**
+     * 使用当前授权目录检测单个下载出口，草稿不会被保存。
+     *
+     * @param catalog 页面读取的授权目录摘要
+     * @param ecosystem 生态标识
+     * @param route 来源和代理标识
+     * @return 平台侧连接检测结果
+     */
+    NetworkRoutes.Check check(String catalog,
+        String ecosystem,
+        DependencySources.Route route);
 
     /**
      * 以页面读取的修订和授权目录为前提更新路由。

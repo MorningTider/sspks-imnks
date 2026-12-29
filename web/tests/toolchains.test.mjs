@@ -252,6 +252,7 @@ test("预设只接受每个工具单一的稳定数字版本和明确架构", as
         go: "1.20",
         rust: "1.73.1",
     });
+    assert.deepEqual(parseToolVersions("compiler=21"), { compiler: "21" });
     assert.equal(parseToolVersions(""), null);
     for (const value of [
         "java=>=21",
@@ -819,14 +820,26 @@ test("工具锁历史显示项目及其目录，点击查看任务保留项目�
 });
 
 test("平台登记工具按目录生成候选，只传递匹配工具的版本要求", async () => {
-    const { candidates } = await vite.ssrLoadModule("/src/utils/recipeCandidates.ts");
-    for (const name of ["crystal","zig"]) {
-        const template="custom:"+name+":long";
-        const result=candidates({ buildLocations: [{workDirectory:"nested", templates:[template,"custom:oops:arbitrary"],
-            tools:[{tool:name,constraint:"*",evidence:template},{tool:"node",constraint:"20",evidence:"other"}]}]});
-        assert.equal(result.length,1);
-        assert.equal(result[0].command,name+" build");
-        assert.equal(result[0].tools[0].tool,name);
-        assert.equal(result[0].tools.length,1);
+    const { candidates } = await vite.ssrLoadModule(
+        "/src/utils/recipeCandidates.ts",
+    );
+    for (const name of ["crystal", "zig"]) {
+        const template = "custom:" + name + ":long";
+        const result = candidates({
+            buildLocations: [
+                {
+                    workDirectory: "nested",
+                    templates: [template, "custom:oops:arbitrary"],
+                    tools: [
+                        { tool: name, constraint: "*", evidence: template },
+                        { tool: "node", constraint: "20", evidence: "other" },
+                    ],
+                },
+            ],
+        });
+        assert.equal(result.length, 1);
+        assert.equal(result[0].command, name + " build");
+        assert.equal(result[0].tools[0].tool, name);
+        assert.equal(result[0].tools.length, 1);
     }
 });

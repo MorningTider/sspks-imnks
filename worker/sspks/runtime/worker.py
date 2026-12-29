@@ -645,8 +645,11 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         print(f"Build {task['id']} stage={stage}", flush=True)
 
     log_stage("claimed")
+    transfers = []
+    summary_path = workspace / "claimed.log"
     try:
-        with dependency_routes.bind(dependency_sources), managed_attempt(managed_acceptance):
+        summary_path.unlink(missing_ok=True)
+        with dependency_routes.bind(dependency_sources) as transfers, managed_attempt(managed_acceptance):
             independent = task.get("source") == "WORKSPACE"
             log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
             source_icon = package_icon and not package_icon.startswith(("base64:", "payload:"))
@@ -700,6 +703,12 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         phases.append(f"attempt-end:{elapsed_millis()}")
         return None, {"phaseTrace": phases, "failureStage": stage,
                       **read_image_evidence(workspace / "image-evidence")}
+    finally:
+        if transfers:
+            summary = "[dependency-summary] " + json.dumps(transfers, separators=(",", ":")) + "\n"
+            with suppress(OSError):
+                summary_path.write_text(summary, encoding="utf-8")
+                record_build_output(summary.encode())
     if script is not None:
         log_stage("report-script")
         return artifact, {"phaseTrace": phases, "scriptSucceeded": True}

@@ -77,7 +77,7 @@ class AutoDependenciesTest(unittest.TestCase):
         self.git("update-index", "--add", "--cacheinfo", f"{mode},{blob},src/{path}")
         self.tree = self.git("write-tree")
 
-    def fetch(self, host, resource, deadline, limit, write):
+    def fetch(self, host, resource, deadline, limit, write, *, base=None):
         auto.public_path(host, resource)
         self.requests.append((host, resource))
         content = self.content[(host, resource)]

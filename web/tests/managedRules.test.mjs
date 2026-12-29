@@ -108,7 +108,18 @@ test("只组合已审批的不同模块，按选定顺序提交精确版本，�
         { id: "a", revision: 2, approvedBy: "tester" },
         { id: "b", revision: 1, approvedBy: "tester" },
         { id: "c", revision: 1 },
+        { id: "d", revision: 2, approvedBy: "tester", composite: true },
+        { id: "d", revision: 1, approvedBy: "tester", composite: false },
     ];
+    assert.deepEqual(
+        state.choices.value
+            .filter((item) => item.id === "d")
+            .map((item) => item.revision),
+        [1],
+    );
+    state.addModule({ target: { value: "d/2" } });
+    assert.equal(state.picked.value.length, 0);
+    state.entries.value = state.entries.value.filter((item) => item.id !== "d");
     for (const value of ["c/1", "b/1", "a/2", "a/1"])
         state.addModule({ target: { value } });
     assert.equal(state.choices.value.length, 0);

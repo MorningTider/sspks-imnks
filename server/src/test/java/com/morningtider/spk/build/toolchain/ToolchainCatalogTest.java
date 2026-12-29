@@ -38,6 +38,28 @@ class ToolchainCatalogTest {
     private final BuildImageService registries = mock(BuildImageService.class);
     private int requests;
 
+    @Test
+    void onlyManagedMajorPinsNeedCompleteCoverageAcrossAlternatives() {
+        String template = "custom:compiler:long";
+        for (String allowed : List.of("*",
+            "21",
+            "21.x",
+            ">=21 <21.1 || >=21.1 <22",
+            "[21,22)")) {
+            assertTrue(ToolVersions.matchesLock(template, "21", allowed),
+                allowed);
+        }
+        for (String narrow : List.of("=21.0.0",
+            "!=21.2",
+            ">=21 <21.1 || >=21.2 <22")) {
+            assertFalse(ToolVersions.matchesLock(template, "21", narrow),
+                narrow);
+        }
+        assertTrue(ToolVersions.matchesLock("maven", "21", ">=21 <21.1"));
+        assertTrue(ToolVersions.matchesLock(template, "21.0.5", ">=21 <21.1"));
+        assertFalse(ToolVersions.matchesLock(template, "21.2", ">=21 <21.1"));
+    }
+
     private JsonNode tag(String name) {
         return mapper.valueToTree(Map.of("name",
                 name,

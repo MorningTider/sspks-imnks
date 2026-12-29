@@ -126,7 +126,9 @@ public class ToolchainCache {
         return (lock != null &&
             lock.startsWith(query.platform() + ";") &&
             ToolchainCatalog.validLock(query.template(), image, lock) &&
-            ToolchainCatalog.matches(rules, ToolchainCatalog.versions(lock)));
+            ToolchainCatalog.matches(query.template(),
+                rules,
+                ToolchainCatalog.versions(lock)));
     }
 
     private static Resolution result(Query query,

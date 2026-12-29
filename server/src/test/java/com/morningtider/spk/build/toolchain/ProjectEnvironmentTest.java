@@ -108,6 +108,22 @@ class ProjectEnvironmentTest {
     }
 
     @Test
+    void managedCompilerEvidenceIncludesAnIsolatedMajorVersionOnlyWhenItMatchesThePin() throws Exception {
+        project("client", ".", "shell");
+        db.update("UPDATE spk_build_pipeline_revisions SET schema_version=17 WHERE id='client'");
+        db.update("INSERT INTO spk_build_stage_toolchains VALUES('client',0,'preset:custom:compiler:long','linux/amd64;compiler=21')");
+        phase("a1");
+        db.update("INSERT INTO spk_build_attempt_logs VALUES('client','a1',?)",
+            "SPK build stage report a1\n" +
+                """
+                {"phaseOutputs":{"custom-stage-1":"Verified compiler 210\\nVerified compiler 21 rc\\nVerified other 21\\nVerified compiler 21"},"phaseImages":{}}
+                """);
+        JsonNode versions = read("client").at("/steps/0/versions");
+        assertEquals("21", versions.path("compiler").asText());
+        assertEquals(1, versions.size());
+    }
+
+    @Test
     void separatesClientContainerFromDeclarationsAndOnlyUsesMatchingAttempt() throws Exception {
         project("client", "services/backend", "shell");
         db.update("INSERT INTO spk_build_stage_buildkit VALUES('client',0)");

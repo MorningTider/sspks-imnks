@@ -39,6 +39,10 @@ class DependencyFetchUnavailable(DependencyArchiveError):
     """A transient transport failure. Policy and integrity failures are not retryable."""
 
 
+class DependencyNotFound(DependencyFetchUnavailable):
+    """An explicit route lacks this file. Other files may be present."""
+
+
 MiB = 1024 ** 2
 MAX_LOCK = 12 * MiB
 MAX_METADATA = 32 * MiB
@@ -123,6 +127,7 @@ class Blob:
     digest: str
     algorithm: str = "sha256"
     size: int | None = None
+    base: str | None = None
 
 
 def public_path(origin, resource):
@@ -182,12 +187,12 @@ def https_client(origin, deadline, *, kind="dependency", proxy=None):
     return client
 
 
-def registry_download(origin, resource, deadline, limit, write):
+def registry_download(origin, resource, deadline, limit, write, *, base=None):
     """Retry transient transport failures only. Partial attempts never reach a checksum or cache."""
     public_path(origin, resource)
-    choices = routes.destinations(origin)
+    choices = routes.ordered(origin, base)
     if not choices:
-        return _download(origin, resource, deadline, limit, write)
+        return _download(origin, resource, deadline, limit, write, None)
     for index, target in enumerate(choices):
         if index == len(choices) - 1:
             return _download(origin, resource, deadline, limit, write, target)
@@ -204,7 +209,21 @@ def registry_download(origin, resource, deadline, limit, write):
             return received
 
 
-def _download(origin, resource, deadline, limit, write, target=None):
+def _download(origin, resource, deadline, limit, write, target):
+    with routes.attempt(origin, target) as endpoint:
+        try:
+            received = _transfer(origin, resource, deadline, limit, write, target)
+        except DependencyNotFound:
+            endpoint.reachable(0)
+            raise
+        except DependencyFetchUnavailable:
+            endpoint.unavailable()
+            raise
+        endpoint.reachable(received)
+        return received
+
+
+def _transfer(origin, resource, deadline, limit, write, target):
     destination, path = target.address(resource) if target else (origin, resource)
     headers = target.headers() if target else {}
     key = (origin, target)
@@ -221,7 +240,9 @@ def _download(origin, resource, deadline, limit, write, target=None):
         client.request("GET", path, headers={"Accept-Encoding": "gzip" if metadata else "identity",
                                              "User-Agent": "SSPKS-Worker/1", **headers})
         with client.getresponse() as response:
-            if response.status in (408, 429, 500, 502, 503, 504) or (response.status == 404 and target is not None):
+            if response.status == 404 and target is not None:
+                raise DependencyNotFound(f"HTTP 404 from {origin}.")
+            if response.status in (408, 429, 500, 502, 503, 504):
                 raise DependencyFetchUnavailable(f"Temporary HTTP {response.status} from {origin}.")
             encoding = response.getheader("Content-Encoding", "identity")
             check(response.status == 200 and (encoding == "identity" or (metadata and encoding == "gzip")),
@@ -266,8 +287,8 @@ def _download(origin, resource, deadline, limit, write, target=None):
 REGISTRIES = Adapters({"registry-https": registry_download})
 
 
-def fetch(origin, resource, deadline, limit, write):
-    return REGISTRIES.acquire("registry-https", origin, resource, deadline, limit, write)
+def fetch(origin, resource, deadline, limit, write, *, base=None):
+    return REGISTRIES.acquire("registry-https", origin, resource, deadline, limit, write, base=base)
 
 
 class Stage:
@@ -335,9 +356,9 @@ class Stage:
         check(allowed > 0, "Insufficient dependency budget or free space.")
         return allowed
 
-    def metadata(self, host, path):
+    def metadata(self, host, path, *, base=None):
         data = bytearray()
-        received = fetch(host, path, self.deadline, min(self.budget(), MAX_LOCK), data.extend)
+        received = fetch(host, path, self.deadline, min(self.budget(), MAX_LOCK), data.extend, base=base)
         self.left -= received or len(data)
         self.metadata_left -= len(data)
         check(self.metadata_left >= 0, "Registry metadata exceeds decompression budget.")
@@ -404,7 +425,7 @@ class Stage:
             # The temporary file stays in the attempt, so interrupted fetches never become cache hits.
             with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as stream:
                 temporary = Path(stream.name)
-                fetch(blob.origin, blob.resource, self.deadline, limit, stream.write)
+                fetch(blob.origin, blob.resource, self.deadline, limit, stream.write, base=blob.base)
             check(self.checksum(temporary, blob), f"Dependency checksum mismatch from {blob.origin}.")
             if temporary.stat().st_dev != self.cache.stat().st_dev:
                 pending = entry.with_suffix(".stage")
@@ -617,10 +638,9 @@ def pnpm_lock(stage, text):
 
 
 def wheel_blob(stage, name, version, url, checksum, size, arch):
-    parsed = urlsplit(url)
-    match = re.fullmatch(r"/packages/[A-Fa-f0-9]{2}/[A-Fa-f0-9]{2}/[A-Fa-f0-9]{60}/([a-zA-Z0-9_+.\-]+\.whl)", parsed.path)
-    check(parsed.scheme == "https" and parsed.netloc == WHEELS and not parsed.query and not parsed.fragment
-          and match and HEX.fullmatch(checksum), "Use SHA-256 pinned PyPI wheel files only.")
+    resource, base = routes.reference(WHEELS, url)
+    match = re.fullmatch(r"/packages/[A-Fa-f0-9]{2}/[A-Fa-f0-9]{2}/[A-Fa-f0-9]{60}/([a-zA-Z0-9_+.\-]+\.whl)", resource)
+    check(match and HEX.fullmatch(checksum), "Use SHA-256 pinned PyPI wheel files only.")
     filename = match[1]
     parts = filename[:-4].split("-")
     check(len(parts) in (5, 6) and re.sub("[-_.]+", "-", parts[0].lower()) == re.sub("[-_.]+", "-", name.lower())
@@ -642,7 +662,7 @@ def wheel_blob(stage, name, version, url, checksum, size, arch):
         return None
     if not any(compatible(p) for p in parts[-3].split(".")):
         return None
-    return Blob(filename, WHEELS, parsed.path, checksum, size=size)
+    return Blob(filename, WHEELS, resource, checksum, size=size, base=base)
 
 
 def wheel(stage, name, version, url, checksum, size, arch):
@@ -868,19 +888,22 @@ def nuget_lock(stage, text):
                 continue
             requested[file] = key
             # The signed .nupkg and the SDK's locked package content can have different hashes.
-            # Verify the complete download against its official catalog record before mounting.
+            # Verify the complete download against its approved catalog record before mounting.
             source = f"/v3-flatcontainer/{name}/{version}/{file}"
             registration = stage.metadata(host, f"/v3/registration5-gz-semver2/{name}/{version}.json")
-            prefix = f"https://{host}"
-            entry = registration.get("catalogEntry", "")
-            check(registration.get("packageContent") == prefix + source and isinstance(entry, str) and
-                  re.fullmatch(re.escape(prefix) + r"/v3/catalog0/data/[0-9.]{10,32}/" +
-                               re.escape(f"{name}.{version}.json"), entry), "Untrusted NuGet catalog reference.")
-            record = stage.metadata(host, entry[len(prefix):])
-            check(record.get("@id") == entry and record["id"].lower() == name and record["version"].lower() == version
+            package_path, package_base = routes.reference(host, registration.get("packageContent"))
+            catalog_url = registration.get("catalogEntry")
+            entry, catalog_base = routes.reference(host, catalog_url)
+            # An explicit private reference pins the pair to one repository, including on retries.
+            base = package_base or catalog_base
+            check(package_path == source and (not catalog_base or catalog_base == base) and
+                  re.fullmatch(r"/v3/catalog0/data/[0-9.]{10,32}/" + re.escape(f"{name}.{version}.json"), entry),
+                  "Untrusted NuGet catalog reference.")
+            record = stage.metadata(host, entry, base=base)
+            check(record.get("@id") == catalog_url and record["id"].lower() == name and record["version"].lower() == version
                   and record["packageHashAlgorithm"].upper() == "SHA512", "Unexpected NuGet package identity.")
             _, digest = integrity("sha512-" + record["packageHash"])
-            stage.add(Blob("nuget/" + file, host, source, digest, "sha512", record["packageSize"]))
+            stage.add(Blob("nuget/" + file, host, source, digest, "sha512", record["packageSize"], base=base))
             if content_hash != digest:
                 signed.append(file + " " + package["contentHash"] + "\n")
     if signed:

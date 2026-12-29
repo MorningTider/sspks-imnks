@@ -2,6 +2,8 @@ package com.morningtider.spk.artifact;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
@@ -22,6 +24,7 @@ import com.morningtider.spk.device.dto.DeviceSnapshotDto;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
 import com.morningtider.spk.source.dto.ExternalPackageDto;
+import com.morningtider.spk.source.exception.ExternalSourceException;
 import com.morningtider.spk.source.service.ExternalDraftRuleService;
 import com.morningtider.spk.upstream.component.UpstreamWorkflowApproval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
@@ -177,6 +180,46 @@ class SpkRuntimeTargetTest {
     }
 
     @Test
+    void independentApprovalRequiresTheSelectedDeviceAndCurrentArtifact() throws Exception {
+        Approval rule = new Approval(Approval.Mode.AUTO,
+            packageId,
+            FIRMWARE,
+            null,
+            null,
+            null,
+            null,
+            null,
+            true,
+            target());
+        Approval waiting = new Approval(Approval.Mode.AUTO,
+            packageId,
+            FIRMWARE,
+            null,
+            null,
+            null,
+            null,
+            null,
+            false,
+            target());
+        approval.validate(rule, true);
+        assertEquals(rule,
+            json.readValue(json.writeValueAsBytes(rule), Approval.class));
+        save(legacy("PASSED")).andExpect(status().isOk());
+        assertFalse(approval.decide("demo", rule, artifact).approved());
+        assertNull(approval.decide("demo", waiting, artifact));
+        save(bound("PASSED")).andExpect(status().isOk());
+        assertTrue(approval.decide("demo", rule, artifact).approved());
+        String hash = artifact.getSha256();
+        artifact.setSha256("0".repeat(64));
+        assertFalse(approval.verifyRules(rule, artifact).approved());
+        artifact.setSha256(hash);
+        snapshot(MODEL, FIRMWARE, packageId, "0.9", "STOPPED", "SSH");
+        assertNull(approval.verifyRules(waiting, artifact));
+        save(bound("FAILED")).andExpect(status().isOk());
+        assertFalse(approval.verifyRules(waiting, artifact).approved());
+    }
+
+    @Test
     void rejectsIncompleteBindingAndStaleOrFailedSamplesAtomically() throws Exception {
         save(legacy("FAILED").put("deviceId", id)).andExpect(status().isBadRequest());
         save(legacy("FAILED").put("sampledAt", sampledAt)).andExpect(status().isBadRequest());
@@ -308,6 +351,59 @@ class SpkRuntimeTargetTest {
     }
 
     @Test
+    void firmwareOnlyRuleAlsoRequiresItsOriginalTarget() throws Exception {
+        String endpoint = "/api/admin/sources/configurations/" + id;
+        db.update("INSERT INTO spk_external_sources(id,name,url,firmware) VALUES (?,?,?,?)",
+            id,
+            packageId,
+            "https://fixture.invalid/",
+            FIRMWARE);
+        ExternalCatalogTargetDto legacy = ExternalCatalogTargetDto.configured(null,
+            FIRMWARE);
+        ExternalCatalogTargetDto other = new ExternalCatalogTargetDto(MODEL,
+            "armv8",
+            FIRMWARE);
+        ObjectNode input = json
+            .createObjectNode()
+            .put("packageId", packageId)
+            .put("arch", legacy.arch())
+            .put("redistributionConfirmed", true)
+            .put("publishFirmware", "7.3-72806");
+        mvc.perform(post(endpoint + "/draft-rules")
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(input)))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.errorCode").value("0060030"));
+        input.put("publishFirmware", FIRMWARE);
+        mvc.perform(post(endpoint + "/draft-rules")
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(input))).andExpect(status().isOk());
+        mvc.perform(put(endpoint + "/matrix")
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(List.of(other))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0060031"));
+        db.update("INSERT INTO spk_external_source_matrices(source_id,targets_json) VALUES (?,?)",
+            id,
+            json.writeValueAsString(List.of(other)));
+        assertEquals("0060030",
+            assertThrows(ExternalSourceException.class, () ->
+                drafts.stage(id, List.of())).getErrorCode());
+        mvc.perform(put(endpoint + "/matrix")
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(List.of(other, legacy)))).andExpect(status().isOk());
+        drafts.stage(id, List.of());
+    }
+
+    @Test
     void externalRuleUsesDeviceMatrixAndSkipsDifferentModelWithNewerVersion() throws Exception {
         String url = "https://fixture.invalid/";
         String endpoint =
@@ -348,6 +444,28 @@ class SpkRuntimeTargetTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.publishTarget.model").value(MODEL));
         String rule = drafts.list(id).getFirst().id();
+        String matrix = "/api/admin/sources/configurations/" + id + "/matrix";
+        mvc.perform(put(matrix)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(List.of(other))))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0060031"));
+        mvc.perform(get(matrix).with(user("tester").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].unique").value(MODEL));
+        db.update("UPDATE spk_external_source_matrices SET targets_json=? WHERE source_id=?",
+            json.writeValueAsString(List.of(other)),
+            id);
+        assertEquals("0060030",
+            assertThrows(ExternalSourceException.class, () ->
+                drafts.stage(id, List.of())).getErrorCode());
+        mvc.perform(put(matrix)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(List.of(arm, other)))).andExpect(status().isOk());
         String md5 = "a".repeat(32);
         db.update("UPDATE spk_external_source_draft_rules SET last_version='1.0',last_md5=? WHERE id=?",
             md5,
@@ -379,6 +497,14 @@ class SpkRuntimeTargetTest {
         drafts.stage(id, variants);
         assertEquals("PUBLISHED",
             packages.find(artifact.getId(), false).getState());
+        drafts.remove(id, rule);
+        mvc.perform(put(matrix)
+                .with(user("tester").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(List.of(other))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].unique").value(other.unique()));
     }
 
     @Test

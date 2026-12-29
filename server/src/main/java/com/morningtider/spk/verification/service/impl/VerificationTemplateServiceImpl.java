@@ -70,6 +70,7 @@ public class VerificationTemplateServiceImpl
             System.currentTimeMillis(),
             null,
             null,
+            policy.has("modules"),
             policy.toString());
         if (templates.append(draft) != 1) throw new VerificationException(VerificationErrorCode.TEMPLATE_CHANGED);
         return dto(draft);
@@ -125,6 +126,7 @@ public class VerificationTemplateServiceImpl
             row.createdAt(),
             row.approvedBy(),
             row.approvedAt(),
+            row.composite(),
             row.json() == null ? null : parse(row.json()));
     }
 

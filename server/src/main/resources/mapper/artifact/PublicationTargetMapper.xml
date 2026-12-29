@@ -30,7 +30,7 @@
         FROM spk_runtime_checks AS c
         JOIN spk_runtime_check_targets AS t ON t.check_id = c.id
         JOIN spk_artifacts AS a ON a.id = c.artifact_id AND a.sha256 = c.sha256
-        WHERE c.artifact_id = #{artifact} AND c.firmware = #{target.firmware}
+        WHERE c.artifact_id = #{artifact} AND c.sha256 = #{sha256} AND c.firmware = #{target.firmware}
           AND t.device_id = #{target.deviceId} AND t.model = #{target.model}
           AND t.architecture = #{target.architecture}
         ORDER BY c.rowid DESC LIMIT 1

@@ -110,6 +110,7 @@ export interface TemplateSummary extends TemplateReference {
     createdAt: number;
     approvedBy: string | null;
     approvedAt: number | null;
+    composite: boolean;
 }
 export interface TemplateContent {
     name: string;

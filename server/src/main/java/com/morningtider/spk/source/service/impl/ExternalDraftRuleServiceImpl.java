@@ -105,9 +105,11 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
         PublicationTargetDto target = input.publishTarget();
         PublicationTargetDto previous = targets.external(saved.getId());
         targets.requireSelection(target, input.publishFirmware(), previous);
-        if (target != null &&
-            (!target.architecture().equals(input.arch()) ||
-                !configs.loadMatrix(sourceId).contains(catalogTarget(target)))) {
+        ExternalCatalogTargetDto required = catalogTarget(target,
+            input.publishFirmware());
+        if (required != null &&
+            (!required.arch().equals(input.arch()) ||
+                !configs.loadMatrix(sourceId).contains(required))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_DRAFT_RULE_TARGET);
         }
         if (input.publishFirmware() == null) {
@@ -157,7 +159,11 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
         }
     }
 
-    private ExternalCatalogTargetDto catalogTarget(PublicationTargetDto target) {
+    private ExternalCatalogTargetDto catalogTarget(PublicationTargetDto target,
+        String firmware) {
+        if (firmware == null) return null;
+        if (target == null) return ExternalCatalogTargetDto.configured(null,
+            firmware);
         return new ExternalCatalogTargetDto(target.model(),
             target.architecture(),
             target.firmware());
@@ -168,7 +174,13 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
         ExternalReleaseRuleDo release = releases.selectById(rule.getId());
         PublicationTargetDto binding = targets.external(rule.getId());
         ExternalCatalogTargetDto required =
-            binding == null ? null : catalogTarget(binding);
+            release == null
+                ? null
+                : catalogTarget(binding, release.getFirmware());
+        if (required != null &&
+            !configs.loadMatrix(rule.getSourceId()).contains(required)) {
+            throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_DRAFT_RULE_TARGET);
+        }
         List<ExternalCatalogMatchDto> candidates = new ArrayList<>();
         for (ExternalCatalogMatchDto match : matches) {
             ExternalPackageDto entry = match.entry();
@@ -210,22 +222,8 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
                     !entry.md5().equalsIgnoreCase(rule.getLastMd5())))) {
             throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_DRAFT_VARIANT_CONFLICT);
         }
-        ExternalCatalogTargetDto releaseTarget =
-            release == null
-                ? null
-                : selected
-                      .targets()
-                      .stream()
-                      .filter(target ->
-                          required != null
-                              ? required.equals(target)
-                              : DsmTarget.DEFAULT.unique().equals(target.unique()) &&
-                                release.getFirmware().equals(target.firmware()))
-                      .findFirst()
-                      .orElse(null);
-        if (order == 0 &&
-            (releaseTarget == null || release.getArtifactId() != null)) {
-            if (releaseTarget != null) {
+        if (order == 0 && (required == null || release.getArtifactId() != null)) {
+            if (required != null) {
                 publishCurrent(rule,
                     release,
                     binding,
@@ -234,9 +232,7 @@ public class ExternalDraftRuleServiceImpl implements ExternalDraftRuleService {
             }
             return;
         }
-        ExternalMatrixSelectionDto selection = new ExternalMatrixSelectionDto(releaseTarget == null
-                ? selected.targets().getFirst()
-                : releaseTarget,
+        ExternalMatrixSelectionDto selection = new ExternalMatrixSelectionDto(required == null ? selected.targets().getFirst() : required,
             entry.packageId(),
             entry.version(),
             entry.md5(),

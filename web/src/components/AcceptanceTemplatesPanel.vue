@@ -168,6 +168,7 @@ const choices = computed(() =>
     entries.value.filter(
         (item) =>
             item.approvedBy &&
+            !item.composite &&
             !picked.value.some((other) => other.id === item.id),
     ),
 );
@@ -308,7 +309,8 @@ onMounted(reload);
             <p>
                 将
                 HTTP、数据库、文件、媒体、进程或升级检查分别保存为模板并审批。按顺序添加独立模板的指定修订，每个阶段依次执行。媒体检查核对不超过
-                1 MiB 的响应文件头。
+                1 MiB
+                的响应文件头。组合模板可以直接应用到项目，不能再作为独立模块嵌套。
             </p>
             <div class="line">
                 <label
@@ -316,7 +318,13 @@ onMounted(reload);
                         :disabled="!choices.length || picked.length >= 16"
                         @change="addModule"
                     >
-                        <option value="">请选择独立模板</option>
+                        <option value="">
+                            {{
+                                choices.length
+                                    ? "请选择独立模板"
+                                    : "暂无可添加的已审批独立模板"
+                            }}
+                        </option>
                         <option
                             v-for="row in choices"
                             :key="versionKey(row)"

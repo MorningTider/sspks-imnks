@@ -1,3 +1,4 @@
+import type { NetworkCheck } from "./automation";
 import { request } from "./request";
 
 export interface DependencyRoute {
@@ -10,7 +11,23 @@ export interface DependencyGroup {
     routes: DependencyRoute[];
 }
 
+export interface DependencyTransfer extends DependencyRoute {
+    origin: string;
+    requests: number;
+    successes: number;
+    transient: number;
+    bytes: number;
+    elapsedMillis: number;
+    cooling: boolean;
+}
+
 export interface DependencyDirectory {
+    activity?:
+        | {
+              reportedAt: number;
+              transfers: DependencyTransfer[];
+          }[]
+        | null;
     revision: number;
     catalog: string;
     groups: DependencyGroup[];
@@ -30,6 +47,20 @@ const path = "/api/admin/platform/settings/dependency-sources";
 
 export function readDependencySources() {
     return request<DependencyDirectory>(path);
+}
+
+export function checkDependencySource(
+    catalog: string,
+    ecosystem: string,
+    { source, proxy }: DependencyRoute,
+    signal: AbortSignal,
+) {
+    return request<NetworkCheck>(path + "/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ catalog, ecosystem, source, proxy }),
+        signal,
+    });
 }
 
 export function saveDependencySources(

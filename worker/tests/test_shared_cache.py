@@ -107,7 +107,7 @@ class SharedCacheTest(unittest.TestCase):
         folder = private_directory(self.root / "auto-dependencies")
         blob = auto.Blob("lib.zip", auto.NPM, "/example/one.zip", hashlib.sha256(payload).hexdigest())
 
-        def fetch(host, resource, deadline, limit, write):
+        def fetch(host, resource, deadline, limit, write, *, base=None):
             time.sleep(.1)
             write(payload)
 

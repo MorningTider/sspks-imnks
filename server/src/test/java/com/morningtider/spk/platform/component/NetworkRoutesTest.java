@@ -27,6 +27,27 @@ import org.springframework.test.util.ReflectionTestUtils;
 /** 出口不能由请求提供地址，检测信息和执行租约只携带标识。 */
 class NetworkRoutesTest {
 
+    @Test
+    void dependencyProbeUsesTheSelectedOriginAndNeverOverwritesGeneralDiagnostics() {
+        NetworkRoutes routes = new NetworkRoutes() {
+            @Override
+            int connect(URI uri, Proxy proxy, boolean managed) {
+                assertEquals("https://repo.example:8443/archive/v1",
+                    uri.toString());
+                assertEquals(Proxy.Type.HTTP, proxy.type());
+                assertFalse(managed);
+                return 401;
+            }
+        };
+        ReflectionTestUtils.setField(routes, "proxies", registered(""));
+        NetworkRoutes.Check check = routes.probeDependency(URI.create("https://repo.example:8443/archive/v1"),
+            "gateway");
+        assertEquals(401, check.status());
+        assertEquals("可达，需核对授权", check.result());
+        assertEquals(1, check.attempts());
+        assertEquals("repo.example:8443", check.target());
+    }
+
     private DeploymentProxies registered(String mirrors) {
         DeploymentProxies proxies = new DeploymentProxies();
         ReflectionTestUtils.setField(proxies,

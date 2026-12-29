@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginInput;
+import com.morningtider.spk.artifact.support.DsmTarget;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.source.dto.ExternalCatalogMatchDto;
 import com.morningtider.spk.source.dto.ExternalCatalogTargetDto;
@@ -138,6 +139,11 @@ public class ExternalSourceConfigServiceImpl
                 !previous.getFirmware().equals(record.getFirmware()) ||
                 !Objects.equals(previousModel, model) ||
                 token != null)) {
+            if (mapper.findMatrix(id) == null) {
+                requirePublicationTargets(id,
+                    List.of(ExternalCatalogTargetDto.configured(model,
+                            record.getFirmware())));
+            }
             mapper.removeFeed(id);
         }
         return toDto(record);
@@ -258,12 +264,19 @@ public class ExternalSourceConfigServiceImpl
         List<ExternalCatalogTargetDto> valid = catalogs.validateMatrix(source.getUrl(),
             targets);
         try {
+            requirePublicationTargets(id, valid);
             mapper.saveMatrix(id, objectMapper.writeValueAsString(valid));
             return valid;
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("无法保存第三方套件源目标矩阵",
                 exception);
         }
+    }
+
+    /** 避免移除仍被发布规则引用的目标，导致后续定时查询漏掉该设备。 */
+    private void requirePublicationTargets(String id,
+        List<ExternalCatalogTargetDto> matrix) {
+        if (!matrix.containsAll(draftRules.publicationTargets(id, DsmTarget.DEFAULT))) throw new ExternalSourceException(ExternalSourceErrorCode.EXTERNAL_MATRIX_IN_USE);
     }
 
     private String readToken(ExternalSourceConfigDo source) {

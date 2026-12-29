@@ -69,6 +69,15 @@ probe() {
     esac
 }
 
+# Only a managed compiler can report a major version alone. Match the entire
+# response to avoid taking an error number or date as a version.
+managed_major() (
+    shopt -s nocasematch
+    local pattern="^[[:blank:]]*($1[[:blank:]]+)?(version[[:blank:]]+)?v?([0-9]{1,8})[[:blank:]]*$"
+    [[ "$2" =~ $pattern ]] || return 1
+    printf '%s' "${BASH_REMATCH[3]}"
+)
+
 for pair in "${tools[@]:1}"; do
     name=${pair%=*}
     expected=${pair#*=}
@@ -79,11 +88,12 @@ for pair in "${tools[@]:1}"; do
     if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == gradle ]]; then result=$(grep '^Gradle ' <<< "$result"); fi
     if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == composer ]]; then result=$(grep '^Composer version ' <<< "$result"); fi
     if [[ -z ${SPK_MANAGED_PROBE:-} && "$name" == maven ]]; then result=$(grep 'Apache Maven ' <<< "$result" | sed -E 's/\x1B\[[0-9;]*m//g'); fi
-    if [[ ! "$result" =~ ([0-9]+(\.[0-9]+)+) ]]; then
+    if [[ "$result" =~ ([0-9]+(\.[0-9]+)+) ]]; then
+        actual=${BASH_REMATCH[1]}
+    elif [[ -z ${SPK_MANAGED_PROBE:-} ]] || ! actual=$(managed_major "$name" "$result"); then
         echo "Could not verify version of $name." >&2
         exit 2
     fi
-    actual=${BASH_REMATCH[1]}
     if [[ "$name" == jdk && "$actual" == 1.8.* ]]; then actual=${actual#1.}; fi
     if [[ "$actual" != "$expected" && "$actual" != "$expected".* ]]; then
         echo "Tool version mismatch: $name $actual, expected $expected." >&2

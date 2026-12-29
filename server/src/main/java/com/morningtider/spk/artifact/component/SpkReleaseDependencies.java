@@ -127,6 +127,20 @@ public class SpkReleaseDependencies {
                     for (JsonNode step : json.readTree(run.getStepsJson())) {
                         JsonNode slot = nodes.path(step.path("id").asText());
                         if (!"SUCCEEDED".equals(slot.path("state").asText())) continue;
+                        if ("APPROVAL".equals(step.path("kind").asText()) &&
+                            slot.path("decision").asBoolean() &&
+                            includesArtifact(slot, item.getId())) {
+                            JsonNode selected = step
+                                .path("settings")
+                                .path("approval")
+                                .path("publishTarget");
+                            if (selected.isObject()) {
+                                add(profiles,
+                                    selected.path("firmware").asText(),
+                                    selected.path("architecture").asText(null),
+                                    selected.path("model").asText(null));
+                            }
+                        }
                         if ("VERIFY_SPK".equals(step.path("kind").asText()) &&
                             item
                                 .getId()
@@ -178,6 +192,15 @@ public class SpkReleaseDependencies {
             if (profiles.isEmpty()) profiles.add(new Profile(firmware, null));
         }
         return profiles;
+    }
+
+    /** 审批节点可一次处理多架构制品。 */
+    private boolean includesArtifact(JsonNode slot, String artifactId) {
+        if (artifactId.equals(slot.path("artifactId").asText(null))) return true;
+        for (JsonNode id : slot.path("outputs").path("artifactIds")) {
+            if (artifactId.equals(id.asText(null))) return true;
+        }
+        return false;
     }
 
     private void add(Set<Profile> profiles,

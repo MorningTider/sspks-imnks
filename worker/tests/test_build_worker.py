@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -38,6 +39,37 @@ def write_entry(archive, name, content, mode=0o644):
     entry.size = len(content)
     entry.mode = mode
     archive.addfile(entry, io.BytesIO(content))
+
+
+class DependencyReportsTest(unittest.TestCase):
+    def test_attempt_keeps_final_route_summary_on_success_and_failure(self):
+        sample = {"origin": "registry.npmjs.org", "source": "@official", "proxy": "@direct",
+                  "requests": 2, "successes": 1, "transient": 1, "bytes": 500, "elapsedMillis": 213, "cooling": False}
+
+        @contextmanager
+        def bind(policy):
+            stats = []
+            try:
+                yield stats
+            finally:
+                if policy:
+                    stats.append(sample)
+
+        with tempfile.TemporaryDirectory() as root, patch.object(worker.dependency_routes, "bind", bind):
+            workspace = Path(root)
+            for error, enabled in ((None, True), (ValueError("failed"), True), (None, False)):
+                with patch.object(worker, "build", return_value=(None, "1" * 64), side_effect=error):
+                    _, result = worker.build_attempt(workspace, {"id": "task", "source": "WORKSPACE"},
+                                                     None, None, None, None, None, None, False,
+                                                     dependency_sources=enabled)
+                self.assertEqual("failureStage" in result, error is not None)
+                path = worker.stage_log_report(workspace, result["phaseTrace"])
+                outputs = json.loads(path.read_text()) if path else {}
+                if enabled:
+                    self.assertTrue(outputs["claimed"].startswith("[dependency-summary] "))
+                    self.assertEqual([sample], json.loads(outputs["claimed"].split(" ", 1)[1]))
+                else:
+                    self.assertNotIn("claimed", outputs)
 
 
 class DockerStorageTest(unittest.TestCase):

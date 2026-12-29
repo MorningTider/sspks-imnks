@@ -12,6 +12,7 @@ public record VerificationTemplateDto(String id,
     long createdAt,
     String approvedBy,
     Long approvedAt,
+    boolean composite,
     JsonNode policy) {
     /** 项目引用的精确模板修订。 */
     public record Reference(String id, long revision) {}

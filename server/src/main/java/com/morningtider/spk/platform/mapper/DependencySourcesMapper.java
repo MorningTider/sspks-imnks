@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.mapper;
 
 import com.morningtider.spk.platform.entity.DependencySourcesDo;
+import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -9,6 +10,21 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface DependencySourcesMapper {
+    /** 一次构建回传的各出口汇总。 */
+    record ActivityRow(long reportedAt, String samplesJson) {}
+
+    /** 读取最近的下载统计。 */
+    List<ActivityRow> activity();
+
+    /** 同一尝试的重复回执不重复计数。 */
+    void saveActivity(@Param("task") String task,
+        @Param("attempt") String attempt,
+        @Param("time") long time,
+        @Param("samples") String samples);
+
+    /** 只保留最近 50 次有统计的尝试。 */
+    void pruneActivity();
+
     /**
      * 获取当前全局策略。
      *

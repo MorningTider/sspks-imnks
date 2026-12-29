@@ -2,6 +2,7 @@ import type { InventoryProfile } from "../utils/targetProfile";
 import { requestPage } from "../utils/adminPage";
 import { request } from "./request";
 import type { BuildProject, PipelineDraft } from "./buildTasks";
+import type { PublicationTarget } from "./deviceAcceptance";
 
 export type WorkflowKind =
     | "RESOURCE"
@@ -174,6 +175,7 @@ export interface WorkflowDependency {
     kind: "NPM" | "PYTHON" | "RELEASE" | "ARCHIVE";
 }
 export interface WorkflowApproval {
+    publishTarget?: PublicationTarget | null;
     rejectMissingEvidence?: boolean | null;
     mode: "MANUAL" | "AUTO" | "AI";
     packageId?: string | null;

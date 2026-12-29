@@ -80,6 +80,34 @@ class ForgeReleasesTest {
     }
 
     @Test
+    void gitlabRetainsRepositoryDownloadWhenOriginalUrlIsNotAnAsset() throws Exception {
+        ForgeAssets assets = new ForgeAssets();
+        ForgeHttp http = mock(ForgeHttp.class);
+        ReflectionTestUtils.setField(assets, "http", http);
+        String repository = "https://git.example/org/sub/project";
+        String link = repository + "/-/releases/v2/downloads/lib.spk";
+        String checksum = "a".repeat(64);
+        when(http.checksum(URI.create(link + ".sha256"))).thenReturn(checksum);
+        String entries = """
+        {"links":[
+          {"name":"Linux","url":"%1$s/-/jobs/1/artifacts/raw/lib.spk","direct_asset_url":"%2$s","size":120},
+          {"name":"Checksum","url":"not a URL","direct_asset_url":"%2$s.sha256"},
+          {"name":"invalid","url":"%1$s/other","direct_asset_url":"https://cdn.example/foreign.spk"},
+          {"name":"other","url":"%1$s/other","direct_asset_url":"%1$s/-/releases/v1/downloads/old.spk"},
+          {"name":"from-registry","url":"%1$s/-/packages/generic/sdk/1/source.zip","direct_asset_url":"%1$s/-/releases/v2/downloads/copy.zip"}
+        ]}
+        """.formatted(repository, link);
+        List<UpstreamAssetDto> result = assets.read(GitForge.GITLAB,
+            repository,
+            "v2",
+            new ObjectMapper().readTree(entries));
+        assertEquals(List.of("lib.spk", "source.zip"),
+            result.stream().map(UpstreamAssetDto::name).toList());
+        assertEquals(link, result.getFirst().downloadUrl());
+        assertEquals("sha256:" + checksum, result.getFirst().digest());
+    }
+
+    @Test
     void publicReleasePinsGitTagAndOnlyVerifiesSameRepositoryAssets() throws Exception {
         ForgeHttp http = mock(ForgeHttp.class);
         HttpsGitVersionLookup git = mock(HttpsGitVersionLookup.class);

@@ -150,7 +150,8 @@ class WorkflowReviews {
             approveArtifacts(run.getId(),
                 ids,
                 actor,
-                acceptance.required(graph, approval, nodes, ids));
+                acceptance.required(graph, approval, nodes, ids),
+                policy);
         }
         nodes.put(nodeId,
             slot.review(decision, actor).withIncoming(slot.incoming()));
@@ -394,7 +395,7 @@ class WorkflowReviews {
                 .stream()
                 .allMatch(item ->
                     List.of("APPROVED", "PUBLISHED").contains(item.getState()))) {
-            approveArtifacts(run.getId(), artifacts, "发布审批", gates);
+            approveArtifacts(run.getId(), artifacts, "发布审批", gates, null);
             return review.review(new ApprovalDecision(true, "安装包审批记录已存在。"),
                 "发布审批");
         }
@@ -423,7 +424,7 @@ class WorkflowReviews {
             if (!outcome.approved()) return review.review(outcome, actor);
             decisions.add(artifact.getArch() + " · " + outcome.note());
         }
-        approveArtifacts(run.getId(), artifacts, actor, gates);
+        approveArtifacts(run.getId(), artifacts, actor, gates, config);
         String evidence = String.join("\n", decisions);
         return review.review(new ApprovalDecision(true,
                 evidence.substring(0, Math.min(1500, evidence.length()))),
@@ -433,7 +434,8 @@ class WorkflowReviews {
     private void approveArtifacts(String runId,
         List<String> artifacts,
         String actor,
-        List<DeviceGate> gates) {
+        List<DeviceGate> gates,
+        Approval policy) {
         Map<String, SpkFileVerification> files = new HashMap<>();
         for (String id : artifacts) {
             if (!"PUBLISHED".equals(packages.find(id, false).getState())) files.put(id, packages.verifyForRelease(id));
@@ -446,6 +448,11 @@ class WorkflowReviews {
             for (String id : artifacts) {
                 SpkArtifactDto item = packages.find(id, false);
                 sourcePolicy.requireAllowed(item, runId);
+                if (policy != null && policy.publishTarget() != null) {
+                    ApprovalDecision check = approvalRules.verifyRules(policy,
+                        item);
+                    if (check == null || !check.approved()) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);
+                }
                 if (!"PUBLISHED".equals(item.getState())) {
                     SpkFileVerification file = files.get(id);
                     if (file == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_APPROVAL_STATE);

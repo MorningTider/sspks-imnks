@@ -7249,12 +7249,15 @@ class DsmPublishingFlowTest {
                 .param("phaseEndMillis", "116")
                 .with(httpBasic("spk-worker", workerPassword))).andExpect(status().isBadRequest());
         String stageImage = "sha256:" + "a".repeat(64);
+        String summary = """
+        [dependency-summary] [{"origin":"registry.npmjs.org","source":"@official","proxy":"@direct","requests":2,"successes":1,"transient":1,"bytes":512,"elapsedMillis":90,"cooling":false}]
+        """;
         String stageReport = """
         {
-            "phaseOutputs": {"build-spk": "built application", "assemble-spk": "failed to assemble"},
+            "phaseOutputs": {"claimed": %s, "build-spk": "built application", "assemble-spk": "failed to assemble"},
             "phaseImages": {"build-spk": {"actualImageId": "%s", "actualImagePlatform": "linux/amd64"}}
         }
-        """.formatted(stageImage);
+        """.formatted(objectMapper.writeValueAsString(summary), stageImage);
         mvc.perform(multipart(failedFinish)
                 .file(new MockMultipartFile("buildLog",
                         "build-stage-report.json",
@@ -7271,6 +7274,10 @@ class DsmPublishingFlowTest {
                 .with(httpBasic("spk-worker", workerPassword)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.state").value("FAILED"));
+        mvc.perform(get("/api/admin/platform/settings/dependency-sources").session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.activity[0].transfers[0].successes").value(1))
+            .andExpect(jsonPath("$.data.activity[0].transfers[0].transient").value(1));
         String failureStagePath =
             "$.data[?(@.id == '" + failedId + "')].failureStage";
         MvcResult failedTasks = mvc

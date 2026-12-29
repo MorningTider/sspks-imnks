@@ -332,7 +332,8 @@ public class ToolchainCatalog {
             Map<String, String> pinned = versions(step.toolchainLock());
             return (step.image() != null &&
                 !pinned.isEmpty() &&
-                matches(rules(new Query(source,
+                matches(source,
+                    rules(new Query(source,
                             step.toolchainLock().split(";")[0],
                             List.of())),
                     pinned));
@@ -467,11 +468,7 @@ public class ToolchainCatalog {
                         .equals(e.executor()) &&
                     e.tools() != null &&
                     !e.tools().isEmpty() &&
-                    tools
-                        .stream()
-                        .allMatch(r ->
-                            ToolVersions.matches(e.tools().get(r.tool()),
-                                r.constraint())))
+                    matches(query.template(), tools, e.tools()))
             .toList();
         if (available.isEmpty() && bound) throw new BuildException(BuildErrorCode.TOOLCHAIN_PRESET_MISSING);
         if (available.size() > 1) throw new BuildException(BuildErrorCode.TOOLCHAIN_AMBIGUOUS);
@@ -508,7 +505,7 @@ public class ToolchainCatalog {
             return preset(query, needed, true, preference);
         }
         Map<String, String> current = versions(old.toolchainLock());
-        if (matches(needed, current)) return new Resolution(template,
+        if (matches(template, needed, current)) return new Resolution(template,
             platform,
             old.image(),
             old.toolchainLock(),
@@ -561,13 +558,18 @@ public class ToolchainCatalog {
         return result;
     }
 
-    static boolean matches(List<ToolRequirement> needed,
+    static boolean matches(String template,
+        List<ToolRequirement> needed,
         Map<String, String> actual) {
+        // 随运行时提供的默认工具可不单独锁版本。自定义同名工具及具体版本要求仍须匹配。
+        ToolchainDefinitions.Definition definition = ToolchainDefinitions.find(template);
         return needed.stream().allMatch(rule -> {
             if (!actual.containsKey(rule.tool()) &&
-                Set.of("npm", "pip").contains(rule.tool()) &&
+                definition.defaults().contains(rule.tool()) &&
+                !definition.required().contains(rule.tool()) &&
                 "*".equals(rule.constraint())) return true;
-            return ToolVersions.matches(actual.get(rule.tool()),
+            return ToolVersions.matchesLock(template,
+                actual.get(rule.tool()),
                 rule.constraint());
         });
     }
@@ -620,7 +622,7 @@ public class ToolchainCatalog {
                 if (manager == null) continue;
                 values.put(template, manager.version());
             }
-            if (!matches(rules, values)) continue;
+            if (!matches(template, rules, values)) continue;
             StringBuilder lock = new StringBuilder(query.platform());
             values.forEach((key, value) ->
                 lock.append(';').append(key).append('=').append(value));

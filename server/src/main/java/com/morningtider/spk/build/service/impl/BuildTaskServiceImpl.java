@@ -1206,14 +1206,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String output = logCodec.encode(replay ? null : buildLog,
             phases,
             task.getTargetPlatform());
-        String preview =
+        BuildAttemptLogDetailDto detail =
             output == null
-                ? ""
-                : logCodec
-                      .decode(new BuildAttemptLogDto(phases.getFirst().attemptId(),
-                              output,
-                              false))
-                      .output();
+                ? null
+                : logCodec.decode(new BuildAttemptLogDto(phases.getFirst().attemptId(),
+                          output,
+                          false));
+        String preview = detail == null ? "" : detail.output();
         BuildLogMetrics metrics = BuildLogMetrics.summarize(preview,
             file == null && !scriptSucceeded);
         String archive = logCodec.encodeArchive(replay ? null : archiveLog);
@@ -1320,6 +1319,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         phases.getFirst().attemptId(),
                         output,
                         archive);
+                    if (detail != null) {
+                        dependencySources.recordTransfers(id,
+                            detail.attemptId(),
+                            detail.phaseOutputs().get("claimed"));
+                    }
                     buildTaskMapper.pruneLogs(id);
                 }
                 buildTaskMapper.saveLogMetrics(id, metrics);

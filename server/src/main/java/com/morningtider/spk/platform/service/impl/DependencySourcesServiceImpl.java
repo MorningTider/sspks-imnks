@@ -5,9 +5,13 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
+import com.morningtider.spk.platform.dto.DependencyDirectoryDto.Activity;
+import com.morningtider.spk.platform.dto.DependencyDirectoryDto.Transfer;
 import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.DependencySources.Ecosystem;
 import com.morningtider.spk.platform.dto.DependencySources.Group;
@@ -53,12 +57,21 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
         .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
         .build();
+    private static final String SUMMARY = "[dependency-summary] ";
+    private static final ObjectReader TRANSFERS = JSON.readerFor(new TypeReference<List<Transfer>>() {})
+        .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+        .with(DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
+        .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+        .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
 
     @Resource
     private DependencySourcesMapper storage;
 
     @Resource
     private DeploymentProxies approved;
+
+    @Resource
+    private NetworkRoutes networkRoutes;
 
     @Value("${SPK_DEPENDENCY_REPOSITORIES:}")
     private String additions;
@@ -123,6 +136,83 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     }
 
     @Override
+    public NetworkRoutes.Check check(String catalog,
+        String ecosystem,
+        Route route) {
+        if (!digest.equals(catalog)) throw stale();
+        if (route.source() == null || route.proxy() == null) throw invalid();
+        validate(List.of(new Group(ecosystem, List.of(route))));
+        Ecosystem group = ecosystems.get(ecosystem);
+        String base = "@official".equals(route.source())
+            ? "https://" + group.origin() + group.prefix() + "/"
+            : repositories.get(route.source()).base();
+        return networkRoutes.probeDependency(URI.create(base), route.proxy());
+    }
+
+    @Override
+    @Transactional
+    public void recordTransfers(String task, String attempt, String summary) {
+        if (summary == null ||
+            !summary.startsWith(SUMMARY) ||
+            summary.length() > 32768) return;
+        List<Transfer> transfers = parseTransfers(summary.substring(SUMMARY.length()));
+        if (transfers.isEmpty() ||
+            transfers.size() > ecosystems.size() * 8 ||
+            !transfers.stream().allMatch(this::validTransfer)) return;
+        try {
+            storage.saveActivity(task,
+                attempt,
+                System.currentTimeMillis(),
+                JSON.writeValueAsString(transfers));
+            storage.pruneActivity();
+        } catch (IOException ignored) {
+            // 可选统计缺失不改变已核验的构建结果。
+        }
+    }
+
+    private List<Transfer> parseTransfers(String json) {
+        try {
+            List<Transfer> transfers = TRANSFERS.readValue(json);
+            return transfers == null ? List.of() : transfers;
+        } catch (IOException ignored) {
+            // 旧版或被日志长度限制截断的报告不参与统计。
+            return List.of();
+        }
+    }
+
+    private boolean validTransfer(Transfer transfer) {
+        if (transfer == null ||
+            transfer.requests() < 1 ||
+            transfer.requests() > 10_000_000 ||
+            transfer.successes() < 0 ||
+            transfer.successes() > transfer.requests() ||
+            transfer.transientFailures() < 0 ||
+            transfer.transientFailures() >
+                transfer.requests() - transfer.successes() ||
+            transfer.bytes() < 0 ||
+            transfer.bytes() > 1L << 45 ||
+            transfer.elapsedMillis() < 0 ||
+            transfer.elapsedMillis() > 86_400_000 ||
+            !validProxy(transfer.proxy())) return false;
+        Repository source = repositories.get(transfer.source());
+        return catalog
+            .ecosystems()
+            .stream()
+            .anyMatch(group ->
+                    group.origin().equals(transfer.origin()) &&
+                    ("@official".equals(transfer.source()) ||
+                        (source != null &&
+                            group.id().equals(source.ecosystem()))));
+    }
+
+    private boolean validProxy(String proxy) {
+        return (proxy != null &&
+            ("@direct".equals(proxy) ||
+                "@inherit".equals(proxy) ||
+                approved.names().contains(proxy)));
+    }
+
+    @Override
     public DependencyDirectoryDto read() {
         DependencySourcesDo row = storage.current();
         List<Group> groups = parse(row);
@@ -132,7 +222,14 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
             catalog.ecosystems(),
             catalog.repositories(),
             approved.names().stream().sorted().toList(),
-            !groups.isEmpty() && !digest.equals(row.catalog()));
+            !groups.isEmpty() && !digest.equals(row.catalog()),
+            storage
+                .activity()
+                .stream()
+                .map(item ->
+                    new Activity(item.reportedAt(),
+                        parseTransfers(item.samplesJson())))
+                .toList());
     }
 
     @Override
@@ -193,10 +290,7 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
             for (Route route : group.routes()) {
                 if (route == null ||
                     !unique.add(route) ||
-                    route.proxy() == null ||
-                    !("@direct".equals(route.proxy()) ||
-                        "@inherit".equals(route.proxy()) ||
-                        approved.names().contains(route.proxy()))) throw invalid();
+                    !validProxy(route.proxy())) throw invalid();
                 if ("@official".equals(route.source())) {
                     targets.add(ecosystems.get(group.ecosystem()).origin());
                 } else {

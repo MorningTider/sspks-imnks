@@ -2,12 +2,14 @@ package com.morningtider.spk.platform.controller;
 
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.vo.DependencySourcesVo;
 import jakarta.annotation.Resource;
 import java.security.Principal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -31,6 +33,19 @@ public class DependencySourcesController {
     @GetMapping
     public Result<DependencySourcesVo> read() {
         return ResultUtils.success(DependencySourcesVo.from(sources.read()));
+    }
+
+    /**
+     * 仅检测当前目录授权的来源和出口。
+     *
+     * @param probe 目录摘要及来源标识
+     * @return 平台到仓库的实际连接结果
+     */
+    @PostMapping("/check")
+    public Result<NetworkRoutes.Check> check(@RequestBody DependencySourcesVo.Probe probe) {
+        return ResultUtils.success(sources.check(probe.catalog(),
+                probe.ecosystem(),
+                new DependencySources.Route(probe.source(), probe.proxy())));
     }
 
     /**

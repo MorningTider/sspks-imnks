@@ -26,5 +26,6 @@ public interface PublicationTargetMapper {
 
     /** 返回当前制品在指定设备、架构和固件上的最新实机结果。 */
     String latestResult(@Param("artifact") String artifact,
+        @Param("sha256") String sha256,
         @Param("target") PublicationTargetDo target);
 }

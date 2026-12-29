@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.ai.service.AiProviderService;
+import com.morningtider.spk.artifact.component.PublicationTargets;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.mapper.SpkRuntimeCheckMapper;
 import com.morningtider.spk.common.component.ServiceException;
@@ -29,6 +30,9 @@ public class UpstreamWorkflowApproval {
     private SpkRuntimeCheckMapper checks;
 
     @Resource
+    private PublicationTargets publicationTargets;
+
+    @Resource
     private ObjectMapper mapper;
 
     /** 检查本节点所选规则、模型及其必要字段。 */
@@ -42,9 +46,16 @@ public class UpstreamWorkflowApproval {
                     !approval
                         .packageId()
                         .matches("[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}"))) ||
-            (approval.firmware() != null &&
+            (approval.publishTarget() == null &&
+                approval.firmware() != null &&
                 !approval.firmware().matches("7[.][0-9]{1,3}-[0-9]{1,10}"))) {
             throw invalid();
+        }
+        if (approval.publishTarget() != null) {
+            if (!packageScope || approval.mode() == Approval.Mode.MANUAL) throw invalid();
+            publicationTargets.requireSelection(approval.publishTarget(),
+                approval.firmware(),
+                null);
         }
         if (approval.mode() == Approval.Mode.AI &&
             (approval.provider() == null ||
@@ -84,6 +95,16 @@ public class UpstreamWorkflowApproval {
             return new ApprovalDecision(false,
                 "此套件受发布策略保护，当前流程无法发布。");
         }
+        if (approval != null &&
+            approval.publishTarget() != null &&
+            (approval.mode() == Approval.Mode.MANUAL ||
+                approval.firmware() == null ||
+                !approval
+                    .firmware()
+                    .equals(approval.publishTarget().firmware()))) {
+            return new ApprovalDecision(false,
+                "指定设备与审批规则不一致，请重新选择验收设备。");
+        }
         if (approval == null || approval.mode() == Approval.Mode.MANUAL) {
             return new ApprovalDecision(true, "已核对发布保护。");
         }
@@ -91,22 +112,30 @@ public class UpstreamWorkflowApproval {
             return new ApprovalDecision(false, "套件 ID 不符合审批规则。");
         }
         if (approval.firmware() != null) {
-            String result = checks
-                .latestResults(List.of(artifact.getId()), approval.firmware())
-                .stream()
-                .findFirst()
-                .map(SpkRuntimeCheckMapper.LatestResult::result)
-                .orElse(null);
+            boolean device = approval.publishTarget() != null;
+            String result = device
+                ? publicationTargets.result(artifact, approval.publishTarget())
+                : checks
+                      .latestResults(List.of(artifact.getId()),
+                          approval.firmware())
+                      .stream()
+                      .findFirst()
+                      .map(SpkRuntimeCheckMapper.LatestResult::result)
+                      .orElse(null);
             if ("FAILED".equals(result)) {
                 return new ApprovalDecision(false,
-                    "DSM " + approval.firmware() + " 最新实机验证失败。");
+                    device
+                        ? "指定设备的最新实机验证失败。"
+                        : "DSM " + approval.firmware() + " 最新实机验证失败。");
             }
             if (!"PASSED".equals(result)) {
                 return Boolean.TRUE.equals(approval.rejectMissingEvidence())
                     ? new ApprovalDecision(false,
-                          "缺少当前摘要在 DSM " +
-                              approval.firmware() +
-                              " 的通过记录。")
+                          device
+                              ? "缺少指定设备对当前制品的有效通过记录，请核对设备清单、安装版本及运行状态。"
+                              : "缺少当前摘要在 DSM " +
+                                    approval.firmware() +
+                                    " 的通过记录。")
                     : null;
             }
         }

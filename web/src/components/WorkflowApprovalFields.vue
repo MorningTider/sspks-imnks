@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from "vue";
 import { request } from "../api/request";
 import { readAutomation } from "../api/automation";
 import { listAiProviders, type AiProvider } from "../api/aiProviders";
+import type { PublicationTarget } from "../api/deviceAcceptance";
+import PublicationDevicePicker from "./PublicationDevicePicker.vue";
 import WorkflowNotificationTargets from "./WorkflowNotificationTargets.vue";
 import type {
     WorkflowApproval,
@@ -43,22 +45,90 @@ const models = computed(
             .map((item) => item.model),
 );
 
-const lastFirmware = ref<string | null>(null);
+const evidenceType = computed(() =>
+    approval.value?.publishTarget
+        ? "device"
+        : approval.value?.firmware != null
+          ? "legacy"
+          : "static",
+);
+
+function setDevice(target: PublicationTarget | null) {
+    if (!approval.value) return;
+    approval.value.publishTarget = target ?? {
+        deviceId: "",
+        model: "",
+        architecture: "",
+        firmware: "",
+    };
+    approval.value.firmware = target?.firmware ?? null;
+}
+
+function changeEvidence(event: Event) {
+    if (!approval.value) return;
+    const choice = (event.target as HTMLSelectElement).value;
+    if (choice === "device") {
+        setDevice(null);
+        return;
+    }
+    approval.value.publishTarget = null;
+    approval.value.firmware = choice === "legacy" ? "" : null;
+}
+
+const expectedPackage = computed({
+    get: () => approval.value?.packageId ?? "",
+    set: (id: string) => {
+        const current = approval.value;
+        if (!current || id === current.packageId) return;
+        current.packageId = id;
+        // Changing the package invalidates the choice, but must not downgrade its evidence requirement.
+        if (evidenceType.value === "device") setDevice(null);
+        else if (evidenceType.value === "legacy") current.firmware = "";
+    },
+});
+
+// Keep the previous selection in this editor only. A manual approval never submits it.
+let suspended:
+    | {
+          nodeId: string;
+          manual: WorkflowApproval;
+          previous: WorkflowApproval;
+      }
+    | undefined;
+
 function setMode(event: Event) {
     const mode = (event.target as HTMLSelectElement)
         .value as WorkflowApproval["mode"];
-    if (approval.value?.mode !== "MANUAL")
-        lastFirmware.value = approval.value?.firmware ?? null;
+    const current = approval.value;
+    if (current?.mode === mode) return;
+    const resume =
+        suspended &&
+        suspended.nodeId === step.value.id &&
+        suspended.manual === current &&
+        suspended.previous.packageId === current.packageId &&
+        step.value.value !== "WORKFLOW"
+            ? suspended.previous
+            : null;
+    const evidence = current?.mode === "MANUAL" ? resume : current;
     step.value.settings = {
         ...step.value.settings,
         approval: {
-            ...approval.value,
+            ...current,
             mode,
-            rejectMissingEvidence:
-                approval.value?.rejectMissingEvidence ?? true,
-            firmware: mode === "MANUAL" ? null : lastFirmware.value,
+            rejectMissingEvidence: current?.rejectMissingEvidence ?? true,
+            firmware: mode === "MANUAL" ? null : (evidence?.firmware ?? null),
+            publishTarget:
+                mode === "MANUAL" ? null : (evidence?.publishTarget ?? null),
         },
     };
+    suspended =
+        mode === "MANUAL" && current && approval.value
+            ? {
+                  nodeId: step.value.id,
+                  manual: approval.value,
+                  previous: current,
+              }
+            : undefined;
 }
 
 function setEvidenceMode(event: Event) {
@@ -68,6 +138,7 @@ function setEvidenceMode(event: Event) {
 }
 
 function changeScope(event: Event) {
+    suspended = undefined;
     step.value.value = (event.target as HTMLSelectElement).value;
     if (step.value.value === "WORKFLOW") {
         step.value.input = null;
@@ -76,6 +147,8 @@ function changeScope(event: Event) {
             approval: {
                 ...approval.value,
                 mode: "MANUAL",
+                firmware: null,
+                publishTarget: null,
             },
         };
     }
@@ -145,7 +218,7 @@ onMounted(async () => {
         <template v-if="approval.mode !== 'MANUAL'">
             <label
                 >预期套件 ID
-                <input v-model.trim="approval.packageId" maxlength="128"
+                <input v-model.trim="expectedPackage" maxlength="128"
             /></label>
             <small role="alert" class="error" v-if="protectedBy"
                 >此 ID 命中{{
@@ -154,18 +227,47 @@ onMounted(async () => {
             >
             <small v-else-if="policyWarning">{{ policyWarning }}</small>
             <label
-                >实机验证的 DSM 版本（可选）
-                <input
-                    :value="approval.firmware ?? ''"
-                    placeholder="留空使用静态校验"
-                    @input="
-                        approval.firmware =
-                            ($event.target as HTMLInputElement).value.trim() ||
-                            null
-                    "
-                />
+                >实机验证要求
+                <select
+                    aria-label="实机验证要求"
+                    :value="evidenceType"
+                    @change="changeEvidence"
+                >
+                    <option value="static">仅静态校验</option>
+                    <option value="device">指定已登记设备</option>
+                    <option value="legacy">仅按 DSM 版本（旧版）</option>
+                </select>
             </label>
-            <label v-if="approval.firmware"
+            <template v-if="evidenceType === 'device'">
+                <PublicationDevicePicker
+                    :model-value="
+                        approval.publishTarget?.deviceId
+                            ? approval.publishTarget
+                            : null
+                    "
+                    :disabled="false"
+                    label="审批验收设备"
+                    @update:model-value="setDevice"
+                />
+                <small
+                    >审批和发布时复核当前制品摘要、指定设备及最新清单，要求同版本套件正在运行。</small
+                >
+            </template>
+            <template v-else-if="evidenceType === 'legacy'">
+                <label
+                    >实机验证的 DSM 版本
+                    <input
+                        v-model.trim="approval.firmware"
+                        required
+                        placeholder="如 7.2-64570"
+                    />
+                </label>
+                <small
+                    >旧版仅接受该 DSM
+                    版本下未绑定设备的人工记录。要使用指定设备的记录，请切换验证要求。</small
+                >
+            </template>
+            <label v-if="evidenceType !== 'static'"
                 >缺少实机通过记录时
                 <select
                     :value="approval.rejectMissingEvidence ? 'reject' : 'wait'"
@@ -176,7 +278,7 @@ onMounted(async () => {
                 </select>
             </label>
             <small>{{
-                approval.firmware
+                evidenceType !== "static"
                     ? "已要求实机通过，最新验证失败时直接拒绝。"
                     : "仅做静态校验，无需实机记录。发布保护仍生效。"
             }}</small>

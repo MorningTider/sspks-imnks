@@ -100,7 +100,10 @@ public enum ExternalSourceErrorCode implements ServiceCode {
         "未找到套件列表，请核对响应类型和列表路径或选择器"),
     EXTERNAL_DRAFT_RULE_TARGET("0060030",
         HttpStatus.BAD_REQUEST,
-        "请先把所选设备的机型、架构和 DSM 版本加入该套件源的目标矩阵，再保存同步规则");
+        "请先将自动发布规则所需的机型、架构和 DSM 版本加入该套件源的目标矩阵，再保存或同步"),
+    EXTERNAL_MATRIX_IN_USE("0060031",
+        HttpStatus.CONFLICT,
+        "自动发布规则仍在使用该目标。请保留原机型、架构和 DSM 版本，或先在「定时发现」更新或移除相关规则");
 
     private final String code;
     private final HttpStatus status;

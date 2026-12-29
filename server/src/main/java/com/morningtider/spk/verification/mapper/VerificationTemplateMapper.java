@@ -19,6 +19,7 @@ public interface VerificationTemplateMapper {
         long createdAt,
         String approvedBy,
         Long approvedAt,
+        boolean composite,
         String json) {}
 
     /**

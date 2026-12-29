@@ -44,6 +44,41 @@ class ToolchainTest(unittest.TestCase):
                 with self.assertRaises(DependencyArchiveError):
                     self.prepare(dict(step,**invalid))
 
+    def test_managed_wrapper_accepts_unambiguous_major_versions_without_weaker_script_checks(self):
+        runner = (Path(__file__).resolve().parents[1] / "sspks/build/sspks_tools.sh").read_text()
+        runner = runner.replace("/build-application.sh", '"$APP"')
+        app = self.workspace / "app.sh"
+        app.write_text('echo compiled')
+        for tool in ("compiler", "git"):
+            stub = self.workspace / tool
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$OUTPUT"\n')
+            stub.chmod(0o755)
+
+        def probe(lock, output, managed=True):
+            env = dict(PATH=str(self.workspace), APP=str(app), OUTPUT=output,
+                       SPK_SCRIPT_TOOLS="1", SPK_TOOLCHAIN_LOCK="linux/amd64;" + lock)
+            if managed:
+                env["SPK_MANAGED_PROBE"] = "long"
+            return subprocess.run(["/bin/bash", "-c", runner], cwd=self.workspace, env=env,
+                                  capture_output=True, text=True)
+
+        for output, actual in (("21", "21"), ("compiler 21", "21"), ("compiler version v21", "21"),
+                               ("Compiler 21", "21"), ("compiler 21.2", "21.2")):
+            with self.subTest(output=output):
+                result = probe("compiler=21", output)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn("Verified compiler " + actual + "\n", result.stdout)
+                self.assertIn("compiled", result.stdout)
+        for lock, output in (("compiler=21.2", "compiler 21"), ("compiler=21", "compiler 210"),
+                             ("compiler=21", "Error 21"), ("compiler=21", "compiler 21-beta"),
+                             ("compiler=21", "compiler 21-04-11"), ("compiler=21", "compiler 21."),
+                             ("compiler=21", "compiler 21 22"), ("compiler=21", "compiler")):
+            with self.subTest(output=output):
+                result = probe(lock, output)
+                self.assertEqual(2, result.returncode)
+                self.assertNotIn("compiled", result.stdout)
+        self.assertEqual(2, probe("git=21", "git 21", managed=False).returncode)
+
     def prepare(self, *stages, replay=False):
         tools.prepare_tools(stages, self.workspace, lambda _: None, self.deadline, replay=replay)
 
@@ -218,7 +253,7 @@ class ToolchainTest(unittest.TestCase):
     @patch("sspks.build.sspks_auto_dependencies.fetch")
     def test_native_manager_architecture(self, fetch, stage):
         body = b"arm64 fixture"
-        fetch.side_effect = lambda host, path, deadline, limit, write: write(body)
+        fetch.side_effect = lambda host, path, deadline, limit, write, *, base=None: write(body)
         pin = "linux/arm64;node=22.1.0;pnpm=12.1.0;native512=" + hashlib.sha512(body).hexdigest()
         step = {**self.stage, "autoToolchain":"pnpm", "executor":"pnpm", "toolchainLock":pin}
         env = {}
@@ -231,7 +266,7 @@ class ToolchainTest(unittest.TestCase):
     @patch("sspks.build.sspks_auto_dependencies.fetch")
     def test_manager_cache_revalidated_before_every_mount(self, fetch, stage):
         body = b"manager-tarball"
-        def serve(host, path, deadline, limit, write):
+        def serve(host, path, deadline, limit, write, *, base=None):
             self.assertEqual(("registry.npmjs.org", "/pnpm/-/pnpm-10.4.0.tgz"), (host, path))
             write(body)
         fetch.side_effect = serve

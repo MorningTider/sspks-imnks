@@ -140,7 +140,8 @@ public class LanguageRules {
                             definition
                                 .executor()
                                 .equals(environment.executor()) &&
-                            ToolVersions.matches(environment.tools().get(definition.primary()),
+                            ToolVersions.matchesLock(rule.template(),
+                                environment.tools().get(definition.primary()),
                                 rule.constraint()) &&
                             environment
                                 .tools()
@@ -176,7 +177,7 @@ public class LanguageRules {
             String primary = ToolchainDefinitions.find(name).primary();
             String pinned = ToolchainCatalog.versions(step.toolchainLock()).get(primary);
             if (!preference.enabled() ||
-                !ToolVersions.matches(pinned, preference.constraint())) throw invalid();
+                !ToolVersions.matchesLock(name, pinned, preference.constraint())) throw invalid();
             if (!preference.preset().isBlank()) {
                 if (!ToolchainCatalog.usesPreset(step)) throw invalid();
                 environments = environments

@@ -55,15 +55,42 @@ public final class ToolVersions {
      * @return 整条要求可解析且满足其一组范围
      */
     public static boolean matches(String version, String constraint) {
+        return matches(version, constraint, false);
+    }
+
+    /**
+     * 扩展工具只锁主版本时，Worker 允许同一主版本的全部小版本，约束必须覆盖整个区间。
+     *
+     * @param template 不含预设前缀的工具模板
+     * @param version 预设或锁中的工具版本
+     * @param constraint 平台或源码声明的要求
+     * @return 所有可能通过探测的该主版本是否均满足要求，其他锁沿用原匹配方式
+     */
+    static boolean matchesLock(String template,
+        String version,
+        String constraint) {
+        return matches(version,
+            constraint,
+            ToolchainDefinitions.managed(template) &&
+                version != null &&
+                !version.contains("."));
+    }
+
+    private static boolean matches(String version,
+        String constraint,
+        boolean majorPrefix) {
         if (version == null || !EXACT.matcher(version).matches()) return false;
         List<Span> ranges = parse(constraint);
         if (ranges == null) return false;
         BigInteger value = number(version);
+        BigInteger end = majorPrefix
+            ? next(value, 1)
+            : value.add(BigInteger.ONE);
         return ranges
             .stream()
             .anyMatch(range ->
                     range.start.compareTo(value) <= 0 &&
-                    value.compareTo(range.end) < 0);
+                    end.compareTo(range.end) <= 0);
     }
 
     /** 区分无法识别的语法和可解析但没有交集的约束。 */

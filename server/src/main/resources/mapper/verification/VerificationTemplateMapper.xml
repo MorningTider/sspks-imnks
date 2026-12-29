@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.verification.mapper.VerificationTemplateMapper">
-    <sql id="summary">id,revision,name,actor,created_at,approved_by,approved_at</sql>
+    <sql id="summary">id,revision,name,actor,created_at,approved_by,approved_at,
+        json_type(policy_json, '$.modules') IS NOT NULL AS composite</sql>
     <select id="list" resultType="com.morningtider.spk.verification.mapper.VerificationTemplateMapper$Template">
         SELECT <include refid="summary"/>, NULL AS json
         FROM spk_verification_templates ORDER BY created_at DESC, rowid DESC

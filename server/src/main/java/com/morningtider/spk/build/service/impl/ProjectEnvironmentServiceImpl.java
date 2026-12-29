@@ -43,7 +43,7 @@ public class ProjectEnvironmentServiceImpl
 
     // 仅提取 Worker 在工具准备阶段打印的公开基础镜像或纯摘要。构建命令、日志和仓库地址均不回传。
     private static final Pattern BASE = Pattern.compile("^[^\\r\\n]{1,500}: pinned base ((?:(?:(?:docker\\.io/)?library/)?[a-z0-9-]+(?::[\\w.-]+)?@)?sha256:[a-f0-9]{64})$");
-    private static final Pattern VERIFIED = Pattern.compile("Verified ([a-z][a-z0-9_-]{0,24}) (\\d{1,8}(?:\\.\\d{1,8}){1,3})");
+    private static final Pattern VERIFIED = Pattern.compile("Verified ([a-z][a-z0-9_-]{0,24}) (\\d{1,8}(?:\\.\\d{1,8}){0,3})");
 
     @Resource
     private BuildTaskMapper tasks;
@@ -210,6 +210,8 @@ public class ProjectEnvironmentServiceImpl
                 .forEach(match -> {
                     String tool = match.group(1);
                     String version = match.group(2);
+                    if (!version.contains(".") &&
+                        !template.startsWith("preset:custom:")) return;
                     String required = pins.get(tool);
                     if (required != null &&
                         (version.equals(required) ||

@@ -9,4 +9,18 @@
             groups_json = #{groups}, actor = #{actor}, updated_at = #{time}
         WHERE id = 1 AND revision = #{revision}
     </update>
+    <select id="activity" resultType="com.morningtider.spk.platform.mapper.DependencySourcesMapper$ActivityRow">
+        SELECT reported_at AS reportedAt, samples_json AS samplesJson
+        FROM spk_dependency_activity ORDER BY rowid DESC LIMIT 50
+    </select>
+    <insert id="saveActivity">
+        INSERT INTO spk_dependency_activity(task_id,attempt_id,reported_at,samples_json)
+        VALUES(#{task},#{attempt},#{time},#{samples})
+        ON CONFLICT(task_id,attempt_id) DO NOTHING
+    </insert>
+    <delete id="pruneActivity">
+        DELETE FROM spk_dependency_activity WHERE rowid IN (
+            SELECT rowid FROM spk_dependency_activity ORDER BY rowid DESC LIMIT -1 OFFSET 50
+        )
+    </delete>
 </mapper>

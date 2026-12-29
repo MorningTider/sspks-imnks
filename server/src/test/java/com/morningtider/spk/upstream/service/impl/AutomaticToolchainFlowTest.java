@@ -106,9 +106,114 @@ class AutomaticToolchainFlowTest {
     @Resource
     private LanguageRules languages;
 
-    @Test
-    void managedRuleBindsOneEnvironmentAndShipsOnlyAnApprovedProbe() {
+    @ParameterizedTest
+    @CsvSource({
+        "npm,npm,node,22.12.0,npm,package.json",
+        "python,python,python,3.12.8,pip,pyproject.toml",
+        "pip,shell,python,3.12.8,pip,requirements.txt",
+    })
+    void previewAndRecheckPermitOnlyUnconstrainedBundledManagers(String template,
+        String executor,
+        String primary,
+        String version,
+        String manager,
+        String file) {
         Environment env = new Environment("compiler",
+            executor,
+            "sha256:" + "7".repeat(64),
+            null,
+            320,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Map.of(primary, version),
+            "linux/amd64");
+        presets(env);
+        Rule rule = new Rule(template, true, List.of(), "*", env.name());
+        languages.save(new Change(0, List.of(rule)), "operator");
+        Resolution preview = tools.resolve(new ToolchainCatalog.Query(template, env.platform(), List.of()));
+        List<ToolRequirement> requirements = ToolDeclarations.inspect(new ObjectMapper(),
+            ".",
+            List.of(template),
+            List.of(file),
+            Map.of(file, file.equals("package.json") ? "{}" : ""),
+            new ArrayList<>());
+        assertEquals(1,
+            requirements
+                .stream()
+                .filter(item ->
+                        item.tool().equals(manager) &&
+                        item.constraint().equals("*"))
+                .count());
+        Resolution selected = tools.resolve(new ToolchainCatalog.Query(template, env.platform(), requirements));
+        assertEquals(preview.lock(), selected.lock());
+        assertEquals("linux/amd64;" + primary + "=" + version, selected.lock());
+        BuildPipelineStageDto stage = save("preset:" + template,
+            selected.lock(),
+            env.image(),
+            executor)
+            .stages()
+            .getFirst();
+        assertEquals(preview.lock(), tools.recheck(stage, requirements).lock());
+
+        List<ToolRequirement> explicit = new ArrayList<>(requirements);
+        explicit.add(new ToolRequirement(manager, ">=10", file));
+        assertThrows(BuildException.class, () ->
+            tools.resolve(new ToolchainCatalog.Query(template, env.platform(), explicit)));
+        assertThrows(BuildException.class, () ->
+            tools.recheck(stage, explicit));
+    }
+
+    @Test
+    void managedMajorLockMustCoverPlatformAndProjectConstraints() {
+        String name = "custom:crystal:long";
+        Environment major = compiler("21");
+        presets(major);
+        Rule narrow = new Rule(name,
+            true,
+            List.of(List.of("shard.yml")),
+            ">=21 <21.1",
+            major.name());
+        assertThrows(BuildException.class, () ->
+            languages.save(new Change(0, List.of(narrow)), "operator"));
+        Rule broad = new Rule(name,
+            true,
+            narrow.markers(),
+            ">=21 <22",
+            major.name());
+        languages.save(new Change(0, List.of(broad)), "operator");
+        Resolution preview = tools.resolve(new ToolchainCatalog.Query(name, major.platform(), List.of()));
+        BuildPipelineStageDto stage = save("preset:" + name,
+            preview.lock(),
+            major.image(),
+            "shell")
+            .stages()
+            .getFirst();
+        assertEquals("linux/amd64;crystal=21",
+            tools.recheck(stage, List.of()).lock());
+        List<ToolRequirement> project = List.of(new ToolRequirement("crystal",
+                narrow.constraint(),
+                ".tool-versions"));
+        ToolchainCatalog.Query query = new ToolchainCatalog.Query(name,
+            major.platform(),
+            project);
+        assertThrows(BuildException.class, () -> tools.resolve(query));
+        assertThrows(BuildException.class, () -> tools.recheck(stage, project));
+        assertThrows(BuildException.class, () ->
+            LanguageRules.requirePin(stage,
+                Map.of(name, narrow),
+                List.of(major)));
+        presets(compiler("21.0.5"));
+        languages.save(new Change(1, List.of(narrow)), "operator");
+        assertEquals("linux/amd64;crystal=21.0.5", tools.resolve(query).lock());
+        assertEquals(tools.resolve(query).lock(),
+            tools.recheck(stage, project).lock());
+    }
+
+    private Environment compiler(String version) {
+        return new Environment("compiler",
             "shell",
             "sha256:" + "7".repeat(64),
             null,
@@ -118,8 +223,13 @@ class AutomaticToolchainFlowTest {
             null,
             null,
             null,
-            Map.of("crystal", "1.7.3"),
+            Map.of("crystal", version),
             "linux/amd64");
+    }
+
+    @Test
+    void managedRuleBindsOneEnvironmentAndShipsOnlyAnApprovedProbe() {
+        Environment env = compiler("1.7.3");
         presets(env);
         String name = "custom:crystal:long";
         Rule rule = new Rule(name,
@@ -214,7 +324,7 @@ class AutomaticToolchainFlowTest {
         BuildPipelineStageDto step = new BuildPipelineStageDto("compile",
             image,
             ".",
-            "build",
+            "python".equals(executor) ? "" : "build",
             "dist",
             executor,
             "app",

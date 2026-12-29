@@ -852,7 +852,7 @@ async function importPackage(remote: boolean) {
         <summary>DSM 目标矩阵</summary>
         <p>
             填入清单只更新表单。查询时会将各行的机型、架构和 DSM
-            版本发送给此套件源。
+            版本发送给此套件源。要移除自动发布规则仍在使用的目标，请先在「定时发现」更新或移除对应规则。
         </p>
         <p v-if="loadingMatrix" role="status">正在读取目标矩阵…</p>
         <form @submit.prevent="queryMatrix">

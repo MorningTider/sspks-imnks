@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.morningtider.spk.artifact.dto.PublicationTargetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
@@ -480,7 +481,31 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String instructions,
         String approver,
         Notification notification,
-        Boolean rejectMissingEvidence) {
+        Boolean rejectMissingEvidence,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        PublicationTargetDto publishTarget) {
+        /** 原有固件规则仅匹配未绑定设备的人工记录。 */
+        public Approval(Mode mode,
+            String packageId,
+            String firmware,
+            String provider,
+            String model,
+            String instructions,
+            String approver,
+            Notification notification,
+            Boolean rejectMissingEvidence) {
+            this(mode,
+                packageId,
+                firmware,
+                provider,
+                model,
+                instructions,
+                approver,
+                notification,
+                rejectMissingEvidence,
+                null);
+        }
+
         public enum Mode {
             MANUAL,
             AUTO,
