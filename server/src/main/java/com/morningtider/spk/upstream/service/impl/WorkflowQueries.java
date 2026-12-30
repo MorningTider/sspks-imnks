@@ -182,7 +182,7 @@ class WorkflowQueries {
             report.status(run),
             run.getArtifactId(),
             run.getBuildId(),
-            run.getMessage(),
+            report.message(run.getMessage(), null, null),
             run.getCreatedAt(),
             timing.completedAt(),
             entry == null ? null : entry.name(),
@@ -246,6 +246,22 @@ class WorkflowQueries {
             if (step.kind() == Kind.APPROVAL) approvalSteps.put(step.id(),
                 step);
         }
+        Map<String, String> failures = new LinkedHashMap<>();
+        nodes.forEach((id, node) -> {
+            if ("FAILED".equals(node.state()) && node.buildId() != null) {
+                String updated = report.message(node.message(),
+                    node.buildId(),
+                    node.completedAt());
+                if (!Objects.equals(updated, node.message())) failures.put(id,
+                    updated);
+            }
+        });
+        int active = run.getNextStep();
+        String message =
+            active >= 0 && active < graph.size()
+                ? failures.getOrDefault(graph.get(active).step().id(),
+                      run.getMessage())
+                : run.getMessage();
         return new Run(run.getId(),
             run.getRevision(),
             steps,
@@ -254,7 +270,7 @@ class WorkflowQueries {
             run.getNextStep(),
             run.getArtifactId(),
             run.getBuildId(),
-            run.getMessage(),
+            message,
             run.getCreatedAt(),
             nodes
                 .entrySet()
@@ -272,7 +288,7 @@ class WorkflowQueries {
                         state,
                         node.artifactId(),
                         node.buildId(),
-                        node.message(),
+                        failures.getOrDefault(entry.getKey(), node.message()),
                         node.attempts(),
                         node.completedAt(),
                         node.log(),
@@ -288,6 +304,6 @@ class WorkflowQueries {
                 : flowSnapshots.source(run).entry().name(),
             flowSnapshots.source(run).parentRunId(),
             report.timing(detail),
-            report.outcome(detail));
+            report.outcome(detail, failures));
     }
 }

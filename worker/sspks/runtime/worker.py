@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import gzip
 import hashlib
 import importlib.util
@@ -53,6 +54,7 @@ from sspks.runtime.sspks_core import (
     stage_log_report,
 )
 from sspks.config.registry import installed_hashes
+from sspks.build import sspks_auto_dependencies as dependencies
 from sspks.build import sspks_dependency_routes as dependency_routes
 from sspks.upgrade.sspks_upgrade_contract import UpgradeError, managed_attempt, prepare_finished_upgrade
 from sspks.acceptance.sspks_accept_discovery import remember
@@ -88,6 +90,7 @@ from sspks.runtime.sspks_transport import (
 from sspks.runtime.sspks_pool import init_manager, init_pool, managed_member, run_pool
 from sspks.runtime.sspks_monitor import PROCESS, LiveResources, host_id, preflight, publish_process, system_name
 from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
+from sspks.sources.sspks_git_acquire import SourceIntegrityError
 from sspks.sources.sspks_sources import (
     fetch_pinned_source,
     source_failure,
@@ -526,6 +529,7 @@ def pool_capacity():
             "hostArchitecture": capacity["hostArchitecture"], "pipelineSchemaVersion": schema,
             "buildSeconds": capacity["buildLimit"], "clientGiB": capacity["clientLimit"],
             "builderGiB": capacity["builderLimit"], "executionVersion": capacity["executionVersion"],
+            "pythonWheels": str(schema == BUILDKIT_TOOLS_SCHEMA).lower(),
             "offlineImages": str(bool(offline_image_root())).lower()}
 
 
@@ -540,6 +544,8 @@ def run_task(password, workspace, lock_fd, active=None):
     capabilities = [f"dependencySourcesSha256={dependency_routes.catalog_hash()}", "httpsGit=true", "heartbeat=true", "managedAcceptance=true",
                     f"acceptanceExtensionsSha256={extensions}", f"acceptanceContractsSha256={contracts}"]
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
+    if schema == BUILDKIT_TOOLS_SCHEMA:
+        capabilities.append("pythonWheels=true")
     if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
                              f"pipelineSchemaVersion={schema}", "composePipeline=true", "scriptTasks=true", "scriptFileTransfers=true", "scriptValueTransfers=true"))
@@ -625,6 +631,37 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
             BUILD_TRANSCRIPT.reset(token)
 
 
+def preparation_failure(error, workspace, phases, stage):
+    """Trust host-side transfer types and creation evidence, never project output."""
+    first = not any(phase.startswith(("custom-stage-", "build-spk:")) for phase in phases[:-1])
+    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT, errno.ENOMEM):
+        return "resource-exhausted"
+    if isinstance(error, dependencies.DependencyAccessError):
+        return "dependency-auth"
+    if isinstance(error, dependencies.DependencyNotFound):
+        return "dependency-missing"
+    if isinstance(error, dependencies.DependencyIntegrityError):
+        return "dependency-integrity"
+    if first and isinstance(error, dependencies.DependencyFetchUnavailable):
+        return "docker-transient" if stage == "prepare-toolchain" else "dependency-transient"
+    if not isinstance(error, subprocess.CalledProcessError):
+        return stage
+    step = re.fullmatch(r"custom-stage-([1-9]|1[0-2])", stage)
+    if not step and stage != "build-spk":
+        return stage
+    code = {44: "source-archive", 45: "docker-mount", 46: "docker-transient", 47: "resource-exhausted"}.get(error.returncode)
+    if not code or (not first and code in ("source-archive", "docker-transient")):
+        return stage
+    name = f"stage-{step[1]}-image-evidence" if step else "image-evidence"
+    evidence = workspace / name
+    marker = workspace / (name + ".preflight")
+    with suppress(OSError):
+        if (not evidence.exists() and not marker.is_symlink() and marker.is_file()
+                and marker.read_bytes() == f"{error.returncode}\n".encode()):
+            return code
+    return stage
+
+
 def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
                   report_phase, native_package_required, script=None, script_files=None, read_script_input=None,
                   script_values=None, source_archive=None, application_only=False, application_archive=None,
@@ -678,13 +715,17 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
         if verification_rejected:
             stage = "prepare-workspace"
             log_stage(stage)
-        if stage == "fetch-source" and task.get("executionBudget") and not source_archive:
-            stage = source_failure(error)
-            if stage != "fetch-source":
-                # The diagnosis belongs to the transfer itself, not to a new, one-ms phase.
-                phases[-1] = f"{stage}:{phases[-1].partition(':')[2]}"
-                with suppress(OSError):
-                    (workspace / "fetch-source.log").replace(workspace / f"{stage}.log")
+        original = stage
+        if task.get("executionBudget") and not verification_rejected:
+            if stage == "fetch-source" and (not source_archive or isinstance(error, SourceIntegrityError)):
+                stage = source_failure(error)
+            elif stage != "claimed":
+                stage = preparation_failure(error, workspace, phases, stage)
+        if stage != original:
+            # Keep the original start time and the same host log, including earlier transfer attempts.
+            phases[-1] = f"{stage}:{phases[-1].partition(':')[2]}"
+            with suppress(OSError):
+                (workspace / f"{original}.log").replace(workspace / f"{stage}.log")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
         if verification_rejected:
             if dependency_sources is not None and isinstance(error, dependency_routes.DependencyArchiveError):
@@ -738,6 +779,8 @@ def exchange_task(exchange, workspace, lock_fd):
         (exchange / "offline-images").touch()
     ready = exchange / ".ready"
     schema = worker_schema_version()
+    if schema == BUILDKIT_TOOLS_SCHEMA:
+        (exchange / "python-wheels").write_text("1", encoding="ascii")
     (exchange / "capacity.json").write_text(json.dumps(worker_capacity(schema)), encoding="utf-8")
     ready.write_text(str(schema), encoding="utf-8")
     ready.replace(exchange / "ready")

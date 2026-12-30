@@ -91,7 +91,9 @@ flowchart TD
 | 已入队的构建失败 | 后续按变化检查再次命中同一失败运行，并符合下列限制 | 复用原快照，从原失败节点补试。未达到最小间隔时等待下一次有效检查，不单独在间隔到期时唤醒 |
 | 节点或传输内部重试 | 节点策略或 Worker 获取策略允许 | 在自身范围内处理，不计入定时恢复次数 |
 
-[WorkflowRecovery](../../server/src/main/java/com/morningtider/spk/upstream/component/WorkflowRecovery.java) 只允许可确认的源码传输中断（`FAILED` 且阶段为 `source-transient`）或领取前排队超时。普通 `fetch-source` 错误、已开始执行的构建命令失败、审批及发布失败都不满足此规则。
+[WorkflowRecovery](../../server/src/main/java/com/morningtider/spk/upstream/component/WorkflowRecovery.java) 允许确认未领取的排队超时，或状态为 `FAILED` 且执行项目命令前发生的三种临时错误。源码传输中断为 `source-transient`，连接 Docker 或拉取镜像的临时错误为 `docker-transient`，依赖下载中断为 `dependency-transient`。服务端验证租约、从 `claimed` 开始的阶段顺序、终止阶段和失败标识。旧 Worker 仅报源码中断却没有阶段轨迹时，按普通取源失败处理。脚本打印的超时、退出码、诊断文字和测试状态都不能授予自动补试资格。
+
+GitHub 版本及固定源码文件的只读请求使用 8 秒连接超时和 20 秒读取超时。明确的连接中断、超时、408、500、502、503、504 最多再请求一次，等待 250 至 500 毫秒，沿用凭证和出口，重新检查该身份的限流窗口。带 `Retry-After` 的响应交给调度器。认证、证书失败、引用不存在、响应内容错误和主动中断不会在原请求中重试。ETag 只有在同一身份收到对应 304 时才能复用。参见 [GitHub 查询回归](../../server/src/test/java/com/morningtider/spk/upstream/GithubUpstreamVersionServiceTest.java)。
 
 还要同时检查原运行未请求取消、修订相同、触发方式为手动或定时、无父运行和额外参数，入口及根节点、仓库、凭证标识和固定候选均相同。版本回退、分支改写或已有更新运行时不恢复旧批次。必须只有一个失败节点，属于构建、脚本或组包类，具备构建记录且其下游尚未尝试。首次定时运行、手动首跑和节点内部重试不占调度补试次数。关闭补试、预算耗尽或距离上次失败不足策略间隔时，在检查历史写明原因。
 

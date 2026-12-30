@@ -57,6 +57,15 @@ public interface BuildExecutor {
             return null;
         }
 
+        /**
+         * 旧执行端默认不领取含离线 wheel 指令的任务。
+         *
+         * @return 是否具备 BuildKit 离线 Python 依赖准备能力
+         */
+        public default boolean pythonWheels() {
+            return false;
+        }
+
         /** Worker 是否支持执行独立脚本。 */
         public default boolean scriptTasks() {
             return false;

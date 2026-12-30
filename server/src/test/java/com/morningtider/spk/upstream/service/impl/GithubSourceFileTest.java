@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
@@ -78,7 +79,8 @@ class GithubSourceFileTest {
     @Test
     void leavesUnavailableApiAndOtherOriginsToTheGitTransport() {
         server
-            .expect(requestTo(ENDPOINT + "trees/" + COMMIT))
+            .expect(ExpectedCount.twice(),
+                requestTo(ENDPOINT + "trees/" + COMMIT))
             .andRespond(withServiceUnavailable());
 
         assertTrue(github.trySourceFile(REPOSITORY, COMMIT, "uv.lock").isEmpty());

@@ -9,9 +9,11 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 
 from sspks.runtime.sspks_core import (
@@ -27,6 +29,21 @@ class PreflightFailure(RuntimeError):
         self.check = {"state": state, **measurements}
 
 
+@lru_cache(maxsize=1)
+def check_archive_runtime(script, path, target):
+    """Cache only success for this Worker runtime. Retry failures on the next poll."""
+    try:
+        subprocess.run(
+            [str(script), "--check-runtime"],
+            env={"PATH": path, "SPK_WORKER_TARGET_PLATFORM": target, "SPK_HOST_PYTHON": sys.executable,
+                 "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=10, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise PreflightFailure("BUILD_TOOLS_UNAVAILABLE",
+                               "Git archive runtime check failed; no build task was claimed") from error
+
+
 def check_build_environment():
     """Keep tasks queued when the worker cannot start a build."""
     if os.geteuid() == 0:
@@ -35,6 +52,8 @@ def check_build_environment():
         (INSTALL_DIR / "sspks/build" / name).is_file() for name in ("sspks_inputs.sh", "sspks_containers.sh", "sspks_outputs.sh", "sspks_tools.sh")
     ):
         raise PreflightFailure("BUILD_TOOLS_UNAVAILABLE", "The build script is missing or not executable")
+    check_archive_runtime(INSTALL_DIR / "build-spk.sh", os.environ["PATH"],
+                          os.environ.get("SPK_WORKER_TARGET_PLATFORM", "linux/amd64"))
     cache_root = os.environ.get("SPK_WORKER_DEPENDENCY_ROOT")
     if cache_root and not Path(cache_root).is_dir():
         raise PreflightFailure("DEPENDENCY_CACHE_UNAVAILABLE", "The configured dependency cache root is missing; no build task was claimed")

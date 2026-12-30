@@ -797,6 +797,16 @@ onUnmounted(() => {
                         </label>
                     </div>
                 </div>
+                <p
+                    v-if="
+                        showingCurrentAttempt &&
+                        selectedStatus === 'FAILED' &&
+                        progress?.failureReason
+                    "
+                    class="error"
+                >
+                    失败原因 · {{ progress.failureReason }}
+                </p>
                 <button
                     v-if="diagnostic"
                     type="button"

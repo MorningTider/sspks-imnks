@@ -1,13 +1,23 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
+import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.exception.UpstreamTransientException;
+import java.io.EOFException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpTimeoutException;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
+import javax.net.ssl.SSLException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.web.client.ResourceAccessException;
 
 /**
  * 单个 GitHub 认证身份的查询状态。只缓存带 ETag 的响应，服务端确认未变化后才复用。
@@ -20,6 +30,53 @@ final class GithubRequests {
     private Instant retryAt = Instant.EPOCH;
 
     record Cached(String etag, byte[] json) {}
+
+    // 仅重发当前只读请求，保持同一凭证、出口及 ETag，不重跑整个上游检查。
+    <T> T read(Supplier<T> request) {
+        for (int attempt = 0; ; attempt++) {
+            check();
+            if (Thread.currentThread().isInterrupted()) {
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+            }
+            try {
+                return request.get();
+            } catch (UpstreamTransientException failure) {
+                if (attempt > 0 ||
+                    failure.getRetryAfter() != null ||
+                    !UpstreamErrorCode.GITHUB_TEMPORARY.getCode().equals(failure.getErrorCode())) throw failure;
+            } catch (ResourceAccessException failure) {
+                if (!temporary(failure)) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                        failure);
+                }
+                if (attempt > 0) {
+                    throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
+                        null);
+                }
+            }
+            try {
+                Thread.sleep(ThreadLocalRandom.current().nextLong(250, 501));
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                    cancelled);
+            }
+        }
+    }
+
+    private static boolean temporary(ResourceAccessException error) {
+        boolean network = false;
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SSLException ||
+                cause instanceof InterruptedException) return false;
+            if (cause instanceof HttpTimeoutException ||
+                cause instanceof SocketTimeoutException ||
+                cause instanceof SocketException ||
+                cause instanceof UnknownHostException ||
+                cause instanceof EOFException) network = true;
+        }
+        return network;
+    }
 
     synchronized Cached cached(URI uri) {
         return cache.get(uri);

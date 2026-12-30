@@ -177,6 +177,11 @@ public class PythonBuildExecutor implements BuildExecutor {
                 Files.size(sourceMarker) == 64
                     ? Files.readString(sourceMarker)
                     : null;
+            Path wheels = exchange.resolve("python-wheels");
+            boolean pythonWheels =
+                Files.isRegularFile(wheels, LinkOption.NOFOLLOW_LINKS) &&
+                Files.size(wheels) == 1 &&
+                "1".equals(Files.readString(wheels));
             Path limits = exchange.resolve("capacity.json");
             BuildCapacity capacity = Files.isRegularFile(limits,
                 LinkOption.NOFOLLOW_LINKS)
@@ -190,7 +195,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 objectMapper,
                 scriptFiles,
                 workerRoutes,
-                sourceCatalog);
+                sourceCatalog,
+                pythonWheels);
         } finally {
             if (!ready) {
                 try {
@@ -325,7 +331,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         ObjectMapper objectMapper,
         BuildScriptFileService scriptFiles,
         WorkerRoutePolicy workerRoutes,
-        String dependencySourcesSha256) implements Session {
+        String dependencySourcesSha256,
+        boolean pythonWheels) implements Session {
         private ResourceFetchSettings checked(ResourceFetchSettings fetch) {
             return fetch == null || fetch.network() == null
                 ? fetch

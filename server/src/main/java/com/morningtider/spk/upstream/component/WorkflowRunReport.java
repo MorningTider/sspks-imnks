@@ -3,12 +3,16 @@ package com.morningtider.spk.upstream.component;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.component.BuildFailureDiagnosis;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunOutcome;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunTiming;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import jakarta.annotation.Resource;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 /**
@@ -17,8 +21,36 @@ import org.springframework.stereotype.Component;
 @Component
 public class WorkflowRunReport {
 
+    private static final Pattern LEGACY_STEP = Pattern.compile("((?:构建|组包|脚本)失败 · )(custom-stage-(?:[1-9]|1[0-2])|build-spk)(?: 项目测试[^。]{1,20}。)?");
+
+    @Resource
+    private BuildFailureDiagnosis diagnosis;
+
     @Resource
     private ObjectMapper mapper;
+
+    /**
+     * 为旧节点补全诊断，不回写快照或改动审计日志。列表不传任务号，只展示阶段。
+     *
+     * @param message 原节点提示
+     * @param buildId 原节点绑定的任务标识
+     * @param completedAt 节点完成时间
+     * @return 当前展示的提示
+     */
+    public String message(String message, String buildId, Long completedAt) {
+        if (message == null) return null;
+        Matcher old = LEGACY_STEP.matcher(message);
+        if (old.matches()) return (old.group(1) +
+            diagnosis.reason(completedAt == null ? null : buildId,
+                old.group(2),
+                completedAt));
+        if (message.startsWith("构建失败 · ") &&
+            message.endsWith(" 项目测试未配置。")) {
+            return message.substring(0,
+                message.length() - " 项目测试未配置。".length());
+        }
+        return message;
+    }
 
     /** 计算历史跨度与累计执行时长。 */
     public RunTiming timing(UpstreamWorkflowRunDo run) {
@@ -64,6 +96,18 @@ public class WorkflowRunReport {
      * @return 本次结论，旧记录没有证据时为空
      */
     public RunOutcome outcome(UpstreamWorkflowRunDo run) {
+        return outcome(run, Map.of());
+    }
+
+    /**
+     * 节点详情和运行结论共用本次读取的失败诊断。
+     *
+     * @param run 运行快照
+     * @param failures 按节点标识索引的失败诊断
+     * @return 运行结论
+     */
+    public RunOutcome outcome(UpstreamWorkflowRunDo run,
+        Map<String, String> failures) {
         if (run.getOutcomeJson() == null || status(run).startsWith("CANCEL")) return null;
         try {
             JsonNode rows = mapper.readTree(run.getOutcomeJson());
@@ -92,6 +136,11 @@ public class WorkflowRunReport {
                     default -> 0;
                 };
                 if (rank <= priority) continue;
+                if (rank == 7) {
+                    String detail = failures.get(row.path("id").asText());
+                    reason =
+                        detail != null ? detail : message(reason, null, null);
+                }
                 priority = rank;
                 String label = switch (rank) {
                     case 8 -> "审批拒绝";

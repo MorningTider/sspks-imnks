@@ -21,6 +21,20 @@ from sspks.runtime.sspks_workspace import minimum_workspace_bytes
 DEFAULT_STRATEGIES = ("local-cache", "git-fetch", "git-batch-fetch", "source-archive")
 
 
+class SourceIntegrityError(ValueError):
+    """The response cannot be verified against the pinned source identity."""
+
+
+def git_retry_delay(attempt, backoff):
+    return 2 ** (attempt - 1) if backoff == "exponential" else 1
+
+
+def wait_git_retry(attempt, backoff, remaining):
+    until = time.monotonic() + git_retry_delay(attempt, backoff)
+    while (pause := until - time.monotonic()) > 0:
+        time.sleep(min(remaining(), pause, 0.25))
+
+
 def strategies(policy):
     order = policy.get("strategies", DEFAULT_STRATEGIES)
     if (not isinstance(order, (tuple, list)) or not all(s in DEFAULT_STRATEGIES for s in order)
@@ -70,10 +84,7 @@ class Git:
         dependency_log(self.log_path, message)
 
     def backoff(self, attempt):
-        seconds = 2 ** (attempt - 1) if self.policy.get("backoff", "exponential") == "exponential" else 1
-        until = time.monotonic() + seconds
-        while (pause := until - time.monotonic()) > 0:
-            time.sleep(min(self.remaining(), pause, 0.25))
+        wait_git_retry(attempt, self.policy.get("backoff", "exponential"), self.remaining)
 
     @staticmethod
     def _base(repo):
@@ -139,8 +150,11 @@ class Git:
 
     def verify_checkout(self):
         if self.read(self.workspace, "rev-parse", "FETCH_HEAD^{commit}").strip() != self.commit.encode():
-            raise ValueError("The cached Git commit does not match the pin")
-        self.read(self.workspace, "fsck", "--full", "--no-reflogs", "--no-dangling", self.commit)
+            raise SourceIntegrityError("The Git commit does not match the pin")
+        try:
+            self.read(self.workspace, "fsck", "--full", "--no-reflogs", "--no-dangling", self.commit)
+        except subprocess.CalledProcessError as error:
+            raise SourceIntegrityError("Git object verification failed") from error
 
     def publish(self, cache):
         self.read(cache, "fetch", "--no-tags", "--depth=1", "--no-auto-maintenance", "--no-recurse-submodules",
@@ -209,10 +223,14 @@ def _run_strategies(git, folder, cache, order):
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 if isinstance(error, subprocess.CalledProcessError):
                     if error.output != b"source-transient":
-                        git.log("Git fetch rejected: " + ("source-auth" if error.output == b"source-auth" else "fetch-source"))
+                        stage = error.output if error.output in (b"source-auth", b"source-integrity") else b"fetch-source"
+                        git.log(f"Git fetch rejected: {stage.decode()}.")
                         raise
                 failures.append(error)
                 git.log("Git source-transient: transfer interrupted or timed out.")
+                if not direct and not order and direct_attempts < git.attempts and time.monotonic() + 1 < deadline:
+                    git.log("Git batch interrupted. Using remaining direct fetch attempts.")
+                    order.append("git-fetch")
                 if attempt == attempts or time.monotonic() + 1 >= git.deadline:
                     break
                 git.backoff(attempt)
@@ -221,9 +239,8 @@ def _run_strategies(git, folder, cache, order):
     raise ValueError("No available Git acquisition strategy")
 
 
-def acquire_git(task, workspace, environment, transport, lock_fd, access, classify):
+def acquire_git(task, workspace, environment, transport, lock_fd, access, classify, order):
     policy = task["gitFetchSettings"]
-    order = strategies(policy)
     enabled = [route for route in order if route == "git-fetch"
                or route == "git-batch-fetch" and policy.get("batchEnabled", True)]
     git = Git(task, workspace, environment, transport, lock_fd, classify)

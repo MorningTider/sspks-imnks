@@ -243,6 +243,12 @@ sequenceDiagram
 
 [运行控制](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowControls.java)处理人工重试和取消。[定时补试判定](../../server/src/main/java/com/morningtider/spk/upstream/component/WorkflowRecovery.java)另外限制失败类型、重试预算及会产生副作用的节点。排障时分别核对调度检查、运行和构建尝试。
 
+### 诊断和继续执行
+
+工作台的失败原因来自 [BuildFailureDiagnosis](../../server/src/main/java/com/morningtider/spk/build/component/BuildFailureDiagnosis.java)。先看 Worker 上报阶段，再按本次失败日志预览匹配受控提示。历史节点只有在构建、租约和完成时间对应时才补充诊断。列表不批量读取旧日志，详情缺少证据时保留阶段提示。项目测试独立显示，未配置测试不能解释构建为什么失败。日志只辅助定位。
+
+[补试条件](scheduling-design.md#4-区分补查与补试)满足后，原运行保留已成功节点和固定输入。组包复用已绑定的应用归档，Worker 继续校验内容。缺失或校验失败的输入不能当作成功。构建步骤内部可以复用已验证的依赖和成功提交的层缓存，不从执行到一半的 shell 指令继续。审批、发布和设备操作仍按原授权执行。
+
 ## 验收与发布边界
 
 - `VERIFY_SPK` 检查文件、可选包标识与摘要、DSM 兼容性和部署限制，再调用自动验证。此节点接受 `PASSED` 和 `UNCOVERED`。后者说明缺少对应的验证覆盖，不能据此声称实际业务或设备验收已通过。

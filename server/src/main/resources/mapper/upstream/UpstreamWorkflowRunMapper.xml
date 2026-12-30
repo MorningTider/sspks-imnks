@@ -118,6 +118,7 @@
     <!-- 三个视图共用同一投影，只读取结论所需的字段，不加载脚本、参数及日志。 -->
     <sql id="outcome">
         (SELECT json_group_array(json_object(
+            'id', slot.key,
             'kind', json_extract(step.value, '$.kind'),
             'node', COALESCE(NULLIF(json_extract(step.value, '$.name'), ''), slot.key),
             'state', json_extract(slot.value, '$.state'),

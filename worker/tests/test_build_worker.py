@@ -5,6 +5,7 @@ import io
 import json
 import lzma
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -491,7 +492,9 @@ class SourceTransportTest(unittest.TestCase):
             workspace = Path(directory)
             environment = {}
             sspks_sources.fetch_pinned_source(task, workspace, environment, 5, None)
-            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5, sspks_core.SOURCE_ARCHIVE_TIMEOUT)
+            prepare.assert_called_once_with("example", "repo", commit, workspace, environment, 5,
+                                            sspks_core.SOURCE_ARCHIVE_TIMEOUT,
+                                            max_attempts=sspks_core.SOURCE_FETCH_ATTEMPTS, backoff="exponential")
 
             prepare.reset_mock()
             with self.assertRaises(subprocess.TimeoutExpired):
@@ -555,15 +558,145 @@ class SourceArchiveTest(unittest.TestCase):
             sspks_sources.prepare_github_source("example", "repo", self.commit, self.workspace,
                                          self.environment, lock.fileno())
 
+    def response(self, payload, status=200, missing=0):
+        response = Mock(status=status, length=missing)
+        response.getheader.return_value = "identity"
+        response.read1.side_effect = [payload, b""]
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        return response
+
+    def test_github_metadata_and_archive_retries_discard_truncated_transfers(self):
+        data = json.dumps({"sha": self.commit, "tree": {"sha": self.tree},
+                           "committer": {"date": "2026-12-07T00:00:00Z"}}).encode()
+        with tempfile.TemporaryFile() as lock, patch.object(sspks_sources, "approved_proxy", return_value=None), \
+                patch.object(sspks_sources.http.client, "HTTPSConnection") as client, \
+                patch.object(sspks_sources, "wait_git_retry") as wait:
+            client.return_value.getresponse.side_effect = [
+                self.response(b"", 503), self.response(data),
+                self.response(b"bad" * len(self.archive), missing=10), self.response(self.archive),
+            ]
+            sspks_sources.prepare_github_source("other", "repo", self.commit, self.workspace, self.environment,
+                                                lock.fileno(), max_attempts=2)
+        self.assertEqual(wait.call_count, 2)
+        self.assertEqual([call.args[0] for call in client.call_args_list],
+                         ["api.github.com"] * 2 + ["codeload.github.com"] * 2)
+        self.assertEqual(self.environment["SPK_WORKER_VERIFIED_TREE"], self.tree)
+        self.assertIn("HTTP 503", (self.workspace / "fetch-source.log").read_text())
+
+    def test_retry_uses_the_same_approved_github_proxy_and_stops_on_tls_rejection(self):
+        with patch.object(sspks_sources, "approved_proxy", return_value="http://approved.invalid:3128"), \
+                patch.object(sspks_sources.http.client, "HTTPSConnection") as client, \
+                patch.object(sspks_sources, "wait_git_retry"):
+            client.return_value.getresponse.side_effect = [
+                sspks_sources.http.client.IncompleteRead(b"x"), sspks_sources.ssl.SSLCertVerificationError(),
+            ]
+            with self.assertRaises(sspks_sources.ssl.SSLCertVerificationError):
+                sspks_sources.prepare_github_source("other", "repo", self.commit, self.workspace, self.environment, 0)
+            self.assertEqual([call.args for call in client.call_args_list], [("approved.invalid", 3128)] * 2)
+            self.assertEqual([call.args for call in client.return_value.set_tunnel.call_args_list],
+                             [("api.github.com", 443)] * 2)
+        self.assertNotIn("approved.invalid", (self.workspace / "fetch-source.log").read_text())
+
+    def test_archive_preserves_transient_failure_if_backoff_exceeds_time_left(self):
+        with patch.object(sspks_sources, "read_github_source", side_effect=TimeoutError()) as read, \
+                patch.object(sspks_sources, "wait_git_retry") as wait, patch.object(time, "monotonic", return_value=0):
+            with self.assertRaises(TimeoutError):
+                sspks_sources.prepare_github_source("other", "repo", self.commit, self.workspace,
+                                                    self.environment, 0, timeout=2, max_attempts=4)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(wait.call_count, 1)
+
+    def test_archive_retries_are_bounded_and_fail_closed(self):
+        for status, count, stage in ((403, 1, "source-auth"), (302, 1, "fetch-source"),
+                                     (404, 1, "fetch-source"), (502, 2, "source-transient")):
+            with self.subTest(status=status), patch.object(sspks_sources, "approved_proxy", return_value=None), \
+                    patch.object(sspks_sources.http.client, "HTTPSConnection") as client, \
+                    patch.object(sspks_sources, "wait_git_retry"):
+                client.return_value.getresponse.side_effect = lambda: self.response(b"secret", status)
+                with self.assertRaises((ValueError, ConnectionError)) as caught:
+                    sspks_sources.prepare_github_source("other", "repo", self.commit, self.workspace,
+                                                        self.environment, 0, max_attempts=2)
+                self.assertEqual(sspks_sources.source_failure(caught.exception), stage)
+                self.assertEqual(client.call_count, count)
+                self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
+                self.assertNotIn("secret", (self.workspace / "fetch-source.log").read_text())
+
+    def test_archive_interruption_cannot_retry_after_lease_revocation(self):
+        cancelled = threading.Event()
+        state = sspks_core.BUILD_CANCELLED.set(cancelled)
+        self.addCleanup(sspks_core.BUILD_CANCELLED.reset, state)
+
+        def disconnect(*args):
+            cancelled.set()
+            raise ConnectionResetError("do-not-record")
+
+        with patch.object(sspks_sources, "read_github_source", side_effect=disconnect) as read, \
+                self.assertRaises(sspks_core.BuildLeaseRevoked):
+            sspks_sources.prepare_github_source("other", "repo", self.commit, self.workspace, self.environment, 0)
+        self.assertEqual(read.call_count, 1)
+        self.assertNotIn("do-not-record", (self.workspace / "fetch-source.log").read_text())
+
+    def test_runtime_preflight_does_not_downgrade_unavailable_archive(self):
+        git = self.workspace / "git"
+        git.write_text("#!/bin/sh\nexit 1\n")
+        git.chmod(0o700)
+        env = {**self.environment, "PATH": str(self.workspace) + os.pathsep + self.environment["PATH"]}
+        env["SPK_WORKER_IMAGE_EVIDENCE"] = str(self.workspace / "stage-1-image-evidence")
+        script = Path(__file__).resolve().parents[1] / "build-spk.sh"
+        result = subprocess.run(["bash", str(script), "--check-runtime"], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 44)
+        self.assertIn("Git archive", result.stderr)
+        self.assertEqual((self.workspace / "stage-1-image-evidence.preflight").read_text(), "44\n")
+
+    def test_rejects_invalid_commit_date_before_export(self):
+        with self.assertRaisesRegex(sspks_sources.SourceIntegrityError, "invalid commit date"):
+            sspks_sources.verify_source_tree(io.BytesIO(self.archive), self.commit, self.tree, "2026-13-01T00:00:00Z",
+                                             self.workspace, self.environment, 0, time.monotonic() + 15)
+        self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
+
     def test_imports_only_the_verified_git_tree_and_keeps_file_modes(self):
         self.prepare(self.archive)
         self.assertEqual(self.environment["SPK_WORKER_VERIFIED_TREE"], self.tree)
         self.assertEqual(self.environment["SPK_WORKER_VERIFIED_MTIME"], "2026-12-07T00:00:00Z")
-        data = self.git(["-C", str(self.workspace), "archive", "--format=tar",
-                         "--mtime=2026-12-07T00:00:00Z", self.tree])
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            self.assertEqual(archive.getmember("scripts/test.sh").mode & 0o111, 0o111)
-            self.assertEqual(archive.getmember("test-link").linkname, "scripts/test.sh")
+        # Exercise the actual Worker path even when the host Git predates --mtime.
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                env = {**self.environment, "SPK_HOST_PYTHON": sys.executable}
+                if legacy:
+                    git = root / "git"
+                    git.write_text("""#!/bin/sh
+case "$*" in
+    "archive -h") echo 'git archive --format'; exit 129 ;;
+    *--mtime*) exit 99 ;;
+esac
+exec "$REAL_GIT" "$@"
+""")
+                    git.chmod(0o700)
+                    env.update(REAL_GIT=shutil.which("git"), PATH=str(root) + os.pathsep + env["PATH"])
+                worker_dir = Path(__file__).resolve().parents[1]
+                check = subprocess.run(["bash", str(worker_dir / "build-spk.sh"), "--check-runtime"],
+                                       env=env, capture_output=True, check=True, text=True)
+                self.assertIn("Git archive", check.stdout)
+                destination = root / "source tree"
+                destination.mkdir()
+                outside = root / "not-in-tree"
+                outside.touch()
+                original_mtime = outside.stat().st_mtime_ns
+                (destination / "outside-link").symlink_to(outside)
+                result = subprocess.run(["bash", "-euo", "pipefail", "-c",
+                                         'source "$1"; export_verified_tree "$2" "$3" "$4" "$5"', "test",
+                                         str(worker_dir / "sspks/build/sspks_inputs.sh"), str(self.workspace),
+                                         self.tree, env["SPK_WORKER_VERIFIED_MTIME"], str(destination)],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                script = destination / "scripts/test.sh"
+                self.assertEqual(script.stat().st_mode & 0o111, 0o111)
+                self.assertEqual(script.stat().st_mtime, 1796601600)
+                self.assertEqual(script.parent.stat().st_mtime, 1796601600)
+                self.assertEqual(os.readlink(destination / "test-link"), "scripts/test.sh")
+                self.assertEqual(outside.stat().st_mtime_ns, original_mtime)
         self.assertEqual(sspks_package.read_source_icon(self.workspace, self.commit, "scripts/test.sh", self.environment),
                          b"#!/bin/sh\nexit 0\n")
 
@@ -583,8 +716,9 @@ class SourceArchiveTest(unittest.TestCase):
                 output = io.BytesIO()
                 with tarfile.open(fileobj=output, mode="w:gz") as archive:
                     write_entry(archive, archive_name, b"changed")
-                with self.assertRaisesRegex(ValueError, reason):
+                with self.assertRaisesRegex(ValueError, reason) as rejected:
                     self.prepare(output.getvalue())
+                self.assertEqual(sspks_sources.source_failure(rejected.exception), "source-integrity")
                 self.assertNotIn("SPK_WORKER_VERIFIED_TREE", self.environment)
         self.assertFalse((self.workspace / "outside").exists())
 
@@ -742,7 +876,16 @@ case "$1" in
     *) echo "$PIN linux/amd64";;
   esac;;
   info) echo '[]';;
-  create) case "$*" in
+  create)
+    if [[ $MODE == missing-bind || ( $MODE == delayed && ! -f $HOME/seen ) ]]; then
+        touch "$HOME/seen"
+        echo 'invalid mount config for type "bind": bind source path does not exist: /private/hidden' >&2
+        exit 1
+    fi
+    if [[ $MODE == disk ]]; then echo 'no space left on device' >&2; exit 1; fi
+    if [[ $MODE == daemon ]]; then echo 'Cannot connect to the Docker daemon' >&2; exit 1; fi
+    if [[ $MODE == ambiguous ]]; then echo 'context deadline exceeded' >&2; exit 1; fi
+    case "$*" in
     *--oci-worker*) echo backend;;
     *) echo client;;
   esac;;
@@ -777,6 +920,18 @@ esac
         self.assertFalse((root / "out").exists())
         self.assertFalse(list(root.glob("sspks-job.*")))
         return ran, log.read_text()
+
+    def test_preflight_retries_only_rejected_creates_before_starting_any_command(self):
+        for mode, count, code in (("delayed", 2, 0), ("missing-bind", 3, 45), ("disk", 1, 47),
+                                  ("daemon", 3, 46), ("ambiguous", 1, 1), ("fail", 1, 1)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, events = self.invoke(root, mode)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(events.count("create "), count)
+                self.assertEqual(events.count("start --attach"), int(mode in ("delayed", "fail")))
+                self.assertNotIn("/private/hidden", result.stderr)
+                self.assertEqual((root / "image.preflight").exists(), code in (45, 46, 47))
 
     def test_pinned_input_mount_is_readonly_and_cannot_point_outside_the_attempt(self):
         with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as other:
@@ -920,6 +1075,23 @@ with (base / 'worker.lock').open('w') as lock:
 
 
 class BuildPreflightTest(unittest.TestCase):
+    def test_runtime_probe_blocks_claim_until_success_and_does_not_cache_failure(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(sspks_workspace, "worker_state", return_value=(Path(directory), "fixture")), \
+                patch.object(os, "geteuid", return_value=501), patch.dict(os.environ, {"PATH": directory}), \
+                patch.object(subprocess, "run", side_effect=[subprocess.CalledProcessError(44, "probe"),
+                                                           None, None, None]) as probe:
+            run, report = Mock(), Mock()
+            with self.assertRaises(sspks_workspace.PreflightFailure):
+                sspks_workspace.in_worker_workspace(run, report)
+            run.assert_not_called()
+            report.assert_called_once_with({"state": "BUILD_TOOLS_UNAVAILABLE"})
+            sspks_workspace.check_build_environment()
+            sspks_workspace.check_build_environment()
+            self.assertEqual([call.args[0][1] for call in probe.call_args_list],
+                             ["--check-runtime", "--check-runtime", "version", "version"])
+            self.assertEqual(probe.call_args_list[0].kwargs["env"]["SPK_HOST_PYTHON"], sys.executable)
+
     def test_reports_disk_pressure_before_claiming_and_reports_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Mock()
@@ -1070,8 +1242,9 @@ class RepositorySpkValidationTest(unittest.TestCase):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 workspace = Path(directory)
 
-                def complete_build(command, environment, lock_fd, log_path, timeout=None):
+                def complete_build(command, environment, lock_fd, log_path, timeout=None, *, classify_private=None):
                     if command[0] == "git":
+                        self.assertTrue(callable(classify_private))
                         return
                     with tarfile.open(command[4], "w") as archive:
                         info = b'package="Example"\n'

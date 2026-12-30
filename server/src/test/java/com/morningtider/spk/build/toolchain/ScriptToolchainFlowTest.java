@@ -226,6 +226,24 @@ class ScriptToolchainFlowTest {
     }
 
     @Test
+    void disabledPublicToolchainBlocksTheWheelDeclarationBeforeQueueing() {
+        BuildPipelineDto revision = save(new BuildPipelineStageDto("prepare",
+                IMAGE,
+                ".",
+                "# spk:python-wheels 3.11 different-service==2.0\necho ready",
+                "dist",
+                "buildkit-shell",
+                "app",
+                List.of(),
+                null));
+        BuildException blocked = assertThrows(BuildException.class, () ->
+            enqueue(revision, Map.of(BuildClaimDto.APPLICATION_BUILD, SHA)));
+        assertEquals(BuildErrorCode.TOOLCHAIN_UNAVAILABLE.getCode(),
+            blocked.getErrorCode());
+        assertNull(claim(20));
+    }
+
+    @Test
     void rejectsWrongArchitectureBeforeQueueing() {
         BuildPipelineDto revision = save(stage("shell",
                 "script",

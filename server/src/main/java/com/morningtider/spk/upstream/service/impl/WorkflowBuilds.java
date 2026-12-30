@@ -9,7 +9,6 @@ import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
-import com.morningtider.spk.build.dto.BuildTestReportDto;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
@@ -157,7 +156,7 @@ class WorkflowBuilds {
         if (previous != null && !switchRecipe) return progress(step,
             slot,
             previous,
-            observed.projectTests(),
+            observed,
             false,
             notes,
             detail);
@@ -225,11 +224,17 @@ class WorkflowBuilds {
                 slot.buildId(),
                 "等待上次构建退出后重新入队。");
         }
-        BuildTestReportDto tests =
+        BuildProgressDto progress =
             "SUCCEEDED".equals(task.state()) || "FAILED".equals(task.state())
-                ? builds.progress(task.id()).projectTests()
+                ? builds.progress(task.id())
                 : null;
-        return progress(step, slot, task, tests, switchRecipe, notes, detail);
+        return progress(step,
+            slot,
+            task,
+            progress,
+            switchRecipe,
+            notes,
+            detail);
     }
 
     // 只将正式发行附件的公开校验信息交给配方，GitHub 凭证始终由平台解析。
@@ -306,16 +311,17 @@ class WorkflowBuilds {
     private Slot progress(Step step,
         Slot slot,
         BuildTaskDto task,
-        BuildTestReportDto tests,
+        BuildProgressDto progress,
         boolean switchRecipe,
         WorkflowChangelogs.Resolution notes,
         String detail) {
         boolean script = step.kind() == Kind.SCRIPT;
         String testResult =
-            tests != null &&
+            progress != null &&
+            !progress.projectTests().stages().isEmpty() &&
             (step.kind() == Kind.BUILD_APPLICATION ||
                 step.kind() == Kind.BUILD_SPK)
-                ? " 项目测试" + tests.current().label() + "。"
+                ? " 项目测试" + progress.projectTests().current().label() + "。"
                 : "";
         Slot active =
             switchRecipe || !notes.message().isEmpty()
@@ -354,21 +360,8 @@ class WorkflowBuilds {
                     : step.kind() == Kind.PACKAGE_SPK
                       ? "组包失败 · "
                       : "构建失败 · ") +
-                    switch (Objects.requireNonNullElse(task.failureStage(),
-                            "查看构建日志")) {
-                        case "fetch-source" -> "拉取源码，请核对仓库地址和固定提交";
-                        case "prepare-archive" -> "读取应用归档，请检查上游产物绑定";
-                        case "assemble-spk" -> "组装 SPK，请检查 INFO 和套件脚本";
-                        case "validate-spk" -> "静态校验 SPK";
-                        case "prepare-toolchain" -> "准备工具链，请核对已锁定的版本、目标架构和可信目录";
-                        case "check-image" -> "检查构建镜像，请核对镜像及架构";
-                        case "source-transient" -> "源码传输中断或超时";
-                        case "source-auth" -> "源码访问授权失败，请检查 Git 凭证及仓库权限";
-                        case "upload-spk" -> "平台拒绝接收 SPK，请查看回传记录";
-                        default -> Objects.requireNonNullElse(task.failureStage(),
-                            "查看构建日志");
-                    } +
-                    testResult);
+                    Objects.requireNonNullElse(progress.failureReason(),
+                        "请查看构建日志"));
             case "CANCELLED" -> active.result("FAILED",
                 null,
                 task.id(),

@@ -166,7 +166,7 @@ def prepare_inputs(workspace, index, step, commit, environment, deadline, log_pa
         with tempfile.TemporaryDirectory(dir=workspace) as tmp:
             scope = environment.get("SPK_PROJECT_SCOPE") or commit
             stage = Stage(Path(tmp), workspace.parent / "auto-dependencies", deadline,
-                          f"{scope}:{worker_target_platform()}:manager:{tool}")
+                          f"{scope}:{worker_target_platform()}:manager:{tool}", log=log)
             stage.materialize(Blob(filename, NPM, f"/{package}/-/{filename}", checksum, "sha512"))
             target = workspace / f"stage-{index}-manager.tgz"
             (stage.directory / filename).replace(target)
@@ -190,9 +190,8 @@ def prepare_inputs(workspace, index, step, commit, environment, deadline, log_pa
         environment["SPK_WORKER_TOOLCHAIN"] = ";".join([worker_target_platform(), *(k + "=" + v for k, v in versions.items())])
         environment.pop("SPK_WORKER_DEPENDENCY_ROOT", None)
         if checksum:
-            retry(prepare_manager, deadline, log)
-        directory = retry(lambda: stage_auto_dependencies(workspace, index, step, commit, environment,
-                                                           deadline, log_path), deadline, log)
+            prepare_manager()
+        directory = stage_auto_dependencies(workspace, index, step, commit, environment, deadline, log_path)
         if directory is not None:
             environment["SPK_WORKER_STAGE_DEPENDENCIES"] = str(directory)
     except DependencyArchiveError as error:

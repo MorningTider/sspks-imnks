@@ -315,12 +315,12 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         HttpClient.Builder builder = HttpClient.newBuilder();
         if (route != null) builder.proxy(ProxySelector.of((InetSocketAddress) route.address()));
         HttpClient http = builder
-            .connectTimeout(Duration.ofSeconds(5))
+            .connectTimeout(Duration.ofSeconds(8))
             .followRedirects(HttpClient.Redirect.NEVER)
             .version(HttpClient.Version.HTTP_1_1)
             .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(Duration.ofSeconds(10));
+        factory.setReadTimeout(Duration.ofSeconds(20));
         return RestClient.builder()
             .requestFactory(factory)
             .baseUrl("https://api.github.com")
@@ -442,18 +442,24 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         int size) {
         GitRepositoryAccessDto access = access();
         GithubRequests scope = scope(access);
+        RestClient route = currentClient();
         try {
-            return currentClient()
-                .get()
-                .uri("/repos/{owner}/{repo}/git/blobs/{sha}", owner, repo, sha)
-                .headers(headers -> authorize(headers, access))
-                .header(HttpHeaders.ACCEPT, "application/vnd.github.raw+json")
-                .exchange((request, response) -> {
-                    if (!githubResponseAvailable(response, scope)) {
-                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
-                    }
-                    return response.getBody().readNBytes(size + 1);
-                });
+            return scope.read(() ->
+                route
+                    .get()
+                    .uri("/repos/{owner}/{repo}/git/blobs/{sha}",
+                        owner,
+                        repo,
+                        sha)
+                    .headers(headers -> authorize(headers, access))
+                    .header(HttpHeaders.ACCEPT,
+                        "application/vnd.github.raw+json")
+                    .exchange((request, response) -> {
+                        if (!githubResponseAvailable(response, scope)) {
+                            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                        }
+                        return response.getBody().readNBytes(size + 1);
+                    }));
         } catch (RestClientException exception) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);
@@ -811,8 +817,9 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , Object... variables) {
         GithubRequests scope = publicNotes ? publicNotesRequests : scope(access);
         if (publicNotes) scope.check();
+        RestClient route = currentClient();
         try {
-            return currentClient()
+            return scope.read(() -> route
                 .get()
                 .uri(path, variables)
                 .headers(headers -> authorize(headers, access))
@@ -865,10 +872,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                         scope.save(uri, response.getHeaders().getETag(), bytes);
                     }
                     return payload;
-                });
-        } catch (ResourceAccessException exception) {
-            throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
-                null);
+                }));
         } catch (RestClientException exception) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);

@@ -51,6 +51,7 @@ interface ProjectTestResult {
 }
 
 export interface BuildProgress {
+    failureReason?: string | null;
     projectTests?: {
         stages: string[];
         currentAttemptId: string | null;

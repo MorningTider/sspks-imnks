@@ -1,12 +1,14 @@
 package com.morningtider.spk.build;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.Resource;
+import java.time.Instant;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -76,6 +78,10 @@ class BuildProjectTestsTest {
     }
 
     private JsonNode read(String id) throws Exception {
+        return progress(id).path("projectTests");
+    }
+
+    private JsonNode progress(String id) throws Exception {
         sql.clearCache();
         return mapper
             .readTree(mvc
@@ -84,7 +90,7 @@ class BuildProjectTestsTest {
                     .andReturn()
                     .getResponse()
                     .getContentAsByteArray())
-            .at("/data/projectTests");
+            .path("data");
     }
 
     private void attempt(String id,
@@ -107,6 +113,35 @@ class BuildProjectTestsTest {
             number,
             id,
             passed ? "attempt-succeeded" : "attempt-failed");
+    }
+
+    @Test
+    void distinguishesFailedTestsFromAStaleMountFailureOnTheHttpApi() throws Exception {
+        project("processor", 1);
+        attempt("processor",
+            "tool",
+            false,
+            "claimed",
+            "custom-stage-1",
+            "custom-stage-2");
+        db.update("UPDATE spk_build_tasks SET lease_id='first' WHERE id='processor'");
+        db.update("INSERT INTO spk_build_failures VALUES('processor','first','custom-stage-2')");
+        db.update("INSERT INTO spk_build_attempt_logs VALUES('processor','tool','mounts denied /private/path')");
+        JsonNode observed = progress("processor");
+        assertEquals("FAILED",
+            observed.at("/projectTests/current/status").asText());
+        assertTrue(observed
+                .path("failureReason")
+                .asText()
+                .startsWith("构建步骤 2，Docker 挂载失败"));
+        db.update("UPDATE spk_build_tasks SET lease_id='second' WHERE id='processor'");
+        db.update("UPDATE spk_build_failures SET lease_id='second' WHERE task_id='processor'");
+        db.update("INSERT INTO spk_build_attempt_claims VALUES('second','processor',?,0)",
+            Instant.parse("2026-01-01T12:00:02Z").toEpochMilli());
+        JsonNode retry = progress("processor");
+        assertEquals("UNCONFIRMED",
+            retry.at("/projectTests/current/status").asText());
+        assertTrue(retry.path("failureReason").asText().contains("命令执行失败"));
     }
 
     @Test

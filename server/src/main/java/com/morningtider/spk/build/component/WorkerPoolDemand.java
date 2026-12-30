@@ -3,6 +3,7 @@ package com.morningtider.spk.build.component;
 import com.morningtider.spk.build.component.BuildAdmission.Demand;
 import com.morningtider.spk.build.dto.BuildCapacity;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Report;
 import com.morningtider.spk.build.entity.BuildImageDo;
 import com.morningtider.spk.build.entity.BuildReservationDo.Usage;
@@ -131,6 +132,7 @@ public class WorkerPoolDemand {
      * @param capacity 同机新成员的运行额度与目标架构
      * @param schema 管理器声明的流水线协议版本
      * @param offlineImages 是否支持离线镜像
+     * @param pythonWheels 是否支持准备 BuildKit 的离线 wheel 输入
      * @return 扩容依据或等待原因
      */
     @Transactional(readOnly = true)
@@ -141,7 +143,8 @@ public class WorkerPoolDemand {
         Check check,
         BuildCapacity capacity,
         int schema,
-        boolean offlineImages) {
+        boolean offlineImages,
+        boolean pythonWheels) {
         AutomationSettings settings = policies.automation();
         if (!active.isEmpty() && !settings.resourceScheduling()) return new Forecast(null, "多实例自动扩容需要开启资源调度");
         if (!matches(hostId, check) || capacity == null) return new Forecast(null,
@@ -188,8 +191,17 @@ public class WorkerPoolDemand {
         if (!capacity.supports(settings.runtime(), buildSeconds)) return new Forecast(null, "构建协议或资源额度不匹配");
         long cutoff =
             now - Duration.ofMinutes(settings.queueMinutes()).toMillis();
+        boolean wheelSupport =
+            pythonWheels &&
+            settings
+                .operations()
+                .effective(policies.operationLimits())
+                .toolchainPublicEnabled();
         for (int offset = 0; ; offset += BuildAdmission.PAGE_SIZE) {
-            List<BuildTaskDo> batch = candidates(schema, platform, offset);
+            List<BuildTaskDo> batch = candidates(schema,
+                platform,
+                offset,
+                wheelSupport);
             for (BuildTaskDo task : batch) {
                 String key = "build:" + task.getId();
                 if (excluded.contains(key) ||
@@ -221,12 +233,17 @@ public class WorkerPoolDemand {
     public boolean hasPendingWork(Report report, long now) {
         String platform = report.capacity().targetPlatform();
         return (preparations.peek(report.offlineImages(), platform, now) != null ||
-            !candidates(report.schema(), platform, 0).isEmpty());
+            !candidates(report.schema(),
+                platform,
+                0,
+                report.pythonWheels() &&
+                    policies.operations().toolchainPublicEnabled()).isEmpty());
     }
 
     private List<BuildTaskDo> candidates(int schema,
         String platform,
-        int offset) {
+        int offset,
+        boolean pythonWheels) {
         // 与 HTTP Worker 领取协议一致。基础执行器支持 HTTPS Git，但不支持流水线和脚本。
         boolean pipeline = schema > 0;
         return tasks.selectCandidates(pipeline,
@@ -240,6 +257,7 @@ public class WorkerPoolDemand {
             pipeline,
             platform,
             true,
+            pythonWheels && schema >= BuildPipelineDto.BUILDKIT_TOOLS,
             BuildAdmission.PAGE_SIZE,
             offset);
     }

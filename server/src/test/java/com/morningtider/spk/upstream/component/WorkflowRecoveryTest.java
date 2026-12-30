@@ -38,9 +38,27 @@ class WorkflowRecoveryTest {
     }
 
     @Test
+    void retriesOnlyTransientPreparationFailuresWithinTheBudget() {
+        for (String stage : List.of("docker-transient",
+            "dependency-transient")) {
+            assertNotNull(reason("FAILED", stage, false, 0, 299999));
+            assertNull(reason("FAILED", stage, false, 0, 300000));
+            assertNotNull(reason("FAILED", stage, false, 2, 300000));
+            assertNotNull(reason("CANCELLED", stage, false, 0, 300000));
+        }
+    }
+
+    @Test
     void neverReplaysUnclassifiedFailuresOrSideEffects() {
         for (String stage : List.of("fetch-source",
             "source-auth",
+            "source-integrity",
+            "source-archive",
+            "dependency-integrity",
+            "dependency-auth",
+            "dependency-missing",
+            "resource-exhausted",
+            "docker-mount",
             "upload-spk",
             "upload-archive",
             "report-script",

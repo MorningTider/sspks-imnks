@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import gzip
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -25,22 +26,27 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 
-from sspks.sources.sspks_cache import account, byte_limit, lease, managed, prune_kind, trust_scope
+from sspks.sources.sspks_cache import account, byte_limit, lease, managed, prune_kind, trust_scope, ttl
 from sspks.runtime.sspks_core import COMMIT, DependencyArchiveError, require_active_attempt
 from sspks.build import sspks_dependency_routes as routes
+from sspks.build.sspks_dependency_routes import DependencyAccessError
 from sspks.build.sspks_dependencies import dependency_log
 from sspks.sources.sspks_images import BoundedTarReader
 from sspks.build.sspks_maven import MavenResolver, xml
 from sspks.runtime.sspks_workspace import minimum_workspace_bytes
-from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, resource_cache_root, approved_proxy
+from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, resource_cache_root, approved_proxy, retry_transient
 
 
 class DependencyFetchUnavailable(DependencyArchiveError):
     """A transient transport failure. Policy and integrity failures are not retryable."""
 
 
-class DependencyNotFound(DependencyFetchUnavailable):
+class DependencyNotFound(DependencyArchiveError):
     """An explicit route lacks this file. Other files may be present."""
+
+
+class DependencyIntegrityError(DependencyArchiveError):
+    """A downloaded file does not match the trusted identity, size or digest."""
 
 
 MiB = 1024 ** 2
@@ -65,6 +71,8 @@ NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}"
 NPM_NAME = rf"(?:@{NAME}/)?{NAME}"
 VERSION = r"[0-9][a-zA-Z0-9.+_-]{0,119}"
 HEX = re.compile("[a-f0-9]{64}")
+WHEEL_PIN = re.compile(r"([a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,178}[a-zA-Z0-9])?)==([0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?)")
+TEMPORARY_HTTP = (408, 429, 500, 502, 503, 504)
 
 
 def check(ok, reason):
@@ -147,6 +155,7 @@ def public_path(origin, resource):
 
 
 CONNECTIONS = ContextVar("dependency_connections", default=None)
+MISSING_ROUTES = ContextVar("dependency_missing_routes", default=None)
 
 
 @contextmanager
@@ -188,25 +197,38 @@ def https_client(origin, deadline, *, kind="dependency", proxy=None):
 
 
 def registry_download(origin, resource, deadline, limit, write, *, base=None):
-    """Retry transient transport failures only. Partial attempts never reach a checksum or cache."""
+    """Try each approved route once. A missing file is distinct from an unreachable source."""
     public_path(origin, resource)
     choices = routes.ordered(origin, base)
     if not choices:
         return _download(origin, resource, deadline, limit, write, None)
+    missing = MISSING_ROUTES.get()
+    if missing:
+        choices = [target for target in choices if target not in missing]
+        if not choices:
+            raise DependencyNotFound(f"HTTP 404 from {origin}.")
+    transient = None
     for index, target in enumerate(choices):
-        if index == len(choices) - 1:
-            return _download(origin, resource, deadline, limit, write, target)
-        with tempfile.SpooledTemporaryFile(max_size=MiB) as pending:
-            try:
+        last = index == len(choices) - 1
+        try:
+            if last:
+                return _download(origin, resource, deadline, limit, write, target)
+            with tempfile.SpooledTemporaryFile(max_size=MiB) as pending:
                 received = _download(origin, resource, deadline, limit, pending.write, target)
-            except DependencyFetchUnavailable:
-                routes.note_retry(origin, target, choices[index + 1])
-                continue
-            pending.seek(0)
-            while chunk := pending.read(128 * 1024):
-                remaining(deadline)
-                write(chunk)
-            return received
+                pending.seek(0)
+                while chunk := pending.read(128 * 1024):
+                    remaining(deadline)
+                    write(chunk)
+                return received
+        except (DependencyNotFound, DependencyFetchUnavailable) as error:
+            if isinstance(error, DependencyFetchUnavailable):
+                transient = error
+            elif missing is not None:
+                missing.add(target)
+            if last:
+                # A 404 from a lagging mirror cannot rule out a release on the unreachable origin.
+                raise transient or error
+            routes.note_retry(origin, target, choices[index + 1])
 
 
 def _download(origin, resource, deadline, limit, write, target):
@@ -240,9 +262,11 @@ def _transfer(origin, resource, deadline, limit, write, target):
         client.request("GET", path, headers={"Accept-Encoding": "gzip" if metadata else "identity",
                                              "User-Agent": "SSPKS-Worker/1", **headers})
         with client.getresponse() as response:
-            if response.status == 404 and target is not None:
+            if response.status == 404:
                 raise DependencyNotFound(f"HTTP 404 from {origin}.")
-            if response.status in (408, 429, 500, 502, 503, 504):
+            if response.status in (401, 403, 407):
+                raise DependencyAccessError(f"Dependency authorization rejected by {origin} (HTTP {response.status}).")
+            if response.status in TEMPORARY_HTTP:
                 raise DependencyFetchUnavailable(f"Temporary HTTP {response.status} from {origin}.")
             encoding = response.getheader("Content-Encoding", "identity")
             check(response.status == 200 and (encoding == "identity" or (metadata and encoding == "gzip")),
@@ -276,9 +300,14 @@ def _transfer(origin, resource, deadline, limit, write, target):
             clients[key] = client
         return received
     except ssl.SSLError as error:
-        raise DependencyArchiveError(f"Certificate verification failed for {origin}.") from error
-    except (OSError, http.client.HTTPException) as error:
+        raise DependencyAccessError(f"Certificate verification failed for {origin}.") from error
+    except (OSError, http.client.IncompleteRead) as error:
+        tunnel = re.match(r"Tunnel connection failed: ([0-9]{3})\b", str(error))
+        if isinstance(error, PermissionError) or (tunnel and int(tunnel[1]) not in TEMPORARY_HTTP):
+            raise DependencyAccessError(f"Dependency connection rejected for {origin}.") from None
         raise DependencyFetchUnavailable(f"Cannot reach public registry {origin}.") from error
+    except http.client.HTTPException as error:
+        raise DependencyArchiveError(f"Invalid HTTP response from {origin}.") from error
     finally:
         if clients is None or key not in clients:
             client.close()
@@ -294,8 +323,9 @@ def fetch(origin, resource, deadline, limit, write, *, base=None):
 class Stage:
     """Verify each dependency under its cache lease before staging an independent copy."""
 
-    def __init__(self, directory, cache, deadline, namespace="tools", *, shared=False):
+    def __init__(self, directory, cache, deadline, namespace="tools", *, shared=False, log=None):
         self.directory = directory
+        self.log = log or (lambda message: None)
         # Keep transient files outside the mount even when the operator disables reuse.
         policy = POLICY.get()
         reuse = policy.get("cacheEnabled", True) and not (SOURCE.get() or {}).get("replay")
@@ -356,9 +386,27 @@ class Stage:
         check(allowed > 0, "Insufficient dependency budget or free space.")
         return allowed
 
+    def retry_file(self, action):
+        # A 404 excludes that route only for this file, not for later packages or leases.
+        token = MISSING_ROUTES.set(set())
+        try:
+            return retry_transient(action, self.deadline, self.log, DependencyFetchUnavailable)
+        finally:
+            MISSING_ROUTES.reset(token)
+
+    def download(self, host, path, limit, stream, *, base=None):
+        """Reset the destination on every transient retry, without restarting the dependency plan."""
+        def attempt():
+            stream.seek(0)
+            stream.truncate(0)
+            return fetch(host, path, self.deadline, min(self.budget(), limit), stream.write, base=base)
+
+        return self.retry_file(attempt)
+
     def metadata(self, host, path, *, base=None):
-        data = bytearray()
-        received = fetch(host, path, self.deadline, min(self.budget(), MAX_LOCK), data.extend, base=base)
+        with io.BytesIO() as stream:
+            received = self.download(host, path, MAX_LOCK, stream, base=base)
+            data = stream.getvalue()
         self.left -= received or len(data)
         self.metadata_left -= len(data)
         check(self.metadata_left >= 0, "Registry metadata exceeds decompression budget.")
@@ -370,16 +418,21 @@ class Stage:
         if path in self.ready:
             return self.directory / path
         check(re.fullmatch(rf"(?:{NAME}/){{3,}}{NAME}\.(?:jar|pom|aar)", path), "Invalid Maven Central path.")
-        digest = hashlib.sha256()
-
-        def compare(chunk):
-            digest.update(chunk)
-            self.left -= len(chunk)
-
         resource = "/maven2/" + path
         limit = 4 * MiB if path.endswith(".pom") else MAX_BLOB
-        fetch(CENTRAL_MIRROR, resource, self.deadline, min(limit, self.budget()), compare)
-        blob = Blob(path, CENTRAL, resource, digest.hexdigest())
+
+        def independent_digest():
+            digest = hashlib.sha256()
+
+            def compare(chunk):
+                digest.update(chunk)
+                self.left -= len(chunk)
+
+            fetch(CENTRAL_MIRROR, resource, self.deadline, min(limit, self.budget()), compare)
+            return digest.hexdigest()
+
+        expected = self.retry_file(independent_digest)
+        blob = Blob(path, CENTRAL, resource, expected)
         self.add(blob)
         self.materialize(blob)
         self.ready.add(path)
@@ -387,13 +440,19 @@ class Stage:
 
     def checksum(self, path, blob):
         if blob.algorithm.startswith("go-"):
-            return go_hash(path, blob, self) == blob.digest
-        checksum = hashlib.new(blob.algorithm)
-        with path.open("rb") as source:
-            while chunk := source.read(256 * 1024):
-                remaining(self.deadline)
-                checksum.update(chunk)
-        return checksum.hexdigest() == blob.digest
+            actual = go_hash(path, blob, self)
+        else:
+            checksum = hashlib.new(blob.algorithm)
+            with path.open("rb") as source:
+                while chunk := source.read(256 * 1024):
+                    remaining(self.deadline)
+                    checksum.update(chunk)
+            actual = checksum.hexdigest()
+        if actual != blob.digest:
+            return False
+        if blob.size is not None and path.stat().st_size != blob.size:
+            raise DependencyIntegrityError(f"Dependency size differs from lock for {blob.origin}.")
+        return True
 
     def materialize(self, blob):
         key = hashlib.sha256(f"{self.namespace}:{blob.algorithm}:{blob.digest}".encode("utf-8")).hexdigest()
@@ -423,20 +482,21 @@ class Stage:
                 account(misses=1)
         if not entry.exists():
             # The temporary file stays in the attempt, so interrupted fetches never become cache hits.
-            with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as stream:
-                temporary = Path(stream.name)
-                fetch(blob.origin, blob.resource, self.deadline, limit, stream.write, base=blob.base)
-            check(self.checksum(temporary, blob), f"Dependency checksum mismatch from {blob.origin}.")
-            if temporary.stat().st_dev != self.cache.stat().st_dev:
-                pending = entry.with_suffix(".stage")
-                pending.unlink(missing_ok=True)
-                with temporary.open("rb") as source, pending.open("xb") as target:
-                    shutil.copyfileobj(source, target)
-                temporary = pending
-            temporary.replace(entry)
+            with tempfile.TemporaryDirectory(dir=self.directory) as attempt:
+                temporary = Path(attempt) / "download"
+                with temporary.open("xb") as stream:
+                    self.download(blob.origin, blob.resource, limit, stream, base=blob.base)
+                if not self.checksum(temporary, blob):
+                    raise DependencyIntegrityError(f"Dependency checksum mismatch from {blob.origin}.")
+                if temporary.stat().st_dev != self.cache.stat().st_dev:
+                    pending = entry.with_suffix(".stage")
+                    pending.unlink(missing_ok=True)
+                    with temporary.open("rb") as source, pending.open("xb") as target:
+                        shutil.copyfileobj(source, target)
+                    temporary = pending
+                temporary.replace(entry)
         size = entry.stat().st_size
-        check(0 < size <= self.budget() and (blob.size is None or size == blob.size),
-              "Dependency size differs from lock or exceeds available disk.")
+        check(0 < size <= self.budget(), "Dependency is empty or exceeds available disk.")
         self.left -= size
         if blob.path.endswith(".crate"):
             vendor_crate(entry, blob, self)
@@ -852,11 +912,19 @@ class PythonResolver:
             self.require(expression)
         for expression in dependencies:
             self.require(expression, locked=locked, explicit=True)
+        self.resolve_queue()
+
+    def resolve_queue(self, *, pins=None):
         while self.queue:
             remaining(self.stage.deadline)
             name = self.queue.pop(0)
+            if pins is not None:
+                check(name in pins, f"Add an exact version for {name} to the Python wheel declaration.")
             if name not in self.selected:
-                version = self.choose(name)
+                version = self.choose(name) if pins is None else pins[name]
+                if pins is not None:
+                    check(all(version in constraint for constraint in self.constraints[name]),
+                          f"The declared wheel version conflicts with requirements for {name}.")
                 data = self.stage.metadata("pypi.org", f"/pypi/{name}/{version}/json")
                 info = data["info"]
                 check(self.normalize(info["name"]) == name and info["version"] == version and not info.get("yanked")
@@ -865,7 +933,8 @@ class PythonResolver:
                 check(candidates, f"No compatible wheel for {name} in the selected PyPI release.")
                 for blob in candidates:
                     if blob.path in self.stage.plan:
-                        check(self.stage.plan[blob.path].digest == blob.digest, f"PyPI digest differs from lock for {name}.")
+                        if self.stage.plan[blob.path].digest != blob.digest:
+                            raise DependencyIntegrityError(f"PyPI digest differs from lock for {name}.")
                     else:
                         self.stage.add(blob)
                 deps = info.get("requires_dist") or []
@@ -876,8 +945,136 @@ class PythonResolver:
                     self.require("wheel")
             for expression in self.selected[name][1]:
                 self.require(expression, self.extras[name])
+        self.manifest()
+
+    def manifest(self):
         self.stage.generated[".sspks-python.sha256"] = "".join(
             f"{blob.digest}  {blob.path}\n" for blob in sorted(self.stage.plan.values(), key=lambda item: item.path))
+
+
+def _wheel_snapshot(stage, pins):
+    """Only exact releases may use short-lived metadata. Authenticated repositories must reauthorize."""
+    if not POLICY.get().get("cacheEnabled", True):
+        return None
+    proxies = []
+    for origin in ("pypi.org", WHEELS):
+        for route in routes.destinations(origin) or [None]:
+            if route and route.credential:
+                return None
+            proxies.append(route.proxy_url() if route else approved_proxy("dependency", "SPK_TOOLCHAIN_HTTPS_PROXY"))
+    material = json.dumps(["wheels-v1", stage.namespace, stage.versions, pins, proxies], sort_keys=True)
+    return stage.cache / hashlib.sha256(material.encode()).hexdigest()
+
+
+def _restore_wheels(entry, resolver, pins):
+    if entry is None:
+        return False
+    stage = resolver.stage
+    with lease(entry, stage.deadline):
+        try:
+            info = entry.lstat()
+        except FileNotFoundError:
+            return False
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+              and info.st_size <= MAX_LOCK, "Unsafe Python wheel cache entry.")
+        if not 0 <= time.time() - info.st_mtime < min(ttl(), 3600):
+            return False
+        digest, _, data = entry.read_bytes().partition(b"\n")
+        if hashlib.sha256(entry.name.encode() + data).hexdigest().encode() != digest:
+            entry.unlink()
+            return False
+    # Only approved wheel references and checksums are cached, never index responses or credentials.
+    found = set()
+    for url, checksum, size in json.loads(data):
+        name, version, *_ = url.rsplit("/", 1)[-1].split("-")
+        key = resolver.normalize(name)
+        check(pins.get(key) == version and wheel(stage, key, version, url, checksum, size, resolver.arch),
+              "Python wheel snapshot does not match the target or declared versions.")
+        found.add(key)
+    check(found == pins.keys(), "Incomplete Python wheel snapshot.")
+    resolver.manifest()
+    return True
+
+
+def _save_wheels(entry, stage):
+    if entry is None:
+        return
+    data = json.dumps([[(blob.base or "https://" + blob.origin) + blob.resource, blob.digest, blob.size]
+                       for blob in stage.plan.values()]).encode()
+    digest = hashlib.sha256(entry.name.encode() + data).hexdigest().encode()
+    if len(data) + 65 > min(MAX_LOCK, stage.cache_limit):
+        return
+    with lease(entry, stage.deadline):
+        pending = entry.with_suffix(".stage")
+        pending.unlink(missing_ok=True)
+        try:
+            with pending.open("xb") as stream:
+                stream.write(digest + b"\n" + data)
+            pending.replace(entry)
+        finally:
+            pending.unlink(missing_ok=True)
+    stage.prune()
+
+
+def stage_python_wheels(workspace, index, step, commit, environment, deadline, log_path, *, requirements, python_version):
+    """Prepare an approved BuildKit wheelhouse without executing upstream code or resolving floating versions."""
+    check(step.get("executor") == "buildkit-shell" and step.get("dependencyArchiveSha256") is None
+          and step.get("dependencyInput") is None and environment.get("SPK_WORKER_CACHE_SCOPE")
+          and not (SOURCE.get() or {}).get("replay") and isinstance(commit, str) and COMMIT.fullmatch(commit)
+          and re.fullmatch(r"[0-9]+", str(index)), "Python wheels require an independent approved BuildKit step.")
+    check(os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() == "true",
+          "Public toolchain discovery is disabled on this Worker.")
+    platform = environment.get("SPK_WORKER_TARGET_PLATFORM")
+    check(platform in ("linux/amd64", "linux/arm64") and isinstance(python_version, str)
+          and re.fullmatch(r"3\.[1-9][0-9]?", python_version)
+          and isinstance(requirements, list) and 1 <= len(requirements) <= 32,
+          "Declare a supported CPython 3.x target and 1-32 exact wheel versions.")
+    pins = {}
+    for pin in requirements:
+        match = isinstance(pin, str) and WHEEL_PIN.fullmatch(pin)
+        check(match and len(match[2]) <= 120, "Declare Python wheel versions as name==version only.")
+        name = PythonResolver.normalize(match[1])
+        check(name not in pins, "Duplicate Python wheel declaration.")
+        pins[name] = match[2]
+    destination = workspace / f"stage-{index}-dependencies"
+    check(not destination.exists() and not destination.is_symlink(), "Dependency mount already exists.")
+
+    def log(message):
+        dependency_log(log_path, message)
+
+    try:
+        remaining(deadline)
+        with registry_connections(), tempfile.TemporaryDirectory(prefix="python-wheels-", dir=workspace) as tmp:
+            staged = Path(tmp) / "mount"
+            staged.mkdir()
+            # A cached body must not bypass a repository's access check after credential revocation.
+            authenticated = any(route.credential for route in routes.destinations(WHEELS) or ())
+            shared = managed() and POLICY.get().get("cacheEnabled", True) and not authenticated
+            root = resource_cache_root() if shared else (Path(tmp) if authenticated else workspace.parent)
+            namespace = f"buildkit-wheels:{trust_scope(environment)}:{step.get('toolchainLock', '')}"
+            stage = Stage(staged, root / "auto-dependencies", deadline, namespace, shared=shared, log=log)
+            stage.platform = platform
+            stage.versions = {"python": python_version}
+            resolver = PythonResolver(stage)
+            for name, version in pins.items():
+                resolver.require(f"{name}=={version}", explicit=True)
+            entry = _wheel_snapshot(stage, pins)
+            cached = _restore_wheels(entry, resolver, pins)
+            if not cached:
+                resolver.resolve_queue(pins=pins)
+            stage.finish("pip")
+            if not cached:
+                _save_wheels(entry, stage)
+            digest = hashlib.sha256(stage.generated[".sspks-python.sha256"].encode()).hexdigest()
+            log(f"Verified {len(stage.plan)} CPython {python_version} wheels for {platform}, "
+                f"{stage.hits} cache hits, metadata {'cached' if cached else 'checked'}. Manifest SHA-256 {digest}.")
+            remaining(deadline)
+            staged.rename(destination)
+            return destination
+    except DependencyArchiveError:
+        raise
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError, RecursionError, OSError, zlib.error) as error:
+        raise DependencyArchiveError("Cannot prepare Python wheels. Check release metadata and disk space.") from error
 
 
 def nuget_lock(stage, text):
@@ -1173,7 +1370,7 @@ def composer_package(stage, package):
     root = stage.directory / "composer" / name
     check(not root.exists(), "Duplicate Composer package.")
     with tempfile.NamedTemporaryFile(dir=stage.directory) as archive:
-        fetch(CODELOAD, f"/{repo}/zip/{commit}", stage.deadline, min(MAX_BLOB, stage.budget()), archive.write)
+        stage.download(CODELOAD, f"/{repo}/zip/{commit}", MAX_BLOB, archive)
         stage.left -= archive.tell()
         archive.seek(0)
         unpack_zip(stage, archive, root, commit=commit, tree=tree)
@@ -1311,7 +1508,8 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
             namespace = f"{project}:{platform}:{tool}"
             if shared:
                 namespace += ":" + trust_scope(environment) + ":" + (step.get("toolchainLock") or "")
-            stage = Stage(staged, root / "auto-dependencies", deadline, namespace, shared=shared)
+            stage = Stage(staged, root / "auto-dependencies", deadline, namespace, shared=shared,
+                          log=lambda message: dependency_log(log_path, message))
             stage.platform = platform
             lock = step.get("toolchainLock") or ""
             stage.versions = dict(field.split("=", 1) for field in lock.split(";")[1:])

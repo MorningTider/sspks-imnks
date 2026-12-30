@@ -151,7 +151,7 @@ def fetch_batches(git, folder, cache):
         # cancellation. A malformed partial repository must be rebuilt.
         if stage.exists() and (not resume or isinstance(error, (ValueError, BatchUnsupported))
                                or isinstance(error, subprocess.CalledProcessError)
-                               and error.output == b"fetch-source"):
+                               and error.output in (b"fetch-source", b"source-integrity")):
             shutil.rmtree(stage)
         raise
     else:

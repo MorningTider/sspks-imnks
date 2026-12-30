@@ -240,17 +240,18 @@ class ToolchainTest(unittest.TestCase):
     def test_mount_verified_dependency_path_only(self, stage, sleep):
         env = {"SPK_WORKER_DEPENDENCY_ROOT": "/legacy"}
         directory = self.workspace / "verified"
-        stage.side_effect = [DependencyFetchUnavailable("timeout"), directory]
+        stage.return_value = directory
         tools.prepare_inputs(self.workspace, 1, self.stage, "a"*40, env, self.deadline, self.log)
         self.assertEqual(self.stage["toolchainLock"], env["SPK_WORKER_TOOLCHAIN"])
         self.assertNotIn("SPK_WORKER_DEPENDENCY_ROOT", env)
         self.assertEqual(str(directory), env["SPK_WORKER_STAGE_DEPENDENCIES"])
-        sleep.assert_called_once_with(1)
-        stage.reset_mock()
-        stage.side_effect = DependencyArchiveError("Invalid checksum")
-        with self.assertRaises(DependencyArchiveError):
-            tools.prepare_inputs(self.workspace, 2, self.stage, "a"*40, {}, self.deadline, self.log)
-        self.assertEqual(1, stage.call_count)
+        for error in (DependencyFetchUnavailable("timeout"), DependencyArchiveError("Invalid checksum")):
+            stage.reset_mock()
+            stage.side_effect = error
+            with self.assertRaises(DependencyArchiveError):
+                tools.prepare_inputs(self.workspace, 2, self.stage, "a"*40, {}, self.deadline, self.log)
+            self.assertEqual(1, stage.call_count, "retry only individual transfers, never the whole stage")
+        sleep.assert_not_called()
         self.assertIn("Invalid checksum", self.log.read_text())
 
     @patch("sspks.build.sspks_toolchain.stage_auto_dependencies", return_value=None)

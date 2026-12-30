@@ -161,6 +161,17 @@ test("阶段预览与带行号日志都不标红探测，截断预览和归档�
                 const state = Monitor.setup(props, context);
                 state.logs.value = [{ attemptId: "a", output }];
                 state.attempt.value = "a";
+                state.progress.value = {
+                    failureReason: "依赖下载超时",
+                    projectTests: {
+                        stages: [],
+                        current: {
+                            status: "NOT_CONFIGURED",
+                            label: "未配置",
+                            passed: 0,
+                        },
+                    },
+                };
                 if (location.startsWith("归档")) state.archive.value = archive;
                 return state;
             },
@@ -175,6 +186,8 @@ test("阶段预览与带行号日志都不标红探测，截断预览和归档�
                 },
             }),
         );
+        assert.ok(html.includes("失败原因 · 依赖下载超时"));
+        assert.ok(html.includes("项目测试 · 未配置"));
         assert.ok(html.includes("疑似网络连接 · " + location));
         assert.ok(
             html.includes(
@@ -439,5 +452,62 @@ test("任务详情和工作流分别显示当前及历史尝试的项目测试�
             ),
             /项目测试 · 执行中/,
         );
+    }
+});
+
+test("区分 Git 归档能力、Docker 挂载和 pip 无匹配版本，定位到原始失败行", () => {
+    for (const [line, category] of [
+        ["错误：未知选项 `mtime=2030-01-01T00:00:00Z'", "Git 归档参数不兼容"],
+        [
+            "error: unknown option 'mtime=2030-01-01T00:00:00Z'",
+            "Git 归档参数不兼容",
+        ],
+        [
+            "invalid mount config for type bind: bind source path does not exist",
+            "Docker 挂载失败",
+        ],
+        [
+            "#21 74.13 ERROR: Could not find a version that satisfies the requirement demo==1.2 (from versions: none)",
+            "Python 依赖无匹配版本",
+        ],
+        [
+            "ERROR: No matching distribution found for another-tool==3.4",
+            "Python 依赖无匹配版本",
+        ],
+    ]) {
+        const match = diagnoseLog(["prepare", line], 1, 2);
+        assert.equal(match?.category, category);
+        assert.equal(match.line, 1);
+    }
+    assert.equal(
+        diagnoseLog(
+            [
+                "#1 [tool 2/4] RUN echo 'ERROR: No matching distribution found for fake'",
+            ],
+            0,
+            1,
+        ),
+        undefined,
+    );
+});
+
+test("新预检失败类型在完整归档定位到实际报错步骤，排除上一阶段成功的重试", () => {
+    for (const [stage, original] of [
+        ["source-archive", "custom-stage-1"],
+        ["docker-mount", "custom-stage-2"],
+        ["dependency-auth", "custom-stage-2"],
+        ["dependency-transient", "custom-stage-1"],
+        ["docker-transient", "prepare-toolchain"],
+        ["resource-exhausted", "build-spk"],
+    ]) {
+        const lines = [
+            "--- fetch-source (0 ms) ---",
+            "timeout",
+            "--- " + original + " (123 ms) ---",
+            "error",
+            "Build abc stage=" + stage + " failed (Example)",
+        ];
+        assert.deepEqual(stageRange(lines, stage), [2, 5]);
+        assert.deepEqual(stageRange(lines, "dependency-missing"), [5, 5]);
     }
 });

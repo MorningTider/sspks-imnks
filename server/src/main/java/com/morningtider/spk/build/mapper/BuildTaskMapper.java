@@ -131,6 +131,7 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("scriptValueTransfers") boolean scriptValueTransfers,
         @Param("platform") String platform,
         @Param("acceptsSources") boolean acceptsSources,
+        @Param("pythonWheels") boolean pythonWheels,
         @Param("limit") int limit,
         @Param("offset") int offset);
 
@@ -379,6 +380,18 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
      */
     BuildAttemptLogDto attemptPreview(@Param("id") String id,
         @Param("attempt") String attempt);
+
+    /**
+     * 只查最后一次失败的阶段预览，不回退到旧日志。
+     *
+     * @param id 构建任务标识
+     * @param stage 已保存的失败阶段
+     * @param completedAt 历史节点完成时间，查询当前任务时为空
+     * @return 与该失败对应的预览，证据不匹配时为空
+     */
+    BuildAttemptLogDto failurePreview(@Param("id") String id,
+        @Param("stage") String stage,
+        @Param("completedAt") Long completedAt);
 
     /**
      * 查询指定任务一次构建的日志归档。

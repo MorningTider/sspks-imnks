@@ -225,6 +225,22 @@ Worker 核对 Dockerfile 摘要、应用目录、入口和权限。动态 ELF �
 
 自动接入生成的标准六节点流水线在满足条件时附带 # sspks-adapt 标记。新提交会重新分析清单，允许同一运行时下明确的入口变化、唯一服务端口变更到非特权端口，以及部分保持卷来源不变的容器挂载目标变更。构建与组包使用同一份新修订，保留原配方及其审批记录。运行时、权限或数据来源变化等超出规则的情况需要重新分析确认。自定义流程不会自动获得这项授权。Compose 引用的本地构建文件取自本次固定提交。生成镜像按项目、服务和源码提交命名，在 DSM 通过 preload-image 导入，无需推到镜像仓库。
 
+### 在 BuildKit 执行前准备 Python 工具
+
+适用于固定 Git 提交上的隔离 BuildKit 脚本。在待审核的新修订中使用，保留原修订。把以下示例中的工具和 Python 版本换成项目要求，基础镜像、产物路径和其余命令沿用原审批内容。
+
+1. 脚本第一行声明 `# spk:python-wheels 3.12 demo==1.0 helper==2.0`。勾选层缓存时放在 `# sspks-cache=project` 的下一行。列出 1 至 32 个精确版本，包含当前目标所需的传递依赖。没有匹配的二进制 wheel、缺少依赖或版本冲突时，Worker 在执行脚本前停止。不要同时选择固定依赖归档。
+2. 在使用这些工具的 `docker buildx build` 参数中加入 `--build-context wheels=/dependency-cache`。普通容器的只读挂载不会自动出现在 Dockerfile 中。
+3. 把原 Dockerfile 的在线安装改成下列独立层。需要联网的其余指令单独保留，避免把联网步骤并入此层。
+
+```dockerfile
+RUN --network=none --mount=type=bind,from=wheels,target=/wheels \
+    cd /wheels && sha256sum -c .sspks-python.sha256 && \
+    python -m pip install --no-index --no-cache-dir --find-links=/wheels demo==1.0
+```
+
+检查步骤日志的目标架构、校验摘要和缓存命中数。只为明确声明的依赖准备离线输入，不改写旧脚本，不从任意 Dockerfile 猜测软件版本。其他编译镜像、系统包和未声明的网络请求仍依赖各自的出口。详见[依赖源设置](../operations/dependency-sources.md#预取与断网安装)。
+
 ### 层缓存与清理
 
 在隔离 BuildKit 步骤勾选「复用当前项目和修订的 BuildKit 层缓存」。界面在 Bash 脚本第一行写入 `# sspks-cache=project`。新生成的 BuildKit 候选默认勾选，旧修订保持原配置。仅包装直接调用的 `docker buildx build`，显式 --no-cache、--cache-from 或 --cache-to 优先。日志中 Importing project layer cache 表示读入缓存，CACHED 表示该层实际命中。

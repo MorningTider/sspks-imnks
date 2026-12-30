@@ -204,6 +204,7 @@ public interface BuildTaskService {
      * @param worker Worker 账号
      * @param targetPlatform 目标架构
      * @param dependencySourcesSha256 Worker 部署授权摘要，可空
+     * @param pythonWheels Worker 是否支持 BuildKit 离线 Python wheel
      * @return 本次租约或空
      */
     BuildClaimDto claim(boolean platformPipeline,
@@ -218,7 +219,8 @@ public interface BuildTaskService {
         boolean scriptValues,
         String worker,
         String targetPlatform,
-        String dependencySourcesSha256);
+        String dependencySourcesSha256,
+        boolean pythonWheels);
 
     /**
      * 为支持心跳且仍有效的租约续期。

@@ -260,6 +260,7 @@ class DependencySourcesApiTest {
                 true,
                 "linux/amd64",
                 enabled,
+                false,
                 5,
                 0)
             .stream()

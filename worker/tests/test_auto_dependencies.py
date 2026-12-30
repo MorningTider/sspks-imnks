@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +11,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -18,6 +20,7 @@ from unittest.mock import patch
 import zipfile
 
 from sspks.build import sspks_auto_dependencies as auto
+from sspks.build.sspks_steps import prepare_wheels
 from sspks.runtime.sspks_core import DependencyArchiveError, BuildLeaseRevoked
 
 
@@ -711,6 +714,150 @@ tasks.register("verify") {
     def python_stage(self):
         return self.stage("python", toolchainLock="linux/amd64;python=3.12.10")
 
+    def wheelhouse(self, requirements, *, version="3.12", **overrides):
+        self.index += 1
+        self.env.setdefault("SPK_WORKER_CACHE_SCOPE", "approved-revision")
+        step = {"executor": "buildkit-shell", "toolchainLock": "linux/amd64;python=3.11.1", **overrides}
+        return auto.stage_python_wheels(self.workspace, self.index, step, "a" * 40, self.env,
+                                        time.monotonic() + 30, self.workspace / "log",
+                                        requirements=requirements, python_version=version)
+
+    @unittest.skipUnless(importlib.util.find_spec("pip"), "pip is required for the offline wheel integration")
+    def test_buildkit_bootstrap_installs_with_offline_pip_after_registry_disappears(self):
+        dist = "worker_fixture-1.0.dist-info/"
+        wheel = self.zip_archive({
+            "worker_fixture.py": b"answer = 123\n",
+            dist + "METADATA": b"Metadata-Version: 2.1\nName: worker-fixture\nVersion: 1.0\n",
+            dist + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            dist + "RECORD": b"",
+        })
+        name = self.pypi("worker-fixture", "1.0", wheel)
+        pins = ["Worker_Fixture==1.0"]
+
+        def prepare(index):
+            step = {"executor": "buildkit-shell", "command": "# spk:python-wheels 3.12 " + pins[0] + "\nexit 0"}
+            env = {**self.env, "SPK_WORKER_CACHE_SCOPE": "approved-project-revision"}
+            prepare_wheels(step, self.workspace, index, "b" * 40, env, time.monotonic() + 30, self.workspace / "log")
+            return Path(env["SPK_WORKER_STAGE_DEPENDENCIES"])
+
+        first = prepare(1)
+        self.assertEqual((first / name).read_bytes(), wheel)
+        self.assertIn(sha(wheel), (first / ".sspks-python.sha256").read_text())
+        with patch.object(auto, "fetch", side_effect=AssertionError("must be offline")):
+            second = prepare(2)
+        self.assertEqual(second, self.workspace / "stage-2-dependencies")
+        self.assertEqual((second / name).read_bytes(), wheel)
+        target = self.home / "isolated"
+        subprocess.run([sys.executable, "-I", "-m", "pip", "--disable-pip-version-check", "--no-cache-dir",
+                        "install", "--no-index", "--no-deps", "--ignore-installed", "--no-compile",
+                        "--find-links", str(second), "--target", str(target), *pins],
+                       check=True, stdout=subprocess.DEVNULL, timeout=15,
+                       env={**self.env, "PIP_CONFIG_FILE": os.devnull})
+        self.assertEqual((target / "worker_fixture.py").read_text(), "answer = 123\n")
+
+    def test_buildkit_wheel_cache_isolates_revision_python_proxy_expiry_and_disabled_reuse(self):
+        self.pypi("runtime", "1.0", b"wheel")
+        pins = ["runtime==1.0"]
+        self.wheelhouse(pins)
+        metadata = ("pypi.org", "/pypi/runtime/1.0/json")
+        self.wheelhouse(pins, version="3.13")
+        self.env["SPK_WORKER_CACHE_SCOPE"] = "another-revision"
+        self.wheelhouse(pins)
+        with patch.dict(os.environ, SPK_TOOLCHAIN_HTTPS_PROXY="http://proxy.example:8080"):
+            self.wheelhouse(pins)
+        self.assertEqual(self.requests.count(metadata), 4)
+        self.wheelhouse(pins)
+        self.assertEqual(self.requests.count(metadata), 4)
+        stale = time.time() - 3601
+        for item in (self.home / "auto-dependencies").iterdir():
+            os.utime(item, (stale, stale))
+        with patch.object(auto, "fetch", side_effect=auto.DependencyAccessError("denied")) as fetch:
+            with self.assertRaises(auto.DependencyAccessError):
+                self.wheelhouse(pins)
+            fetch.assert_called_once()
+        self.wheelhouse(pins)
+        token = auto.POLICY.set({"cacheEnabled": False})
+        try:
+            self.wheelhouse(pins)
+            self.wheelhouse(pins)
+        finally:
+            auto.POLICY.reset(token)
+        self.assertEqual(self.requests.count(metadata), 7)
+        self.assertEqual([host for host, _ in self.requests[-4:]], ["pypi.org", auto.WHEELS] * 2)
+
+    def test_buildkit_wheels_cache_repairs_corrupted_blob_and_metadata_separately(self):
+        name = self.pypi("cli", "1.0", b"real")
+        pins = ["cli==1.0"]
+        self.wheelhouse(pins)
+        blob, snapshot = sorted((self.home / "auto-dependencies").iterdir(), key=lambda p: p.stat().st_size)
+        self.requests.clear()
+        blob.write_bytes(b"fake")
+        self.assertEqual((self.wheelhouse(pins) / name).read_bytes(), b"real")
+        self.assertEqual([host for host, _ in self.requests], [auto.WHEELS])
+        snapshot.write_bytes(b"bogus")
+        self.assertEqual((self.wheelhouse(pins) / name).read_bytes(), b"real")
+        self.assertEqual([host for host, _ in self.requests], [auto.WHEELS, "pypi.org"])
+
+    def test_buildkit_bootstrap_requires_pinned_closure_and_rejects_wrong_target(self):
+        self.pypi("bootstrap", "2.0", b"setup", ["helper>=1; python_version >= '3.12'"])
+        self.pypi("helper", "1.2", b"helper")
+        with self.assertRaisesRegex(DependencyArchiveError, "helper"):
+            self.wheelhouse(["bootstrap==2.0"])
+        self.assertNotIn(("pypi.org", "/pypi/helper/json"), self.requests)
+        pins = ["bootstrap==2.0", "helper==1.2"]
+        path = self.wheelhouse(pins)
+        self.assertEqual(len(list(path.glob("*.whl"))), 2)
+        failed = self.workspace / "stage-3-dependencies"
+        self.env["SPK_WORKER_TARGET_PLATFORM"] = "linux/arm64"
+        wheel = next(k for k in self.content if k[0] == auto.WHEELS)
+        self.content[wheel] = b"bogus"
+        with self.assertRaises(auto.DependencyIntegrityError):
+            self.wheelhouse(pins)
+        self.assertFalse(failed.exists())
+
+    def test_buildkit_bootstrap_binary_wheels_use_declaration_instead_of_client_python(self):
+        self.pypi("example-tool", "2.0", b"not-selected")
+        key = "pypi.org", "/pypi/example-tool/2.0/json"
+        data = json.loads(self.content[key])
+        universal = data["urls"].pop()
+        filenames = []
+        for tags in ("cp312-cp312-manylinux_2_17_x86_64", "cp39-abi3-manylinux2014_x86_64",
+                     "py3-none-musllinux_1_1_x86_64", "cp311-cp311-linux_x86_64", "py3-none-manylinux2014_aarch64"):
+            filename = f"example_tool-2.0-{tags}.whl"
+            filenames.append(filename)
+            path = "/packages/aa/bb/" + "c" * 60 + "/" + filename
+            payload = tags.encode()
+            self.content[auto.WHEELS, path] = payload
+            data["urls"].append(dict(universal, url="https://" + auto.WHEELS + path,
+                                     size=len(payload), digests={"sha256": sha(payload)}))
+        self.content[key] = json.dumps(data).encode()
+        pins = ["example-tool==2.0"]
+        for expected in (filenames[:3], filenames[:3], filenames[-1:]):
+            if len(expected) == 1:
+                self.env["SPK_WORKER_TARGET_PLATFORM"] = "linux/arm64"
+            directory = self.wheelhouse(pins)
+            self.assertEqual({p.name for p in directory.glob("*.whl")}, set(expected))
+        self.assertEqual(len(self.requests), 6)
+
+    def test_buildkit_bootstrap_refuses_unpinned_inputs_archive_overwrite_and_replay(self):
+        for pins in ([], ["bootstrap"], [None], ["./test"], ["tool>=1"], ["tool==1.*"], ["-x==1"],
+                     ["tool==1", "Tool==1"], ["https://example.org/pkg.whl"], ["tool==1; extra"]):
+            with self.assertRaises(DependencyArchiveError):
+                self.wheelhouse(pins)
+        for override in ({"version": "latest"}, {"dependencyArchiveSha256": "f"*64}, {"executor": "shell"},
+                         {"dependencyArchiveSha256": ""}, {"dependencyInput": ""}):
+            with self.assertRaises(DependencyArchiveError):
+                self.wheelhouse(["bootstrap==1.0"], **override)
+        with patch.dict(os.environ, SPK_TOOLCHAIN_PUBLIC_ENABLED="false"), self.assertRaises(DependencyArchiveError):
+            self.wheelhouse(["bootstrap==1.0"])
+        token = auto.SOURCE.set({"replay": True})
+        try:
+            with self.assertRaises(DependencyArchiveError):
+                self.wheelhouse(["bootstrap==1.0"])
+        finally:
+            auto.SOURCE.reset(token)
+        self.assertFalse(self.requests)
+
     def test_pyproject_resolves_backend_runtime_and_transitive_for_locked_python(self):
         self.add("pyproject.toml", """[build-system]
 requires = ["setuptools>=70.1,<80", "wheel"]
@@ -798,9 +945,6 @@ wheels=[{{url="{url}",hash="sha256:{sha(b'demo')}"}}]
         self.assertFalse(self.requests)
 
     def test_pip_build_isolation_installs_a_synthetic_backend_from_the_mount(self):
-        import importlib.util
-        import sys
-
         if not importlib.util.find_spec("pip"):
             self.skipTest("pip is required for the offline build integration")
         # Only the test's own backend runs here. There is no checkout or package downloaded from a registry.

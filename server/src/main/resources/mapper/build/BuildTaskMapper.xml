@@ -172,6 +172,18 @@
                                     WHERE a.task_id = t.id AND a.input_name = '@application-input')
             )
         </if>
+        <if test="!pythonWheels or !acceptsSources">
+            <!-- BuildKit 以 Bash 步骤和独立标记存储。按首行在分页前排除旧 Worker 无法处理的声明。 -->
+            AND NOT EXISTS (
+                SELECT 1 FROM spk_build_stage_buildkit bk
+                JOIN spk_build_pipeline_stages step ON step.revision_id = bk.revision_id AND step.position = bk.position
+                WHERE bk.revision_id = r.id AND step.artifact_path != ''
+                  AND (step.command GLOB '# spk:python-wheels*'
+                       OR step.command GLOB ('# sspks-cache=project' || char(10) || '# spk:python-wheels*'))
+                  AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives a
+                                  WHERE a.task_id = t.id AND a.input_name = '@application-input')
+            )
+        </if>
         ORDER BY t.queued_at, t.id LIMIT #{limit} OFFSET #{offset}
     </select>
     <select id="script" resultType="com.morningtider.spk.build.dto.BuildScriptDto">
@@ -437,6 +449,29 @@
     <select id="attemptPreview" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
         <include refid="previewColumns"/>
         WHERE task_id = #{id} AND attempt_id = #{attempt}
+    </select>
+    <select id="failurePreview" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
+        WITH latest AS (
+            SELECT attempt_id, stage, finished_at
+            FROM spk_build_attempt_phases
+            WHERE task_id = #{id} AND position = -1
+            ORDER BY rowid DESC LIMIT 1
+        )
+        <include refid="previewColumns"/>
+        WHERE task_id = #{id} AND attempt_id = (
+            SELECT last.attempt_id FROM latest last
+            JOIN spk_build_tasks t ON t.id = #{id} AND t.state = 'FAILED'
+            JOIN spk_build_failures f ON f.task_id = t.id AND f.lease_id = t.lease_id
+            LEFT JOIN spk_build_attempt_claims c ON c.task_id = t.id AND c.attempt_id = substr(t.lease_id, -36)
+            WHERE last.stage = 'attempt-failed' AND f.failure_stage = #{stage}
+              AND julianday(last.finished_at) &gt;= COALESCE(julianday(c.claimed_at/1000.0, 'unixepoch'), julianday(t.queued_at))
+            <if test="completedAt != null">
+              AND julianday(last.finished_at) &lt; julianday((#{completedAt}+1)/1000.0, 'unixepoch')
+            </if>
+              AND #{stage} = (SELECT stage FROM spk_build_attempt_phases
+                    WHERE task_id = #{id} AND attempt_id = last.attempt_id
+                    ORDER BY position DESC LIMIT 1)
+        )
     </select>
     <select id="listLogs" resultType="com.morningtider.spk.build.dto.BuildAttemptLogDto">
         <include refid="previewColumns"/>

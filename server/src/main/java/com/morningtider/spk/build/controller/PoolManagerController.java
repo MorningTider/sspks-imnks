@@ -42,6 +42,7 @@ public class PoolManagerController {
         @RequestParam int builderGiB,
         @RequestParam int pipelineSchemaVersion,
         @RequestParam boolean offlineImages,
+        @RequestParam(defaultValue = "false") boolean pythonWheels,
         @RequestParam(required = false) String metrics,
         Principal principal) {
         Check check = new Check(state,
@@ -66,6 +67,7 @@ public class PoolManagerController {
                 capacity,
                 pipelineSchemaVersion,
                 offlineImages,
+                pythonWheels,
                 WorkerPoolMetrics.parse(metrics)));
         return ResultUtils.success(new Plan(plan.enabled(),
                 plan.cacheLimitMiB(),

@@ -166,7 +166,8 @@ class WorkerPoolDemandTest {
             ready(),
             CAPACITY,
             20,
-            true);
+            true,
+            false);
     }
 
     private void occupy() {
@@ -206,7 +207,8 @@ class WorkerPoolDemandTest {
                     null,
                     CAPACITY,
                     20,
-                    true)
+                    true,
+                    false)
                 .taskKey());
         assertNull(demand
                 .forecast(List.of(),
@@ -216,7 +218,8 @@ class WorkerPoolDemandTest {
                     sample(95, 0),
                     CAPACITY,
                     20,
-                    true)
+                    true,
+                    false)
                 .taskKey());
         assertNull(demand
                 .forecast(List.of(),
@@ -226,7 +229,8 @@ class WorkerPoolDemandTest {
                     sample(15, 9 * GIB),
                     CAPACITY,
                     20,
-                    true)
+                    true,
+                    false)
                 .taskKey());
         assertNull(demand
                 .forecast(List.of(),
@@ -236,7 +240,8 @@ class WorkerPoolDemandTest {
                     ready(),
                     CAPACITY,
                     20,
-                    true)
+                    true,
+                    false)
                 .taskKey());
     }
 
@@ -258,7 +263,8 @@ class WorkerPoolDemandTest {
                     sample(15, 8 * GIB),
                     CAPACITY,
                     20,
-                    true)
+                    true,
+                    false)
                 .taskKey());
         limits(false, 4, 2);
         assertNull(predict(active, Set.of()).taskKey());
@@ -325,7 +331,8 @@ class WorkerPoolDemandTest {
                     limited,
                     CAPACITY,
                     20,
-                    true)
+                    true,
+                    false)
                 .taskKey());
         limits(true, 1, 1);
         assertEquals(key,
@@ -337,8 +344,43 @@ class WorkerPoolDemandTest {
                     limited,
                     CAPACITY,
                     20,
+                    true,
+                    false)
+                .taskKey());
+    }
+
+    @Test
+    void olderPoolsSkipWheelInputsButCanStillClaimOrdinaryQueuedWork() {
+        String task = queue();
+        jdbc.update("""
+            INSERT INTO spk_build_pipeline_revisions
+              (id,project_id,template,image,work_directory,artifact_path,package_info,service_script,schema_version)
+            VALUES ('wheel','project','application','image','.','dist','','',20)
+            """);
+        jdbc.update("""
+            INSERT INTO spk_build_pipeline_stages
+              (revision_id,position,name,image,work_directory,command,artifact_path)
+            VALUES ('wheel',0,'compile','image','.',?,'dist')
+            """,
+            "# sspks-cache=project\n# spk:python-wheels 3.12 lib==1.0\nmake");
+        jdbc.update("INSERT INTO spk_build_stage_buildkit(revision_id,position) VALUES('wheel',0)");
+        jdbc.update("UPDATE spk_build_tasks SET pipeline_revision_id='wheel' WHERE id=?",
+            task);
+        assertNull(predict(List.of(), Set.of()).taskKey());
+        assertEquals("build:" + task,
+            demand
+                .forecast(List.of(),
+                    HOST,
+                    Set.of(),
+                    System.currentTimeMillis(),
+                    ready(),
+                    CAPACITY,
+                    20,
+                    true,
                     true)
                 .taskKey());
+        assertEquals("build:" + queue(),
+            predict(List.of(), Set.of()).taskKey());
     }
 
     @Test
@@ -358,6 +400,7 @@ class WorkerPoolDemandTest {
                     ready(),
                     CAPACITY,
                     0,
+                    false,
                     false)
                 .taskKey());
         assertEquals("build:" + script, predict(List.of(), Set.of()).taskKey());
@@ -383,6 +426,7 @@ class WorkerPoolDemandTest {
                     ready(),
                     CAPACITY,
                     20,
+                    false,
                     false)
                 .taskKey());
         assertEquals("image:" + id, predict(List.of(), Set.of()).taskKey());

@@ -22,9 +22,13 @@ _IDENTIFIER = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _BASE = re.compile(r"https://[a-z0-9.-]{1,253}(?::[1-9][0-9]{0,4})?(?:/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)*")
 
 
+class DependencyAccessError(DependencyArchiveError):
+    """The selected route or repository is not authorized. Never try another source."""
+
+
 def require(condition):
     if not condition:
-        raise DependencyArchiveError("Invalid or unavailable approved dependency source. Check platform and Worker settings.")
+        raise DependencyAccessError("Invalid or unavailable approved dependency source. Check platform and Worker settings.")
 
 
 def _unique(entries):
@@ -76,7 +80,7 @@ class Destination:
                     and re.fullmatch(r"(?:Bearer|Basic) [a-zA-Z0-9._~+/=-]{1,8192}", item["authorization"]))
             return {"Authorization": item["authorization"]}
         except (OSError, ValueError, TypeError, KeyError):
-            raise DependencyArchiveError("Worker dependency authorization unavailable.") from None
+            raise DependencyAccessError("Worker dependency authorization unavailable.") from None
 
     def proxy_url(self):
         if self.proxy == "@inherit":

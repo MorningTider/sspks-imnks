@@ -1,7 +1,9 @@
 import type { BuildAttemptPhase } from "../api/buildTasks";
 
 function sourceFailure(stage: string) {
-    return stage === "source-transient" || stage === "source-auth";
+    return ["source-transient", "source-auth", "source-integrity"].includes(
+        stage,
+    );
 }
 
 // Older workers appended an error category as a separate stage after the failed transfer.
@@ -125,11 +127,27 @@ export function markMatches(line: string, query: string) {
 export function stageRange(lines: string[], phase: string) {
     let start = -1;
     let transferStart = -1;
+    // 归档流在执行时已写入原始阶段名。仅用本次失败的宿主摘要向前定位。
+    let lastHeader = -1;
+    const preparation =
+        /^(?:source-archive|docker-(?:mount|transient)|dependency-(?:transient|auth|missing|integrity)|resource-exhausted)$/.test(
+            phase,
+        );
     for (let i = 0; i < lines.length; i++) {
         const match = /^--- ([a-z0-9-]+)(?: \(\d+ ms\))? ---\s*$/.exec(
             lines[i],
         );
-        if (!match) continue;
+        if (!match) {
+            if (
+                preparation &&
+                lastHeader >= 0 &&
+                lines[i].startsWith("Build ") &&
+                lines[i].includes(" stage=" + phase + " failed (")
+            )
+                start = lastHeader;
+            continue;
+        }
+        lastHeader = i;
         if (start >= 0) return [start, i];
         if (match[1] === phase) start = transferStart >= 0 ? transferStart : i;
         transferStart =
@@ -210,6 +228,21 @@ export function nextLogError(
 }
 
 const diagnostics: [RegExp, string, string][] = [
+    [
+        /(?:unknown (?:option|switch)|未知选项).{0,20}mtime=/i,
+        "Git 归档参数不兼容",
+        "检查 Worker 宿主机的 Git 版本和固定时间戳导出能力，容器内的 Git 版本不影响此步骤。",
+    ],
+    [
+        /bind source path does not exist|Docker cannot see the bind source/i,
+        "Docker 挂载失败",
+        "检查 Docker 文件共享范围是否包含 Worker 的实际临时目录，确认目录对 Docker 服务可见。",
+    ],
+    [
+        /ERROR: (?:Could not find a version that satisfies the requirement|No matching distribution found for) /i,
+        "Python 依赖无匹配版本",
+        "核对锁定版本、Python 版本、目标架构和索引可达性。索引没有返回候选时，请检查之前的下载日志。",
+    ],
     [
         /Tool version mismatch|Missing or unusable locked tool|Could not verify version of|conflicts with the pinned source manifest/i,
         "工具版本不符",

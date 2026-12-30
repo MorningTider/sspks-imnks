@@ -1,5 +1,6 @@
 """Exercise production Git commands against a local upload-pack without network access."""
 
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -48,6 +49,9 @@ class GitAcquisitionTest(unittest.TestCase):
         self.offline = False
         origin_fetch = Git.remote_fetch
         for reason, detail in (("disconnect", "early EOF"), ("unsupported", "upload-pack: not our ref"),
+                               ("reset", "the remote end hung up unexpectedly do-not-record"),
+                               ("integrity", "pack checksum mismatch do-not-record; early EOF"),
+                               ("certificate", "SSL certificate problem do-not-record; early EOF"),
                                ("auth", "Authentication failed: do-not-record")):
             script = self.root / reason
             script.write_text(f"#!/bin/sh\necho 'fatal: {detail}' >&2\nexit 128\n")
@@ -93,6 +97,26 @@ class GitAcquisitionTest(unittest.TestCase):
     def test_single_component_repository(self):
         self.task["repository"] = "https://git.example.invalid/demo.git"
         self.acquire("single")
+
+    def test_configured_mirror_requires_the_pin_and_never_receives_private_traffic(self):
+        folder = self.root / "mirrors"
+        folder.mkdir()
+        mirror = folder / (hashlib.sha256(self.task["repository"].encode()).hexdigest() + ".git")
+        self.git("clone", "--quiet", "--bare", "--no-local", str(self.remote), str(mirror))
+        with patch.dict(os.environ, SPK_WORKER_MIRROR_DIRECTORY=str(folder)):
+            hit = self.acquire("available")
+            self.assertFalse(self.requests)
+            log = (hit / "fetch-source.log").read_text()
+            self.assertIn("configured local mirror", log)
+            self.assertNotIn(str(folder), log)
+            self.acquire("private", {"username": "other", "secret": "not-for-mirror"})
+            self.assertTrue(self.requests)
+            self.requests.clear()
+            (self.remote / "new").write_text("new pin")
+            self.task["commitSha"] = self.commit()
+            miss = self.acquire("unavailable")
+            self.assertTrue(self.requests)
+            self.assertIn("unavailable in local mirror", (miss / "fetch-source.log").read_text())
 
     def test_resumes_only_missing_batches_then_offline_cache_hit(self):
         self.interrupt = lambda git, args, blobs: not blobs and "--filter=blob:none" not in args or (
@@ -218,6 +242,35 @@ with partition_lock(Path(sys.argv[1]), sys.argv[2], None) as acquired:
         self.acquire("retry")
         self.assertEqual([kind for kind, _ in self.requests], ["direct", "metadata", "blobs", "direct"])
 
+    def test_interrupted_batch_metadata_restores_unused_direct_attempt_before_archive(self):
+        self.task["repository"] = "https://github.com/other/source"
+        self.policy.update(maxAttempts=2, archiveFallback=True,
+                           strategies=["git-fetch", "git-batch-fetch", "source-archive"])
+        self.interrupt = lambda *_: "reset" if len(self.requests) <= 3 else False
+        with patch("sspks.sources.sspks_sources.prepare_github_source") as archive, patch.object(Git, "backoff"):
+            self.acquire("recover", exact=False)
+            archive.assert_not_called()
+        self.assertEqual([kind for kind, _ in self.requests], ["direct", "metadata", "metadata", "direct"])
+        log = (self.root / "recover/fetch-source.log").read_text()
+        self.assertNotIn("do-not-record", log)
+        self.assertIn("connection interrupted", log)
+
+    def test_integrity_and_certificate_errors_take_precedence_over_transport_errors(self):
+        self.task["repository"] = "https://github.com/team/demo"
+        self.policy.update(maxAttempts=3, archiveFallback=True, strategies=["git-fetch", "source-archive"])
+        for fixture, stage in (("integrity", "source-integrity"), ("certificate", "fetch-source")):
+            self.requests.clear()
+            self.interrupt = lambda *_: fixture
+            with self.subTest(fixture=fixture), patch("sspks.sources.sspks_sources.prepare_github_source") as archive:
+                with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                    self.acquire("reject-" + fixture, exact=False)
+                archive.assert_not_called()
+                self.assertEqual(source_failure(rejected.exception), stage)
+                self.assertEqual(len(self.requests), 1)
+                log = (self.root / ("reject-" + fixture) / "fetch-source.log").read_text()
+                self.assertIn(fixture, log)
+                self.assertNotIn("do-not-record", log)
+
     def test_authentication_is_not_retried_or_downgraded(self):
         del self.policy["strategies"]
         self.task["repository"] = "https://github.com/team/demo"
@@ -281,7 +334,11 @@ with partition_lock(Path(sys.argv[1]), sys.argv[2], None) as acquired:
                 self.acquire("exact")
             with self.assertRaises(subprocess.CalledProcessError):
                 self.acquire("private", {"username": "private", "secret": "not-for-archive"}, exact=False)
+            with patch.dict(os.environ, SPK_GIT_CA_FILE="custom-ca"), self.assertRaises(subprocess.CalledProcessError):
+                self.acquire("managed", exact=False)
             archive.assert_not_called()
+        self.assertIn("exact Git checkout", (self.root / "exact/fetch-source.log").read_text())
+        self.assertIn("managed Git transport", (self.root / "managed/fetch-source.log").read_text())
 
 
 if __name__ == "__main__":

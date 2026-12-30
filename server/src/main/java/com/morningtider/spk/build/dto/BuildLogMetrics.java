@@ -22,6 +22,47 @@ public record BuildLogMetrics(int hits, int total, String category) {
      * @return 本次预览统计
      */
     public static BuildLogMetrics summarize(String preview, boolean failed) {
+        return count(preview,
+            failed ? diagnose(preview.toLowerCase(Locale.ROOT)) : null);
+    }
+
+    /**
+     * 步骤计数覆盖整次构建，诊断只参考 Worker 失败阶段及该阶段的输出。
+     *
+     * @param detail 任务的日志预览，可能未上报
+     * @param failed 本次任务是否失败
+     * @param stage 失败阶段，旧执行端可为空
+     * @return 步骤计数及诊断分类
+     */
+    public static BuildLogMetrics summarize(BuildAttemptLogDetailDto detail,
+        boolean failed,
+        String stage) {
+        String preview = detail == null ? "" : detail.output();
+        if (!failed || stage == null) return summarize(preview, failed);
+        String category = switch (stage) {
+            case "source-transient" -> "源码传输中断";
+            case "source-auth" -> "源码授权失败";
+            case "source-integrity" -> "源码校验失败";
+            case "source-archive" -> "Git 归档失败";
+            case "docker-transient" -> "Docker 连接或镜像传输中断";
+            case "dependency-transient" -> "依赖传输中断";
+            case "dependency-integrity" -> "依赖校验失败";
+            case "dependency-auth" -> "依赖源授权或 TLS 校验失败";
+            case "dependency-missing" -> "已授权依赖源未找到所需文件";
+            case "docker-mount" -> "Docker 挂载失败";
+            case "resource-exhausted" -> "构建资源不足";
+            default -> {
+                String output =
+                    detail == null || detail.phaseOutputs().isEmpty()
+                        ? preview
+                        : detail.phaseOutputs().getOrDefault(stage, "");
+                yield diagnose(output.toLowerCase(Locale.ROOT));
+            }
+        };
+        return count(preview, category);
+    }
+
+    private static BuildLogMetrics count(String preview, String category) {
         Matcher steps = STEP.matcher(preview);
         int hits = 0;
         int total = 0;
@@ -29,12 +70,18 @@ public record BuildLogMetrics(int hits, int total, String category) {
             total++;
             if ("CACHED".equals(steps.group(1))) hits++;
         }
-        return new BuildLogMetrics(hits,
-            total,
-            failed ? diagnose(preview.toLowerCase(Locale.ROOT)) : null);
+        return new BuildLogMetrics(hits, total, category);
     }
 
     private static String diagnose(String text) {
+        if (text.contains("bind source path does not exist") ||
+            text.contains("mounts denied") ||
+            text.contains("invalid mount config for type \"bind\"")) return "Docker 挂载失败";
+        if ((text.contains("未知选项") && text.contains("mtime=")) ||
+            (text.contains("unknown option") && text.contains("mtime")) ||
+            (text.contains("unrecognized option") && text.contains("--mtime"))) return "Git 归档参数不受支持";
+        if (text.contains("no matching distribution found for") ||
+            text.contains("could not find a version that satisfies the requirement")) return "Python 依赖无匹配版本";
         if (text.contains("no space left on device") ||
             text.contains("disk quota exceeded")) return "磁盘不足";
         if (text.contains("out of memory") ||

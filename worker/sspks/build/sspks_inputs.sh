@@ -4,6 +4,66 @@ resolve_worker_path() {
     "${SPK_HOST_PYTHON:-python3}" -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' "$1"
 }
 
+archive_preflight_failure() {
+    if [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]]; then
+        (set -o noclobber; printf '44\n' > "$SPK_WORKER_IMAGE_EVIDENCE.preflight") || exit 1
+    fi
+    exit 44
+}
+
+# Probe features, not version numbers (vendor Git builds differ).
+git_archive_mode() {
+    local help
+    git archive --list | grep -Fx tar >/dev/null || return 1
+    help=$(LC_ALL=C git archive -h 2>&1) || [[ $? == 129 ]] || return 1
+    if [[ "$help" == *--mtime* ]]; then
+        echo native
+    else
+        echo restore
+    fi
+}
+
+check_git_archive() {
+    local mode
+    if ! mode=$(git_archive_mode) || ! command -v tar >/dev/null; then
+        echo "Git archive or tar is unavailable." >&2
+        return 1
+    fi
+    if [[ "$mode" == restore ]]; then
+        "${SPK_HOST_PYTHON:-python3}" -I -c '
+import os, sys
+if not hasattr(os, "fwalk") or os.utime not in os.supports_dir_fd or os.utime not in os.supports_follow_symlinks:
+    sys.exit("Git archive requires --mtime or Python with no-follow timestamp support.")
+' || return 1
+    fi
+    echo "Git archive fixed timestamps: $mode"
+}
+
+export_verified_tree() {
+    local repo=$1 tree=$2 stamp=$3 out=$4 mode
+    local options=(--format=tar)
+    [[ "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 1
+    mode=$(git_archive_mode) || return 1
+    if [[ "$mode" == native ]]; then
+        options+=("--mtime=$stamp")
+    fi
+    git --no-replace-objects -C "$repo" archive "${options[@]}" "$tree" | tar -xf - -C "$out" || return 1
+    if [[ "$mode" == restore ]]; then
+        # A tree has no commit timestamp. Never follow a link from the archive.
+        "${SPK_HOST_PYTHON:-python3}" -I - "$out" "$stamp" <<'PY'
+import datetime, os, sys
+
+stamp = int(datetime.datetime.fromisoformat(sys.argv[2].replace("Z", "+00:00")).timestamp())
+def fail(error):
+    raise error
+
+for _, dirs, files, fd in os.fwalk(sys.argv[1], topdown=False, onerror=fail, follow_symlinks=False):
+    for name in dirs + files:
+        os.utime(name, (stamp, stamp), dir_fd=fd, follow_symlinks=False)
+PY
+    fi
+}
+
 prepare_step_inputs() {
     mkdir "$job/source" "$job/output"
     buildkit_step=false
@@ -18,8 +78,14 @@ prepare_step_inputs() {
         git init -q --template= "$job/source"
         git -C "$job/source" -c protocol.file.allow=always fetch --depth=1 --no-tags "file://$(resolve_worker_path "$checkout")" "$commit"
         git -C "$job/source" -c advice.detachedHead=false checkout --quiet --detach "$commit"
+    elif [[ "$empty_source" != 1 && -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then
+        if ! export_verified_tree "$checkout" "$SPK_WORKER_VERIFIED_TREE" "${SPK_WORKER_VERIFIED_MTIME:-}" "$job/source"; then
+            echo "Git archive could not export the verified tree with its fixed timestamp." >&2
+            archive_preflight_failure
+        fi
     elif [[ "$empty_source" != 1 ]]; then
-        git -C "$checkout" archive "${archive_options[@]}" "$source_object" | tar -xf - -C "$job/source"
+        git --no-replace-objects -C "$checkout" archive --format=tar "$commit" | tar -xf - -C "$job/source" ||
+            archive_preflight_failure
     fi
     source_mount="type=bind,src=$job/source,dst=/source,readonly"
     template_options=()

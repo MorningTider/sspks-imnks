@@ -11219,7 +11219,8 @@ class DsmPublishingFlowTest {
         for (int i = 0; i < 2; i++) {
             if (recover && i == 1) {
                 upstream
-                    .expect(requestTo(api + "/releases/tags/v1.2.3"))
+                    .expect(ExpectedCount.twice(),
+                        requestTo(api + "/releases/tags/v1.2.3"))
                     .andRespond(withServerError());
             }
             upstream
@@ -11731,7 +11732,7 @@ class DsmPublishingFlowTest {
         String api = "https://api.github.com/repos/example/scheduled";
         String commit = "b".repeat(40);
         upstream
-            .expect(requestTo(api + "/releases/latest"))
+            .expect(ExpectedCount.twice(), requestTo(api + "/releases/latest"))
             .andExpect(request ->
                 assertEquals("Bearer workflow-only-token",
                     request.getHeaders().getFirst("Authorization")))
@@ -12705,7 +12706,9 @@ class DsmPublishingFlowTest {
                 """.formatted("a".repeat(40)),
                 MediaType.APPLICATION_JSON).createResponse(request);
         });
-        upstream.expect(requestTo(ref)).andRespond(withServerError());
+        upstream
+            .expect(ExpectedCount.twice(), requestTo(ref))
+            .andRespond(withServerError());
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
         try {
@@ -12765,7 +12768,7 @@ class DsmPublishingFlowTest {
             .expect(requestTo(ref))
             .andRespond(withTooManyRequests().header("Retry-After", "0"));
         upstream
-            .expect(ExpectedCount.twice(), requestTo(ref))
+            .expect(ExpectedCount.times(4), requestTo(ref))
             .andRespond(withServerError());
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
@@ -12850,7 +12853,8 @@ class DsmPublishingFlowTest {
                     """.formatted("a".repeat(40)),
                     MediaType.APPLICATION_JSON));
         upstream
-            .expect(requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
+            .expect(ExpectedCount.twice(),
+                requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
             .andRespond(withServerError());
         upstream
             .expect(requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))

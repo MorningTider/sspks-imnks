@@ -24,9 +24,11 @@ import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.exception.UpstreamTransientException;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
+import java.net.http.HttpTimeoutException;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import javax.net.ssl.SSLHandshakeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -538,6 +540,44 @@ class GithubUpstreamVersionServiceTest {
     }
 
     @Test
+    void repeatsOnlyTheInterruptedGetAndKeepsTheResolvedBranch() {
+        upstream
+            .expect(requestTo(API))
+            .andRespond(withSuccess("{\"default_branch\":\"trunk\"}",
+                    MediaType.APPLICATION_JSON));
+        String ref = API + "/git/ref/heads/trunk";
+        upstream.expect(requestTo(ref)).andRespond(request -> {
+            throw new HttpTimeoutException("timeout");
+        });
+        upstream
+            .expect(requestTo(ref))
+            .andRespond(withSuccess(gitObject("commit", SHA),
+                    MediaType.APPLICATION_JSON));
+        assertEquals(SHA,
+            service.preview(REPO, "DEFAULT_BRANCH", "", "").commitSha());
+        upstream.verify();
+    }
+
+    @Test
+    void respectsServerBackoffAndNeverReplaysCertificateFailures() {
+        String ref = API + "/git/ref/heads/main";
+        upstream
+            .expect(requestTo(ref))
+            .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE).header("Retry-After",
+                    "90"));
+        upstream.expect(requestTo(ref)).andRespond(request -> {
+            throw new SSLHandshakeException("certificate");
+        });
+        UpstreamTransientException busy = assertThrows(UpstreamTransientException.class,
+            () -> service.preview(REPO, "BRANCH", "main", ""));
+        assertTrue(busy.getRetryAfter().isAfter(Instant.now()));
+        ServiceException blocked = assertThrows(ServiceException.class, () ->
+            service.preview(REPO, "BRANCH", "main", ""));
+        assertFalse(blocked instanceof UpstreamTransientException);
+        upstream.verify();
+    }
+
+    @Test
     void cachedResponseRequiresServerConfirmationAndNeverSubstitutesForAnError() {
         String uri = API + "/git/ref/heads/main";
         upstream
@@ -552,6 +592,10 @@ class GithubUpstreamVersionServiceTest {
             .andRespond(withStatus(HttpStatus.NOT_MODIFIED));
         upstream
             .expect(requestTo(uri))
+            .andRespond(withStatus(HttpStatus.BAD_GATEWAY));
+        upstream
+            .expect(requestTo(uri))
+            .andExpect(header("If-None-Match", "W/\"rev1\""))
             .andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
         for (int attempt = 0; attempt < 2; attempt++) {
             assertEquals(SHA,

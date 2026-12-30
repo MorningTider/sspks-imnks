@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream.service.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
@@ -16,8 +17,15 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.exception.BuildErrorCode;
+import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildTaskService;
+import com.morningtider.spk.platform.dto.DependencySources;
+import com.morningtider.spk.platform.dto.DependencySources.Group;
+import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
@@ -31,15 +39,18 @@ import com.morningtider.spk.upstream.service.impl.WorkflowQueueing.EnqueuedRun;
 import jakarta.annotation.Resource;
 import java.nio.file.Path;
 import java.util.List;
+import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -70,6 +81,9 @@ class WorkflowToolchainMigrationTest {
     private JdbcTemplate db;
 
     @Resource
+    private SqlSession sql;
+
+    @Resource
     private BuildPipelineService pipelines;
 
     @Resource
@@ -83,6 +97,9 @@ class WorkflowToolchainMigrationTest {
 
     @Resource
     private BuildTaskService builds;
+
+    @Resource
+    private DependencySourcesService sources;
 
     @Resource
     private UpstreamProjectService projects;
@@ -289,6 +306,251 @@ class WorkflowToolchainMigrationTest {
         assertTrue(enqueue("d", "CRON").created());
     }
 
+    private BuildClaimDto claimBuild() {
+        return builds.claim(true,
+            true,
+            20,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "recovery-worker",
+            "linux/amd64");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "", "# sspks-cache=project\n" })
+    void wheelInputRequiresNewWorkerAndOnlySharesPythonRoutes(String prefix) {
+        String command =
+            prefix +
+            "# spk:python-wheels 3.12 demo==1.0 helper==2.0\necho build";
+        bind(recipe(true, true, command, IMAGE, true));
+        enqueue("a", "CRON");
+        workflow.executeNext();
+        workflow.executeNext();
+        String catalog = sources.read().catalog();
+        Group index = new Group("pypi",
+            List.of(new Route("@official", "@inherit")));
+        Group files = new Group("python",
+            List.of(new Route("pypi-files-cn", "@inherit")));
+        Group unrelated = new Group("npm",
+            List.of(new Route("npm-cn", "@inherit")));
+        sources.save(new DependencySources(0, catalog, List.of(index, files, unrelated)),
+            "admin");
+        assertNull(claimWheels(catalog, false));
+        assertNull(claimWheels("wrong", true));
+        BuildClaimDto claim = claimWheels(catalog, true);
+        assertEquals(command, claim.pipeline().stages().getFirst().command());
+        assertEquals(List.of(index, files), claim.dependencySources().groups());
+        assertEquals(catalog, claim.dependencySources().catalog());
+    }
+
+    private BuildClaimDto claimWheels(String catalog, boolean wheels) {
+        return builds.claim(true,
+            true,
+            20,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            "wheel-worker",
+            "linux/amd64",
+            catalog,
+            wheels);
+    }
+
+    private BuildClaimDto startApplication() {
+        bind(recipe(false, true));
+        enqueue("a", "CRON");
+        workflow.executeNext();
+        workflow.executeNext();
+        return claimBuild();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "No matching distribution found for private-name, pip 未找到兼容的依赖版本",
+        "bind source path does not exist /private-name, Docker 挂载失败",
+        "unknown option --mtime private-name, Git 不支持归档参数",
+        "unknown command private-name, 命令执行失败",
+    })
+    void explainsNewAndHistoricalBuildFailuresWithoutExposingLogs(String line,
+        String expected) throws Exception {
+        BuildClaimDto claim = startApplication();
+        String build = claim.task().id();
+        String logs = """
+        {"fetch-source":"authentication failed: private-name", "custom-stage-1":"%s"}
+        """.formatted(line);
+        builds.finish(build,
+            claim.leaseId(),
+            null,
+            "custom-stage-1",
+            List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+            null,
+            null,
+            new MockMultipartFile("buildLog",
+                "build-stage-logs.json",
+                "application/json",
+                logs.getBytes()),
+            null,
+            null);
+        BuildProgressDto progress = builds.progress(build);
+        assertTrue(progress.failureReason().contains(expected),
+            progress.failureReason());
+        assertEquals("NOT_CONFIGURED",
+            progress.projectTests().current().status());
+        assertFalse(progress.failureReason().contains("private-name"));
+        UpstreamWorkflowDto.Run run = workflow.recent("p").getFirst();
+        String id = run.id();
+        String node = run.nodes().getLast().id();
+        db.update("UPDATE upstream_workflow_runs SET available_at=0 WHERE id=?",
+            id);
+        db.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json,?,0) WHERE run_id=?",
+            "$." + node + ".readyAt",
+            id);
+        workflow.executeNext();
+        String reason = "构建失败 · " + progress.failureReason();
+        UpstreamWorkflowDto.Run failure = workflow.recent("p").getFirst();
+        assertEquals(reason, failure.nodes().getLast().message());
+        assertEquals(reason, failure.outcome().reason());
+        assertFalse(reason.contains("项目测试"));
+        assertEquals(reason,
+            workflow
+                .history("p", null, null, null, null, 1, 10)
+                .items()
+                .getFirst()
+                .message());
+
+        String old = "构建失败 · custom-stage-1 项目测试未配置。";
+        db.update("UPDATE upstream_workflow_runs SET message=? WHERE id=?",
+            old,
+            id);
+        db.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json,?,?) WHERE run_id=?",
+            "$." + node + ".message",
+            old,
+            id);
+        sql.clearCache();
+        UpstreamWorkflowDto.Run historical = workflow.recent("p").getFirst();
+        assertEquals(reason, historical.message());
+        assertEquals(reason, historical.nodes().getLast().message());
+        assertEquals(reason, historical.outcome().reason());
+        db.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json,?,1) WHERE run_id=?",
+            "$." + node + ".completedAt",
+            id);
+        sql.clearCache();
+        UpstreamWorkflowDto.Run stale = workflow.recent("p").getFirst();
+        assertEquals(1L, stale.nodes().getLast().completedAt());
+        assertTrue(stale.message().contains("命令执行失败"), stale.message());
+        builds.retry(build);
+        BuildClaimDto retry = claimBuild();
+        builds.finish(build,
+            retry.leaseId(),
+            null,
+            "custom-stage-1",
+            List.of("claimed:0", "fetch-source:1", "custom-stage-1:2"),
+            null,
+            null,
+            null,
+            null,
+            null);
+        assertTrue(builds.progress(build).failureReason().contains("命令执行失败"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "source-transient",
+            "docker-transient",
+            "dependency-transient",
+        })
+    void neverAcceptsRetryableFailuresAfterACommandOrWithoutEvidence(String stage) throws Exception {
+        BuildClaimDto claim = startApplication();
+        String id = claim.task().id();
+        for (List<String> trace : List.of(List.of("claimed:0", "custom-stage-1:2", stage + ":3"),
+            List.of("claimed:0", stage + ":2", "custom-stage-1:3"),
+            List.of("claimed:0", "fetch-source:1"))) {
+            String failure = trace
+                .getLast()
+                .split(":")[0]
+                .equals("custom-stage-1")
+                ? "custom-stage-1"
+                : stage;
+            BuildException invalid = assertThrows(BuildException.class, () ->
+                builds.finish(id,
+                    claim.leaseId(),
+                    null,
+                    failure,
+                    trace,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null));
+            assertEquals(BuildErrorCode.BUILD_PHASE_TRACE_INVALID.getCode(),
+                invalid.getErrorCode());
+        }
+        if ("source-transient".equals(stage)) {
+            assertEquals("fetch-source",
+                builds
+                    .finish(id,
+                        claim.leaseId(),
+                        null,
+                        stage,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null)
+                    .failureStage());
+        } else {
+            assertThrows(BuildException.class, () ->
+                builds.finish(id,
+                    claim.leaseId(),
+                    null,
+                    stage,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "source-integrity",
+            "source-archive",
+            "resource-exhausted",
+            "dependency-auth",
+            "dependency-missing",
+            "dependency-integrity",
+            "docker-mount",
+        })
+    void acceptsNewPermanentFailureDiagnostics(String stage) throws Exception {
+        BuildClaimDto claim = startApplication();
+        String id = claim.task().id();
+        builds.finish(id,
+            claim.leaseId(),
+            null,
+            stage,
+            List.of("claimed:0", stage + ":2"),
+            null,
+            null,
+            null,
+            null,
+            null);
+        BuildProgressDto observed = builds.progress(id);
+        assertEquals(stage, observed.task().failureStage());
+        assertFalse(observed.failureReason().contains("无法识别"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "MANUAL", "CRON", "EVENT", "EVENT_RELEASE", "LEGACY" })
     void scheduleRecoversTheSamePinnedBuildOnlyWithinItsOwnBudget(String trigger) throws Exception {
@@ -327,27 +589,23 @@ class WorkflowToolchainMigrationTest {
         String build = null;
         for (int attempt = 1; attempt <= 6; attempt++) {
             workflow.executeNext();
-            BuildClaimDto claim = builds.claim(true,
-                true,
-                20,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
-                true,
-                "recovery-worker",
-                "linux/amd64");
+            BuildClaimDto claim = claimBuild();
             assertTrue(claim != null, () ->
                 workflow.recent("p").getFirst().message());
             if (build == null) build = claim.task().id();
             assertEquals(build, claim.task().id());
+            assertEquals("a".repeat(40), claim.task().commitSha());
+            assertEquals(ref, claim.task().refName());
+            String failedStage = switch (trigger) {
+                case "MANUAL" -> "docker-transient";
+                case "CRON" -> "dependency-transient";
+                default -> "source-transient";
+            };
             builds.finish(build,
                 claim.leaseId(),
                 null,
-                "source-transient",
-                List.of("claimed:0", "fetch-source:1", "source-transient:2"),
+                failedStage,
+                List.of("claimed:0", "fetch-source:1", failedStage + ":2"),
                 null,
                 null,
                 null,

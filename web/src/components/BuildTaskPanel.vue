@@ -1748,7 +1748,11 @@ usePolling(
                             >
                                 {{ task.id.slice(0, 8) }} ·
                                 {{ task.scriptRepairable ? "独立脚本 · " : "" }}
-                                {{ task.failureStage ?? "构建失败" }}
+                                {{
+                                    task.failureStage
+                                        ? phaseLabel(task.failureStage)
+                                        : "构建失败"
+                                }}
                             </option>
                         </select>
                     </label>
@@ -2372,6 +2376,32 @@ usePolling(
                                     build。含私密文件的镜像层请关闭缓存。显式缓存参数优先。</small
                                 >
                             </label>
+                            <details v-if="step.executor === 'buildkit-shell'">
+                                <summary>
+                                    在构建前下载并校验 Python 依赖
+                                </summary>
+                                <p>
+                                    在脚本首行写入
+                                    <code
+                                        ># spk:python-wheels 3.12
+                                        demo==1.0</code
+                                    >，按项目替换 Python
+                                    版本和完整的依赖版本列表。启用层缓存时放在缓存声明的下一行。不能与固定依赖归档混用。
+                                </p>
+                                <p>
+                                    在 buildx 命令加上
+                                    <code
+                                        >--build-context
+                                        wheels=/dependency-cache</code
+                                    >，在 Dockerfile 中只读挂载并断网安装。
+                                </p>
+                                <code
+                                    >RUN --network=none
+                                    --mount=type=bind,from=wheels,target=/wheels
+                                    python -m pip install --no-index
+                                    --find-links=/wheels demo==1.0</code
+                                >
+                            </details>
                             <ScriptCodeEditor
                                 v-if="runsScript(step.executor)"
                                 v-model="step.command"

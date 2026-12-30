@@ -69,5 +69,6 @@ public record WorkerPoolDto(String pool,
         BuildCapacity capacity,
         int schema,
         boolean offlineImages,
+        boolean pythonWheels,
         WorkerPoolMetrics metrics) {}
 }

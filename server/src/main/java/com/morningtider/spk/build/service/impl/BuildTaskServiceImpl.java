@@ -14,6 +14,7 @@ import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.artifact.support.SpkInspector;
 import com.morningtider.spk.build.component.BuildAdmission;
 import com.morningtider.spk.build.component.BuildAdmission.Decision;
+import com.morningtider.spk.build.component.BuildFailureDiagnosis;
 import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildAttemptLogDetailDto;
@@ -54,6 +55,7 @@ import com.morningtider.spk.build.support.BuildUpgradeRehearsal;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.platform.dto.AutomationSettings;
+import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import com.morningtider.spk.platform.service.DependencySourcesService;
@@ -111,6 +113,17 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     private static final Pattern APPLICATION_VERSION = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._+~/-]{0,127}");
     private static final String STEP_PREFIX = "custom-stage-";
     private static final List<String> BUILD_PHASES = buildPhases();
+    private static final Set<String> FAILURE_ONLY = Set.of("source-transient",
+        "source-auth",
+        "source-archive",
+        "source-integrity",
+        "docker-transient",
+        "dependency-transient",
+        "dependency-auth",
+        "dependency-missing",
+        "dependency-integrity",
+        "resource-exhausted",
+        "docker-mount");
     private int buildTimeoutSeconds = 900;
 
     // 每个执行账号只允许一个有效租约。阶段快照由下一次心跳重报。
@@ -177,6 +190,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildAttemptLogCodec logCodec;
+
+    @Resource
+    private BuildFailureDiagnosis failureDiagnosis;
 
     @Resource
     private UpstreamProjectMapper projects;
@@ -446,6 +462,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 : SpkArchitecture.buildPlatform(architecture(revision));
         if (revision != null && revision.packageStep() != null) {
             for (BuildPipelineStageDto stage : pipelineMapper.findStages(revision.id())) {
+                if (!packageOnly &&
+                    WorkerRoutePolicy.declaresWheels(stage) &&
+                    !platformSettings.operations().toolchainPublicEnabled()) {
+                    throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
+                }
                 if (stage.autoToolchain() == null) continue;
                 if (revision.schemaVersion() ==
                         BuildPipelineDto.AUTOMATIC_TOOLS &&
@@ -754,7 +775,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             scriptValueTransfers,
             worker,
             targetPlatform,
-            null);
+            null,
+            false);
     }
 
     @Override
@@ -771,13 +793,22 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         boolean scriptValueTransfers,
         String worker,
         String targetPlatform,
-        String dependencySourcesSha256) {
+        String dependencySourcesSha256,
+        boolean pythonWheels) {
         admission.lockQueue();
         boolean acceptsSources = dependencySources.compatible(dependencySourcesSha256);
         long now = Instant.now().toEpochMilli();
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
         AutomationSettings settings = platformSettings.automation();
+        boolean wheelSupport =
+            pythonWheels &&
+            pipelineSchemaVersion >= BuildPipelineDto.BUILDKIT_TOOLS &&
+            acceptsSources &&
+            settings
+                .operations()
+                .effective(platformSettings.operationLimits())
+                .toolchainPublicEnabled();
         Decision decision = admission.select(worker,
             settings,
             offset ->
@@ -792,6 +823,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     scriptValueTransfers,
                     targetPlatform,
                     acceptsSources,
+                    wheelSupport,
                     settings.resourceScheduling()
                         ? BuildAdmission.PAGE_SIZE
                         : 1,
@@ -831,6 +863,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             BuildClaimDto.SOURCE_ARCHIVE_INPUT);
         String applicationArchive = pipelineMapper.findTaskArchive(task.getId(),
             BuildClaimDto.APPLICATION_INPUT);
+        DependencySources sources =
+            applicationArchive == null
+                ? leaseSources(task, revision, wheelSupport)
+                : null;
         ResourceFetchSettings fetch = workerRoutes.forTask(resourceFetchService.forTask(task.getProjectId(), task.getId()),
             settings.services(),
             task,
@@ -871,18 +907,32 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             fetch,
             budget,
             trustedBindings.claim(task.getId()),
-            applicationArchive == null &&
-                revision != null &&
-                Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(revision.schemaVersion()) &&
-                revision
-                    .stages()
-                    .stream()
-                    .anyMatch(stage ->
-                            stage.autoToolchain() != null &&
-                            !stage.autoToolchain().isBlank() &&
-                            !stage.autoToolchain().startsWith("preset:"))
-                ? dependencySources.snapshot()
-                : null);
+            sources);
+    }
+
+    private DependencySources leaseSources(BuildTaskDo task,
+        BuildPipelineDto pipeline,
+        boolean wheelSupport) {
+        boolean wheels =
+            !task.isReplay() && WorkerRoutePolicy.pythonWheels(pipeline);
+        // 用执行修订复核 SQL 预筛选，避免不支持新指令的执行端直接运行项目命令。
+        if (wheels && !wheelSupport) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
+        if (WorkerRoutePolicy.automaticSources(pipeline)) return dependencySources.snapshot();
+        if (!wheels) return null;
+        DependencySources snapshot = dependencySources.snapshot();
+        if (snapshot == null) return null;
+        List<DependencySources.Group> python = snapshot
+            .groups()
+            .stream()
+            .filter(group ->
+                    "python".equals(group.ecosystem()) ||
+                    "pypi".equals(group.ecosystem()))
+            .toList();
+        return python.isEmpty()
+            ? null
+            : new DependencySources(snapshot.revision(),
+                  snapshot.catalog(),
+                  python);
     }
 
     @Override
@@ -970,7 +1020,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             name,
             current == null ? null : current.logTail(),
             claim,
-            report);
+            report,
+            "FAILED".equals(task.getState())
+                ? failureDiagnosis.reason(id, task.getFailureStage(), null)
+                : null);
     }
 
     @Override
@@ -1150,7 +1203,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         }
         if (failureStage != null &&
             (file != null ||
-                !failureStage.matches("fetch-source|source-transient|source-auth|prepare-workspace|prepare-archive|prepare-icon|archive-application|custom-stage-(?:[1-9]|1[0-2])|prepare-toolchain|check-image|build-spk|render-icon|assemble-spk|validate-spk|read-recipe-digest|upload-spk|upload-archive|report-script"))) {
+                "claimed".equals(failureStage) ||
+                !BUILD_PHASES.contains(failureStage))) {
             throw new BuildException(BuildErrorCode.BUILD_FAILURE_STAGE_INVALID);
         }
         if ((actualImageId != null &&
@@ -1172,7 +1226,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 : applicationOnly
                   ? "upload-archive"
                   : "upload-spk");
-        if ((scriptSucceeded || (applicationOnly && file != null)) &&
+        if ((scriptSucceeded ||
+                (applicationOnly && file != null) ||
+                (BuildFailureDiagnosis.transientPreparation(failureStage) &&
+                    !"source-transient".equals(failureStage))) &&
             phases.isEmpty()) {
             throw invalidTrace();
         }
@@ -1230,9 +1287,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 : logCodec.decode(new BuildAttemptLogDto(phases.getFirst().attemptId(),
                           output,
                           false));
-        String preview = detail == null ? "" : detail.output();
-        BuildLogMetrics metrics = BuildLogMetrics.summarize(preview,
-            file == null && !scriptSucceeded);
+        BuildLogMetrics metrics = BuildLogMetrics.summarize(detail,
+            file == null && !scriptSucceeded,
+            failureStage);
         String archive = logCodec.encodeArchive(replay ? null : archiveLog);
         if (archive != null && phases.isEmpty()) {
             throw new BuildException(BuildErrorCode.BUILD_PHASE_TRACE_INVALID);
@@ -1327,7 +1384,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                             .set(BuildTaskDo::getArtifactId, artifact.getId()));
                 }
                 if (failureStage != null) {
-                    buildTaskMapper.saveFailureStage(id, leaseId, failureStage);
+                    // 旧执行端允许只报取源失败，不可据此认定命令尚未执行。
+                    String confirmedStage =
+                        "source-transient".equals(failureStage) &&
+                        phases.isEmpty()
+                            ? "fetch-source"
+                            : failureStage;
+                    buildTaskMapper.saveFailureStage(id,
+                        leaseId,
+                        confirmedStage);
                 }
                 if (!phases.isEmpty()) {
                     buildTaskMapper.savePhases(id, phases);
@@ -1444,6 +1509,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             long millis = Long.parseLong(parts[1]);
             if (rank <= previous ||
                 millis < elapsed ||
+                (FAILURE_ONLY.contains(parts[0]) &&
+                    !parts[0].equals(failureStage)) ||
                 (parsed.isEmpty() && rank != 0)) {
                 throw invalidTrace();
             }
@@ -1482,7 +1549,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "prepare-workspace",
                 "prepare-archive",
                 "prepare-icon",
-                "prepare-toolchain"));
+                "prepare-toolchain",
+                "source-archive",
+                "source-integrity",
+                "docker-transient",
+                "dependency-transient"));
+        // 所有可补试的失败阶段必须排在第一条用户命令之前，已执行过命令的轨迹无法通过顺序校验。
         for (int index = 1; index <= BuildPipelineDto.MAX_STEPS; index++) {
             phases.add(STEP_PREFIX + index);
         }
@@ -1495,7 +1567,12 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "archive-application",
                 "upload-spk",
                 "upload-archive",
-                "report-script"));
+                "report-script",
+                "docker-mount",
+                "dependency-auth",
+                "dependency-missing",
+                "dependency-integrity",
+                "resource-exhausted"));
         return List.copyOf(phases);
     }
 

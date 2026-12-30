@@ -71,6 +71,77 @@ class DependencyRoutingTest(unittest.TestCase):
         self.assertNotIn("Authorization", second.request.call_args.kwargs["headers"])
         self.assertEqual(calls.call_args.args[0], "registry.npmmirror.com")
 
+    @patch("sspks.sources.sspks_resources.time.sleep")
+    def test_only_retry_one_failed_file_and_discard_partial_writes(self, sleep):
+        stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+        responses = [client(200, b'{"ok":true}'), client(200, b'{"broken":', 24),
+                     client(503), client(200, b'{"value":12}')]
+        with routes.bind(None) as stats, patch.object(auto.http.client, "HTTPSConnection", side_effect=responses):
+            self.assertEqual(stage.metadata("pypi.org", "/one"), {"ok": True})
+            self.assertEqual(stage.metadata("pypi.org", "/two"), {"value": 12})
+        self.assertEqual([s.request.call_args.args[1] for s in responses], ["/one", "/two", "/two", "/two"])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+        self.assertEqual((stats[0]["requests"], stats[0]["successes"], stats[0]["transient"]), (4, 2, 2))
+
+    @patch("sspks.sources.sspks_resources.time.sleep")
+    def test_retry_limit_and_missing_file_are_distinct(self, sleep):
+        token = POLICY.set({"maxAttempts": 2})
+        self.addCleanup(POLICY.reset, token)
+        cache = self.root / "cached"
+        output = self.root / "mount"
+        output.mkdir()
+        stage = auto.Stage(output, cache, self.deadline)
+        pin = auto.Blob("file", auto.NPM, "/file", hashlib.sha256(b"ok").hexdigest())
+        with routes.bind(None), patch.object(auto.http.client, "HTTPSConnection",
+                                             side_effect=[client(429), client(503), client(200)]) as calls:
+            with self.assertRaises(auto.DependencyFetchUnavailable):
+                stage.materialize(pin)
+            self.assertEqual(calls.call_count, 2)
+            sleep.assert_called_once_with(1)
+        sleep.reset_mock()
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",
+                                                    side_effect=[client(404) for _ in range(3)]) as calls:
+            with self.assertRaises(auto.DependencyNotFound) as fault:
+                stage.materialize(pin)
+            self.assertNotIsInstance(fault.exception, auto.DependencyFetchUnavailable)
+            self.assertEqual(calls.call_count, 3)
+            sleep.assert_not_called()
+        self.assertFalse(list(cache.iterdir()))
+        self.assertFalse(list(output.iterdir()))
+
+    @patch("sspks.sources.sspks_resources.time.sleep")
+    def test_denied_proxy_or_bad_tls_never_retries_or_uses_another_route(self, sleep):
+        for error in (auto.ssl.SSLCertVerificationError("rejected"), OSError("Tunnel connection failed: 407 denied")):
+            session = MagicMock()
+            session.request.side_effect = error
+            with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",
+                                                        return_value=session) as calls:
+                stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+                with self.assertRaises(auto.DependencyAccessError):
+                    stage.metadata(auto.NPM, "/sample")
+                self.assertEqual(calls.call_count, 1)
+                sleep.assert_not_called()
+
+    @patch("sspks.sources.sspks_resources.time.sleep")
+    def test_missing_mirror_is_not_retried_when_other_source_is_temporarily_unavailable(self, sleep):
+        responses = [client(503), client(404), client(404), client(200, b"{}")]
+        stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection", side_effect=responses) as calls:
+            self.assertEqual(stage.metadata(auto.NPM, "/entry"), {})
+        sleep.assert_called_once_with(1)
+        self.assertEqual([call.args[0] for call in calls.call_args_list],
+                         ["proxy.example", "registry.npmmirror.com", auto.NPM, "proxy.example"])
+
+    @patch("sspks.sources.sspks_resources.time.sleep")
+    def test_independent_maven_digest_starts_over_after_a_partial_download(self, sleep):
+        responses = [client(200, b"partial", 20), client(200), client(200)]
+        stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+        with routes.bind(None), patch.object(auto.http.client, "HTTPSConnection", side_effect=responses) as calls:
+            self.assertEqual(stage.maven_file("org/example/lib/1.0/lib-1.0.jar").read_bytes(), b"ok")
+        sleep.assert_called_once_with(1)
+        self.assertEqual([call.args[0] for call in calls.call_args_list],
+                         [auto.CENTRAL_MIRROR, auto.CENTRAL_MIRROR, auto.CENTRAL])
+
     def test_redirect_or_denied_never_retries(self):
         for code in (301, 307, 401, 403):
             with self.subTest(code=code), routes.bind(self.policy), patch.object(
@@ -134,6 +205,23 @@ class DependencyRoutingTest(unittest.TestCase):
                 stage.materialize(auto.Blob("tool", auto.NPM, "/tool/-/tool-1.tgz", "0" * 64))
             self.assertEqual(calls.call_count, 1)
             self.assertEqual(list(cache.iterdir()), [])
+
+    def test_size_mismatch_is_terminal_even_when_same_digest_already_cached(self):
+        output = self.root / "mount"
+        output.mkdir()
+        digest = hashlib.sha256(b"ok").hexdigest()
+        cache = self.root / "cached"
+        stage = auto.Stage(output, cache, self.deadline)
+        wrong = auto.Blob("test", auto.NPM, "/tool/-/tool-1.tgz", digest, size=3)
+        with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",
+                                                   side_effect=[client(200), client(200)]) as calls:
+            with self.assertRaises(auto.DependencyIntegrityError):
+                stage.materialize(wrong)
+            self.assertFalse(list(cache.iterdir()))
+            stage.materialize(auto.Blob("test", auto.NPM, "/tool/-/tool-1.tgz", digest, size=2))
+            with self.assertRaises(auto.DependencyIntegrityError):
+                stage.materialize(wrong)
+            self.assertEqual(calls.call_count, 2)
 
     def test_maven_strips_prefix_and_requires_independent_hosts(self):
         self.policy["groups"] = [{"ecosystem": "maven", "routes": [{"source": "maven-cn", "proxy": "@direct"}]}]
@@ -337,6 +425,33 @@ class DependencyRoutingTest(unittest.TestCase):
             with self.assertRaisesRegex(auto.DependencyArchiveError, "PyPI"):
                 auto.python_lock(stage, "requirements.txt", lock, "x86_64")
         self.assertEqual(calls.call_count, 1)
+
+    def test_authenticated_bootstrap_must_reauthorize_on_next_attempt(self):
+        os.environ["SPK_DEPENDENCY_REPOSITORIES"] = json.dumps([dict(self.record, ecosystem="python")])
+        self.policy.update(catalog=routes.catalog_hash(), groups=[{"ecosystem": "python", "routes": [
+            {"source": "internal", "proxy": "@direct"}]}])
+        path = "/packages/ab/cd/" + "a" * 60 + "/helper-1.0-py3-none-any.whl"
+        metadata = json.dumps({"info": {"name": "helper", "version": "1.0"}, "urls": [{
+            "packagetype": "bdist_wheel", "url": "https://" + auto.WHEELS + path,
+            "size": 2, "digests": {"sha256": hashlib.sha256(b"ok").hexdigest()}}]}).encode()
+        workspace = self.root / "attempt"
+        workspace.mkdir()
+        env = {"SPK_WORKER_CACHE_SCOPE": "project", "SPK_WORKER_TARGET_PLATFORM": "linux/amd64"}
+
+        def prepare(index):
+            with routes.bind(self.policy):
+                return auto.stage_python_wheels(workspace, index, {"executor": "buildkit-shell"}, "a"*40,
+                                                env, self.deadline, workspace / "test.log",
+                                                requirements=["helper==1.0"], python_version="3.12")
+
+        requests = [client(200, metadata), client(200), client(200, metadata), client(403)]
+        with patch.object(auto.http.client, "HTTPSConnection", side_effect=requests):
+            self.assertTrue((prepare(1) / "helper-1.0-py3-none-any.whl").exists())
+            with self.assertRaises(auto.DependencyAccessError):
+                prepare(2)
+        self.assertFalse((workspace / "stage-2-dependencies").exists())
+        self.assertNotIn("Authorization", requests[0].request.call_args.kwargs["headers"])
+        self.assertNotIn("private-example", (workspace / "test.log").read_text())
 
     def test_timing_counts_failed_transfers_but_not_bytes_from_incomplete_bodies(self):
         first, second = client(200, b"bad", 4), client(200, b"good")

@@ -101,6 +101,40 @@ prepare_limits() {
     client_memory="${memory_mib}m"
 }
 
+# 使用实际挂载做预检。只对 Docker 明确拒绝创建的请求重试，绝不重放 start。
+checked_create() {
+    local attempt status reason code result message
+    for attempt in 1 2 3; do
+        if result=$(docker create "$@" 2>"$job/create-error"); then
+            printf '%s\n' "$result"
+            return 0
+        else
+            status=$?
+        fi
+        message=$(<"$job/create-error")
+        case "$message" in
+            *"bind source path does not exist"*)
+                code=45; reason="Docker cannot see the bind source. Check the Worker temporary directory and Docker file sharing." ;;
+            *"Cannot connect to the Docker daemon"*|*"dial unix "*"connect: connection refused"*)
+                code=46; reason="Docker daemon is unavailable before container creation." ;;
+            *"no space left on device"*|*"disk quota exceeded"*)
+                code=47; reason="Docker storage capacity or quota exhausted." ;;
+            *)
+                cat "$job/create-error" >&2
+                return "$status" ;;
+        esac
+        printf 'Container preflight %s/3: %s\n' "$attempt" "$reason" >&2
+        if [[ $code == 47 || $attempt == 3 ]]; then
+            # 创建结果写在宿主工作区，项目容器无法写入。不能仅凭日志文字或退出码推断可重试。
+            if [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]]; then
+                (set -o noclobber; printf '%s\n' "$code" > "$SPK_WORKER_IMAGE_EVIDENCE.preflight") || return 1
+            fi
+            return "$code"
+        fi
+        sleep "0.$((attempt * 3))"
+    done
+}
+
 start_builder() {
     template_options+=(--env "SPK_SOURCE_COMMIT=$commit" --env "SPK_SOURCE_REF=${SPK_WORKER_SOURCE_REF:-}")
     if [[ -n ${SPK_LAYER_EXPORT:-} ]]; then
@@ -132,7 +166,7 @@ start_builder() {
     memory="${SPK_BUILDKIT_MEMORY_GIB:-2}g"
     if [[ -z ${SPK_STEP_MEMORY_MIB:-} ]]; then client_memory="${SPK_BUILDKIT_CLIENT_MEMORY_GIB:-1}g"; fi
     snapshotter=${SPK_BUILDKIT_SNAPSHOTTER:-native}
-    builder=$(docker create --pull never --platform "$target_platform" --user 1000:1000 \
+    builder=$(checked_create --pull never --platform "$target_platform" --user 1000:1000 \
         ${worker_labels[@]+"${worker_labels[@]}"} ${proxy_options[@]+"${proxy_options[@]}"} \
         ${builder_mounts[@]+"${builder_mounts[@]}"} \
         --network "${SPK_BUILDKIT_NETWORK:-none}" --memory "$memory" --memory-swap "$memory" \
@@ -170,7 +204,7 @@ create_step_container() {
         template_options+=(--mount "type=bind,src=$manifest,dst=/sspks-release-assets.json,readonly"
                            --env "SPK_RELEASE_ASSETS=/sspks-release-assets.json")
     fi
-    container=$(docker create \
+    container=$(checked_create \
         ${worker_labels[@]+"${worker_labels[@]}"} \
         --pull never \
         --env "SPK_WORKER_TARGET_PLATFORM=$target_platform" \

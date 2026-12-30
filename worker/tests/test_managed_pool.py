@@ -356,6 +356,9 @@ class ManagedPoolTest(unittest.TestCase):
             values = worker.pool_capacity()
             self.assertEqual(values["state"], "READY")
             self.assertEqual(values["pipelineSchemaVersion"], 20)
+            self.assertEqual(values["pythonWheels"], "true")
+            with patch.object(worker, "worker_schema_version", return_value=worker.SCRIPT_TOOLS_SCHEMA):
+                self.assertEqual(worker.pool_capacity()["pythonWheels"], "false")
             self.assertGreater(values["freeBytes"], 0)
             self.assertGreater(values["buildSeconds"], 0)
             self.assertFalse(self.manager.children)

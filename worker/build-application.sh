@@ -104,6 +104,25 @@ docker() {
     command docker buildx build "${options[@]}" "$@"
 }
 
+# The isolated builder may still be opening its socket. Never retry the project script.
+wait_for_builder() {
+    local attempt details
+    for attempt in 1 2 3; do
+        if details=$(docker buildx inspect --bootstrap "$BUILDX_BUILDER" 2>&1); then
+            printf '%s\n' "$details"
+            return 0
+        fi
+        printf '%s\n' "$details" >&2
+        case "$details" in
+            *"127.0.0.1:1234"*"connection refused"*|*"127.0.0.1:1234"*"connection reset by peer"*) ;;
+            *) return 1 ;;
+        esac
+        if [[ $attempt == 3 ]]; then return 1; fi
+        echo "Waiting for the isolated BuildKit endpoint ($attempt/2)." >&2
+        sleep "$attempt"
+    done
+}
+
 build_custom() {
     case "${SPK_STAGE_EXECUTOR:-shell}" in
         shell)
@@ -121,7 +140,7 @@ build_custom() {
             docker buildx create --name spk-job --driver remote tcp://127.0.0.1:1234
             export BUILDX_BUILDER=spk-job
             if [[ -d /spk-cache-out ]]; then export -f docker; fi
-            docker buildx inspect --bootstrap "$BUILDX_BUILDER"
+            wait_for_builder
             /bin/bash -e /stage-command
             ;;
         python) python3 /stage-command ;;

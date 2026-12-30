@@ -145,7 +145,8 @@ public class LocalBuildScheduler {
                 session.scriptValueTransfers(),
                 WorkerLease.LOCAL_ACCOUNT,
                 session.capacity().targetPlatform(),
-                session.dependencySourcesSha256());
+                session.dependencySourcesSha256(),
+                session.pythonWheels());
             monitor.observe("local",
                 schema,
                 session.capacity(),

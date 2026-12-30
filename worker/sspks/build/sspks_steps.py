@@ -30,6 +30,7 @@ from sspks.runtime.sspks_core import (
     require_active_attempt,
     run_build_command,
 )
+from sspks.build import sspks_auto_dependencies as dependencies
 from sspks.build.sspks_toolchain import prepare_inputs
 from sspks.sources.sspks_downloads import stage_downloads
 from sspks.build.sspks_dependencies import (
@@ -256,6 +257,27 @@ def prune_layer_cache(root, limit):
             total += size
 
 
+def prepare_wheels(step, workspace, index, commit, environment, deadline, log_path):
+    """Only a header in the approved BuildKit command can request this input."""
+    if step.get("executor") != "buildkit-shell":
+        return
+    header = "# spk:python-wheels"
+    lines = step["command"].removeprefix("# sspks-cache=project\n").splitlines()
+    if not lines or not lines[0].startswith(header):
+        return
+    fields = lines[0].split()
+    if (fields[:2] != ["#", "spk:python-wheels"] or not 4 <= len(fields) <= 35
+            or any(line.startswith(header) for line in lines[1:])):
+        raise DependencyArchiveError("Use one Python wheel declaration with a Python 3.x target and 1-32 exact versions.")
+    if not environment.get("SPK_WORKER_CACHE_SCOPE") or "SPK_WORKER_STAGE_DEPENDENCIES" in environment:
+        raise DependencyArchiveError("Python wheel preparation needs a non-replay project revision without a dependency archive.")
+    directory = dependencies.stage_python_wheels(
+        workspace, index, step, commit, environment, deadline, log_path,
+        requirements=fields[3:], python_version=fields[2],
+    )
+    environment["SPK_WORKER_STAGE_DEPENDENCIES"] = str(directory)
+
+
 def execute_step(executor, step, workspace, commit, metadata, environment,
                  lock_fd, log_stage, deadline, index, inputs):
     log_stage(f"custom-stage-{index}")
@@ -278,6 +300,11 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
         dependency_log(log_path, f"Verified dependency archive SHA-256 {dependency}.")
     if step.get("autoToolchain"):
         prepare_inputs(workspace, index, step, commit, stage_environment, deadline, log_path)
+    try:
+        prepare_wheels(step, workspace, index, commit, stage_environment, deadline, log_path)
+    except DependencyArchiveError as error:
+        dependency_log(log_path, str(error))
+        raise
     test_only = step.get("executor") == TEST_STEP_EXECUTOR
     stage_environment["SPK_WORKER_PAYLOAD_ONLY"] = "1"
     if test_only:

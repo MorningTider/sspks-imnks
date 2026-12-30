@@ -372,7 +372,8 @@ public class WorkerPoolServiceImpl implements WorkerPoolService {
                   report.check(),
                   report.capacity(),
                   report.schema(),
-                  report.offlineImages());
+                  report.offlineImages(),
+                  report.pythonWheels());
         row.setReason(forecast.reason());
         if (forecast.taskKey() != null) {
             if (row.getDemandSince() == 0) row.setDemandSince(now);

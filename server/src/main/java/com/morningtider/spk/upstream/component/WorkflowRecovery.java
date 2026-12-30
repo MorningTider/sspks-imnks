@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.component;
 
+import com.morningtider.spk.build.component.BuildFailureDiagnosis;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import java.time.Duration;
@@ -32,12 +33,12 @@ public final class WorkflowRecovery {
             "fetch-source".equals(task.failureStage())) {
             return "未能确认源码获取失败属于临时传输中断，请检查构建日志。";
         }
-        boolean transientSource =
+        boolean transientPreparation =
             "FAILED".equals(task.state()) &&
-            "source-transient".equals(task.failureStage());
-        if (!transientSource &&
+            BuildFailureDiagnosis.transientPreparation(task.failureStage());
+        if (!transientPreparation &&
             (!"TIMED_OUT".equals(task.state()) || !expiredInQueue)) {
-            return "上次失败不属于源码传输中断或领取前排队超时，请检查失败节点后手动重试。";
+            return "上次失败不属于执行命令前的临时传输故障或领取前排队超时，请检查失败节点后手动重试。";
         }
         if (policy.scheduleRetries() == 0) return "调度自动补试已关闭。";
         if (recoveries >= policy.scheduleRetries()) {

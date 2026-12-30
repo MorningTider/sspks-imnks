@@ -11,6 +11,8 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.build.component.WorkerRoutePolicy;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildErrorCode;
@@ -20,6 +22,7 @@ import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.ServicePolicy;
 import java.net.Proxy;
 import java.net.URI;
+import java.util.List;
 import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -196,6 +199,119 @@ class NetworkRoutesTest {
                 "@direct",
                 "mirror"),
             mapper.readValue(request, ResourceFetchSettings.class).network());
+    }
+
+    private BuildPipelineDto pipeline(String executor, String command) {
+        BuildPipelineStageDto stage = new BuildPipelineStageDto("compile",
+            "local",
+            ".",
+            command,
+            "dist",
+            executor,
+            "build",
+            List.of(),
+            null);
+        return new BuildPipelineDto("v1",
+            "demo",
+            "application",
+            "local",
+            ".",
+            "dist",
+            "",
+            "",
+            "reviewer",
+            null,
+            null,
+            null,
+            null,
+            "build",
+            20,
+            List.of(stage),
+            null,
+            null,
+            null);
+    }
+
+    @Test
+    void onlyApprovedBuildkitWheelHeadersCanRequestTheDependencyProxy() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode config = mapper.valueToTree(ServicePolicy.defaults());
+        config.put("dependencyProxy", "gateway");
+        ServicePolicy policy = mapper.treeToValue(config, ServicePolicy.class);
+        config.put("dependencyProxy", "revoked");
+        ServicePolicy revoked = mapper.treeToValue(config, ServicePolicy.class);
+        WorkerRoutePolicy routes = new WorkerRoutePolicy();
+        ReflectionTestUtils.setField(routes, "approved", registered(""));
+        ResourceFetchSettings defaults = ResourceFetchSettings.defaults();
+        BuildTaskDo task = new BuildTaskDo();
+        task.setSource("WORKSPACE");
+        String declaration =
+            "# spk:python-wheels 3.12 demo==2.0 extra==1.2.post1";
+        for (String prefix : List.of("", "# sspks-cache=project\n")) {
+            BuildPipelineDto wheels = pipeline("buildkit-shell",
+                prefix + declaration + "\nmake");
+            assertEquals("gateway",
+                routes
+                    .forTask(defaults, policy, task, wheels, null, null, null)
+                    .network()
+                    .dependency());
+            assertThrows(BuildException.class, () ->
+                routes.forTask(defaults,
+                    revoked,
+                    task,
+                    wheels,
+                    null,
+                    null,
+                    null));
+            assertSame(defaults,
+                routes.forTask(defaults,
+                    revoked,
+                    task,
+                    wheels,
+                    null,
+                    null,
+                    "pack"));
+        }
+        for (String ignored : List.of("echo '" + declaration + "'",
+            "# unrelated\n" + declaration,
+            "cat <<EOF\n" + declaration + "\nEOF",
+            declaration + "\n" + declaration,
+            "# spk:python-wheels 3.12 unpinned",
+            "# spk:python-wheels-invalid 3.12 demo==1.0")) {
+            assertSame(defaults,
+                routes.forTask(defaults,
+                    revoked,
+                    task,
+                    pipeline("buildkit-shell", ignored),
+                    null,
+                    null,
+                    null));
+        }
+        assertSame(defaults,
+            routes.forTask(defaults,
+                revoked,
+                task,
+                pipeline("shell", declaration),
+                null,
+                null,
+                null));
+        assertSame(defaults,
+            routes.forTask(defaults,
+                revoked,
+                task,
+                null,
+                new BuildScriptDto("local", ".", declaration),
+                null,
+                null));
+        task.setReplay(true);
+        assertSame(defaults,
+            routes.forTask(defaults,
+                revoked,
+                task,
+                pipeline("buildkit-shell", declaration),
+                null,
+                null,
+                null));
     }
 
     @Test

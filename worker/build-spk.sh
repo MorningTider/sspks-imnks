@@ -17,6 +17,7 @@ if [[ "$target_platform" == linux/arm64 && ! $(uname -m) =~ ^(aarch64|arm64)$ ]]
 fi
 
 if [[ $# == 1 && $1 == --check-runtime ]]; then
+    check_git_archive || archive_preflight_failure
     exit 0
 fi
 
@@ -53,8 +54,6 @@ if [[ -e "$destination" || -L "$destination" ]]; then
 fi
 
 empty_source=${SPK_WORKER_EMPTY_SOURCE:-0}
-source_object=$commit
-archive_options=(--format=tar)
 if [[ "$empty_source" == 1 ]]; then
     if [[ $# -lt 9 || "$commit" != 0000000000000000000000000000000000000000 ]] ||
         { [[ ${SPK_WORKER_WORKSPACE_PIPELINE:-} == 1 ]] && [[ ${SPK_WORKER_PAYLOAD_ONLY:-} != 1 ]]; } ||
@@ -63,13 +62,11 @@ if [[ "$empty_source" == 1 ]]; then
         exit 2
     fi
 elif [[ -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then
-    source_object=$SPK_WORKER_VERIFIED_TREE
-    if [[ ! $source_object =~ ^[0-9a-f]{40}$ ]] ||
-        [[ $(git -C "$checkout" cat-file -t "$source_object") != tree ]]; then
+    if [[ ! $SPK_WORKER_VERIFIED_TREE =~ ^[0-9a-f]{40}$ ]] ||
+        [[ $(git --no-replace-objects -C "$checkout" cat-file -t "$SPK_WORKER_VERIFIED_TREE") != tree ]]; then
         echo "The verified source tree is missing." >&2
-        exit 2
+        archive_preflight_failure
     fi
-    archive_options+=("--mtime=${SPK_WORKER_VERIFIED_MTIME:?Missing fixed source timestamp}")
 else
     git -C "$checkout" cat-file -e "$commit^{commit}"
 fi

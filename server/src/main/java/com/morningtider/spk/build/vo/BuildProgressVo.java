@@ -11,4 +11,5 @@ public record BuildProgressVo(BuildTaskVo task,
     String phaseName,
     String logTail,
     BuildClaimTimingDto claim,
-    BuildTestReportDto projectTests) {}
+    BuildTestReportDto projectTests,
+    String failureReason) {}

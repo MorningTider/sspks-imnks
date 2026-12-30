@@ -11,7 +11,11 @@ import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings.WorkerRoutes;
 import com.morningtider.spk.platform.dto.ServicePolicy;
 import jakarta.annotation.Resource;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
@@ -20,6 +24,9 @@ import org.springframework.stereotype.Component;
 public class WorkerRoutePolicy {
 
     private static final Pattern LINE = Pattern.compile("\\R");
+    private static final String CACHE = "# sspks-cache=project\n";
+    private static final String WHEELS = "# spk:python-wheels";
+    private static final Pattern WHEEL_PIN = Pattern.compile("([a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,178}[a-zA-Z0-9])?)==([0-9]+(?:\\.[0-9]+)*(?:\\.post[0-9]+)?)");
 
     @Resource
     private DeploymentProxies approved;
@@ -68,7 +75,10 @@ public class WorkerRoutePolicy {
                 (schema != BuildPipelineDto.BUILDKIT_TOOLS &&
                     schema != BuildPipelineDto.BUILDKIT_SCHEMA_VERSION &&
                     schema != BuildPipelineDto.LIMITED_BUILDKIT));
-        boolean dependency = false;
+        boolean dependency =
+            !packageOnly &&
+            (automaticSources(pipeline) ||
+                (!task.isReplay() && pythonWheels(pipeline)));
         boolean mirror =
             !packageOnly &&
             (official(task.getImage()) ||
@@ -79,12 +89,7 @@ public class WorkerRoutePolicy {
             for (BuildPipelineStageDto stage : stages) {
                 mirror |= official(stage.image());
                 github |= directive(stage.command(), "release");
-                dependency |=
-                    directive(stage.command(), "https") ||
-                    (schema == BuildPipelineDto.AUTOMATIC_TOOLS &&
-                        stage.autoToolchain() != null &&
-                        !stage.autoToolchain().startsWith("preset:") &&
-                        !stage.autoToolchain().isBlank());
+                dependency |= directive(stage.command(), "https");
             }
             if (script != null) {
                 github |= directive(script.command(), "release");
@@ -95,6 +100,74 @@ public class WorkerRoutePolicy {
                     github ? policy.githubProxy() : null,
                     dependency ? policy.dependencyProxy() : null,
                     mirror ? policy.imageMirror() : null)));
+    }
+
+    /**
+     * 识别需要自动解析依赖的通用工具链步骤。预设镜像不申请额外出口。
+     *
+     * @param pipeline 执行修订
+     * @return 是否需下发自动解析策略
+     */
+    public static boolean automaticSources(BuildPipelineDto pipeline) {
+        return (pipeline != null &&
+            Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(pipeline.schemaVersion()) &&
+            pipeline
+                .stages()
+                .stream()
+                .anyMatch(stage ->
+                        stage.autoToolchain() != null &&
+                        !stage.autoToolchain().isBlank() &&
+                        !stage.autoToolchain().startsWith("preset:")));
+    }
+
+    /**
+     * 判断是否包含独立的 Python wheel 输入。
+     *
+     * @param pipeline 执行修订
+     * @return 是否需核对执行端能力和 Python 来源
+     */
+    public static boolean pythonWheels(BuildPipelineDto pipeline) {
+        return (pipeline != null &&
+            pipeline
+                .stages()
+                .stream()
+                .anyMatch(WorkerRoutePolicy::declaresWheels));
+    }
+
+    /**
+     * 与 Worker 的 prepare_wheels 一致，只接受 BuildKit 声明行，拒绝重复声明或依赖归档冲突。
+     *
+     * @param stage 已审批的步骤
+     * @return 是否声明了准确的 Python 版本及锁定依赖
+     */
+    public static boolean declaresWheels(BuildPipelineStageDto stage) {
+        if (!"buildkit-shell".equals(stage.executor()) ||
+            stage.dependencyArchiveSha256() != null ||
+            stage.dependencyInput() != null) return false;
+        String command = stage.command();
+        if (command.startsWith(CACHE)) command = command.substring(CACHE.length());
+        if (!command.startsWith(WHEELS)) return false;
+        String[] lines = command.split("\\R|[\\x1c-\\x1e]");
+        for (int index = 1; index < lines.length; index++) {
+            if (lines[index].startsWith(WHEELS)) return false;
+        }
+        String[] fields = lines[0].split("(?U)\\s+");
+        if (fields.length < 4 ||
+            fields.length > 35 ||
+            !"spk:python-wheels".equals(fields[1]) ||
+            !fields[2].matches("3\\.[1-9][0-9]?")) return false;
+        Set<String> names = new HashSet<>();
+        for (int index = 3; index < fields.length; index++) {
+            if (fields[index].length() > 302) return false;
+            Matcher pin = WHEEL_PIN.matcher(fields[index]);
+            if (!pin.matches() ||
+                pin.group(2).length() > 120 ||
+                !names.add(pin
+                        .group(1)
+                        .toLowerCase(Locale.ROOT)
+                        .replaceAll("[._-]+", "-"))) return false;
+        }
+        return true;
     }
 
     private boolean directive(String command, String kind) {

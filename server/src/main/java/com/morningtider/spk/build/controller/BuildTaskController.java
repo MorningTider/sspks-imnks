@@ -261,7 +261,8 @@ public class BuildTaskController {
                 progress.phaseName(),
                 progress.logTail(),
                 progress.claim(),
-                progress.projectTests()));
+                progress.projectTests(),
+                progress.failureReason()));
     }
 
     /**
