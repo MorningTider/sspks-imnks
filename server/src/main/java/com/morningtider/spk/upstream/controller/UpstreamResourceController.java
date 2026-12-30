@@ -7,6 +7,7 @@ import com.morningtider.spk.upstream.dto.UpstreamResourceDto.Type;
 import com.morningtider.spk.upstream.service.UpstreamResourceService;
 import com.morningtider.spk.upstream.vo.UpstreamResourceVo;
 import jakarta.annotation.Resource;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -62,6 +63,21 @@ public class UpstreamResourceController {
     public Result<Void> archive(@PathVariable String id,
         @RequestParam String revision) {
         resources.archive(id, revision);
+        return ResultUtils.success();
+    }
+
+    /**
+     * 永久删除未被引用的资源配置，保留对应的安装包和文件。
+     *
+     * @param id 资源标识
+     * @param revision 用户确认删除时看到的最新修订标识
+     * @return 删除成功的空响应
+     */
+    // prettier-ignore
+    @DeleteMapping("/{id}")
+    public Result<Void> delete(@PathVariable String id
+            , @RequestParam String revision) {
+        resources.delete(id, revision);
         return ResultUtils.success();
     }
 }

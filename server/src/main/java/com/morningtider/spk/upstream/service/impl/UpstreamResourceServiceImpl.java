@@ -105,6 +105,26 @@ public class UpstreamResourceServiceImpl implements UpstreamResourceService {
             true);
     }
 
+    /**
+     * 在同一条写语句内判定修订与引用，避免校验后又产生新绑定。
+     *
+     * @param id 资源标识
+     * @param revision 确认删除时的最新修订标识
+     * @throws UpstreamException 资源不存在、修订无效或仍有引用
+     */
+    @Override
+    @Transactional
+    public void delete(String id, String revision) {
+        if (revision == null || revision.isBlank()) {
+            throw invalid();
+        }
+        if (resources.deleteIfUnused(id, revision) > 0) {
+            return;
+        }
+        requireRevision(id, revision);
+        throw new UpstreamException(UpstreamErrorCode.RESOURCE_IN_USE);
+    }
+
     @Override
     public Step pin(Step step, Step previous) {
         ResourcePin pin =
@@ -270,11 +290,19 @@ public class UpstreamResourceServiceImpl implements UpstreamResourceService {
     }
 
     private UpstreamResourceDo requireCurrent(String id, String previous) {
+        UpstreamResourceDo current = requireRevision(id, previous);
+        if (current.isArchived()) {
+            throw new UpstreamException(UpstreamErrorCode.RESOURCE_REVISION_CONFLICT);
+        }
+        return current;
+    }
+
+    private UpstreamResourceDo requireRevision(String id, String previous) {
         UpstreamResourceDo current = resources.latest(id);
         if (current == null) {
             throw new UpstreamException(UpstreamErrorCode.RESOURCE_NOT_FOUND);
         }
-        if (current.isArchived() || !current.getId().equals(previous)) {
+        if (!current.getId().equals(previous)) {
             throw new UpstreamException(UpstreamErrorCode.RESOURCE_REVISION_CONFLICT);
         }
         return current;

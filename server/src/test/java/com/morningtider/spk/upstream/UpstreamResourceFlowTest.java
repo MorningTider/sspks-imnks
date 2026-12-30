@@ -3,6 +3,7 @@ package com.morningtider.spk.upstream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -32,6 +33,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Transactional;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:sqlite::memory:",
@@ -129,6 +131,12 @@ class UpstreamResourceFlowTest {
         mvc.perform(admin(post(BASE + "/" + id + "/archive").param("revision",
                     changed.path("revisionId").asText()),
                 "")).andExpect(status().isOk());
+        String archived = jdbc.queryForObject("""
+            SELECT id FROM spk_upstream_resource_revisions WHERE resource_id = ? AND archived = 1
+            """,
+            String.class,
+            id);
+        assertReferenced(id, archived);
         mvc.perform(get(BASE).with(user("admin").roles("ADMIN")))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.total").value(0));
@@ -148,6 +156,103 @@ class UpstreamResourceFlowTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.steps[0].settings.resource.revisionId").value(revisionId))
             .andExpect(jsonPath("$.data.nodes[0].outputs.archive.sha256").value(sha));
+        mvc.perform(admin(delete(WORKFLOW), "")).andExpect(status().isOk());
+        mvc.perform(admin(delete(shared), "")).andExpect(status().isOk());
+        assertReferenced(id, archived);
+    }
+
+    private void assertReferenced(String id, String revision) throws Exception {
+        mvc.perform(admin(delete(BASE + "/" + id).param("revision", revision), ""))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0030107"));
+    }
+
+    @Test
+    void deletesOnlyUnusedResourceMetadataEvenWhenTheLatestSpkIsMissing() throws Exception {
+        jdbc.update("""
+            INSERT INTO spk_artifacts(id, package_id, version, arch, display_name, sha256, size_bytes, state, created_at)
+            VALUES ('preserved', 'example', '1.0-1', 'x86_64', 'Example', ?, 32, 'PUBLISHED', '2026-03-03T00:00:00Z')
+            """,
+            "a".repeat(64));
+        jdbc.update("""
+            INSERT INTO spk_upstream_resource_revisions
+                (id, resource_id, revision, name, type, location_json, archived, updated_at)
+            VALUES ('first', 'saved', 1, 'Old', 'UPLOAD', '{"artifactId":"preserved"}', 0, 1),
+                   ('latest', 'saved', 2, 'New', 'UPLOAD', '{"artifactId":"missing"}', 0, 2)
+            """);
+        String path = BASE + "/saved";
+        mvc.perform(delete(path)
+                .param("revision", "latest")
+                .with(user("viewer").roles("USER"))
+                .with(csrf())).andExpect(status().isForbidden());
+        mvc.perform(delete(path)
+                .param("revision", "latest")
+                .with(user("admin").roles("ADMIN"))).andExpect(status().isForbidden());
+        mvc.perform(admin(delete(path), "")).andExpect(status().isBadRequest());
+        mvc.perform(admin(delete(path).param("revision", " "), "")).andExpect(status().isBadRequest());
+        mvc.perform(admin(delete(path).param("revision", "first"), ""))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.errorCode").value("0030072"));
+        String count =
+            "SELECT count(*) FROM spk_upstream_resource_revisions WHERE resource_id = 'saved'";
+        assertEquals(2, jdbc.queryForObject(count, Integer.class));
+        mvc.perform(admin(delete(path).param("revision", "latest"), ""))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value("0"));
+        assertEquals(0, jdbc.queryForObject(count, Integer.class));
+        assertEquals("PUBLISHED",
+            jdbc.queryForObject("SELECT state FROM spk_artifacts WHERE id = 'preserved'",
+                String.class));
+        mvc.perform(admin(delete(path).param("revision", "latest"), ""))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.errorCode").value("0030073"));
+    }
+
+    @Test
+    @Transactional
+    void checksNestedRevisionPinsWithoutMatchingUnrelatedIds() throws Exception {
+        jdbc.update("""
+            INSERT INTO spk_upstream_resource_revisions
+                (id, resource_id, revision, name, type, location_json, archived, updated_at)
+            VALUES ('old-pin', 'nested', 1, 'Archive', 'ARCHIVE', '{}', 0, 1),
+                   ('new-pin', 'nested', 2, 'Archive', 'ARCHIVE', '{}', 0, 2)
+            """);
+        jdbc.update("""
+            INSERT INTO upstream_projects(id, name, repository, source, ref_name, fallback_branch)
+            VALUES ('nested-project', 'Nested project', '', 'WORKSPACE', '', '')
+            """);
+        jdbc.update("""
+            INSERT INTO upstream_workflows(project_id, scheduled, revision, steps_json)
+            VALUES ('nested-project', 0, 'revision',
+                    '[{"call":{"steps":[{"settings":{"resource":{"revisionId":"old-pin"}}}]}}]')
+            """);
+        assertReferenced("nested", "new-pin");
+        jdbc.update("""
+            UPDATE upstream_workflows SET steps_json = '[{"id":"nested","name":"old-pin"}]'
+            WHERE project_id = 'nested-project'
+            """);
+        mvc.perform(admin(delete(BASE + "/nested").param("revision", "new-pin"), "")).andExpect(status().isOk());
+    }
+
+    @Test
+    void deletesUnusedArchivedResourceOnlyWithTheArchiveRevision() throws Exception {
+        JsonNode resource = response(admin(post(BASE),
+                """
+                {"name":"Unused","type":"ARCHIVE","location":{"url":"https://example.test/a.tgz","sha256":"%s"}}
+                """.formatted("b".repeat(64))));
+        String path = BASE + "/" + resource.path("id").asText();
+        String revision = resource.path("revisionId").asText();
+        mvc.perform(admin(post(path + "/archive").param("revision", revision), "")).andExpect(status().isOk());
+        mvc.perform(admin(delete(path).param("revision", revision), "")).andExpect(status().isConflict());
+        String archived = response(get(BASE)
+                .with(user("admin").roles("ADMIN"))
+                .param("archived", "true")
+                .param("keyword", "Unused"))
+            .path("items")
+            .get(0)
+            .path("revisionId")
+            .asText();
+        mvc.perform(admin(delete(path).param("revision", archived), "")).andExpect(status().isOk());
     }
 
     @Test
@@ -171,8 +276,7 @@ class UpstreamResourceFlowTest {
                 .asText());
         child.put("parentId", saved.path("id").asText());
         mvc.perform(admin(post(api), child.toString())).andExpect(status().isBadRequest());
-        mvc.perform(admin(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(api + "/" + parent),
-                "")).andExpect(status().isConflict());
+        mvc.perform(admin(delete(api + "/" + parent), "")).andExpect(status().isConflict());
     }
 
     @Test

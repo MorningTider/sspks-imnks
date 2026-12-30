@@ -77,6 +77,17 @@ public final class SigningDto {
         boolean sourceBlocked,
         String certificateStatus) {}
 
+    /**
+     * 按精确套件 ID 汇总符合筛选条件的制品。版本数去重，签名计数包含每个架构的制品。
+     */
+    public record PackageSummary(String packageId,
+        String latestVersion,
+        int versionCount,
+        long unsignedCount,
+        long invalidCount,
+        long revokedCount,
+        long validCount) {}
+
     /** 后台分页清单。 */
     public record Page(List<Artifact> items, long total, int page, int size) {}
 

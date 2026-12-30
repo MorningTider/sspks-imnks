@@ -9,11 +9,16 @@ import {
 import { formatDateTime } from "../utils/dateTime";
 import AdminPagination from "./AdminPagination.vue";
 
-const props = defineProps<{ picker?: boolean; refresh?: number }>();
+const props = defineProps<{
+    picker?: boolean;
+    refresh?: number;
+    changing?: boolean;
+}>();
 const emit = defineEmits<{
     select: [resource: UpstreamResource];
     edit: [resource: UpstreamResource];
     archive: [resource: UpstreamResource];
+    remove: [resource: UpstreamResource];
 }>();
 const items = ref<UpstreamResource[]>([]);
 const keyword = ref("");
@@ -42,6 +47,9 @@ async function load(requested: number) {
             applied.value.archived,
         );
         if (version !== loadingVersion || !result) return;
+        const lastPage = Math.max(1, Math.ceil(result.total / result.pageSize));
+        if (result.page > lastPage && requested > lastPage)
+            return load(lastPage);
         items.value = result.items;
         total.value = result.total;
         page.value = result.page;
@@ -107,7 +115,7 @@ watch(
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-else-if="busy && !items.length">正在读取上游资源…</p>
     <p v-else-if="!items.length">没有符合条件的资源。</p>
-    <div v-if="items.length" class="resource-table">
+    <div v-if="items.length" class="config-table schedule-table resource-table">
         <table>
             <thead>
                 <tr>
@@ -122,12 +130,14 @@ watch(
             <tbody>
                 <tr v-for="item of items" :key="item.id">
                     <th scope="row">{{ item.name }}</th>
-                    <td>{{ upstreamResourceTypes[item.type] }}</td>
-                    <td class="resource-location">
+                    <td data-label="类型">
+                        {{ upstreamResourceTypes[item.type] }}
+                    </td>
+                    <td data-label="取件位置">
                         {{ upstreamResourceAddress(item) }}
                     </td>
-                    <td>第 {{ item.revision }} 版</td>
-                    <td v-if="!picker">
+                    <td data-label="当前修订">第 {{ item.revision }} 版</td>
+                    <td v-if="!picker" data-label="更新时间">
                         <time>{{ formatDateTime(item.updatedAt) }}</time>
                     </td>
                     <td>
@@ -135,30 +145,40 @@ watch(
                             v-if="picker"
                             type="button"
                             class="secondary"
+                            :disabled="busy"
                             @click="emit('select', item)"
                         >
                             选择
                         </button>
-                        <div
-                            v-else-if="!item.archived"
-                            class="resource-actions"
-                        >
+                        <div v-else class="table-actions">
+                            <span v-if="item.archived">已归档</span>
+                            <template v-else>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy || changing"
+                                    @click="emit('edit', item)"
+                                >
+                                    编辑
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy || changing"
+                                    @click="emit('archive', item)"
+                                >
+                                    归档
+                                </button>
+                            </template>
                             <button
                                 type="button"
-                                class="secondary"
-                                @click="emit('edit', item)"
+                                class="secondary danger-action"
+                                :disabled="busy || changing"
+                                @click="emit('remove', item)"
                             >
-                                编辑
-                            </button>
-                            <button
-                                type="button"
-                                class="secondary"
-                                @click="emit('archive', item)"
-                            >
-                                归档
+                                删除
                             </button>
                         </div>
-                        <span v-else>已归档</span>
                     </td>
                 </tr>
             </tbody>
@@ -176,16 +196,16 @@ watch(
 </template>
 
 <style scoped>
-.resource-table {
-    overflow-x: auto;
-    margin-top: 1rem;
+.table-actions {
+    align-items: center;
 }
-.resource-location {
-    min-width: 12rem;
-    overflow-wrap: anywhere;
-}
-.resource-actions {
-    display: flex;
-    gap: 0.5rem;
+@container (min-width: 48.01rem) {
+    .resource-table :is(td, th):is(:last-child, :nth-child(4)) {
+        white-space: nowrap;
+        width: 1%;
+    }
+    .table-actions {
+        flex-wrap: nowrap;
+    }
 }
 </style>

@@ -1,3 +1,4 @@
+import type { ListPage } from "../utils/adminPage";
 import { request } from "./request";
 
 export type CertificateState = "ACTIVE" | "RETIRED" | "REVOKED";
@@ -54,6 +55,15 @@ export interface ArtifactSignature {
     integrity: "MATCH" | "MISMATCH" | "UNKNOWN";
     canSign: boolean;
     sourceBlocked: boolean;
+}
+export interface SignaturePackage {
+    packageId: string;
+    latestVersion: string;
+    versionCount: number;
+    unsignedCount: number;
+    invalidCount: number;
+    revokedCount: number;
+    validCount: number;
 }
 interface ArtifactPage {
     items: ArtifactSignature[];
@@ -114,6 +124,28 @@ export async function signaturePage(page: number, status: SignatureFilter) {
     });
     const result = await call<ArtifactPage>("/artifacts?" + query);
     return { ...result, pageSize: result.size };
+}
+export async function signatureRecords(
+    page: number,
+    status: SignatureFilter,
+    packageId: string,
+) {
+    const query = new URLSearchParams({
+        status,
+        page: String(page),
+        size: "20",
+    });
+    if (!packageId) {
+        const groups = await call<ListPage<SignaturePackage>>(
+            "/packages?" + query,
+        );
+        return { ...groups, kind: "packages" as const };
+    }
+    query.set("packageId", packageId);
+    const versions = await call<ListPage<ArtifactSignature>>(
+        "/packages/versions?" + query,
+    );
+    return { ...versions, kind: "versions" as const };
 }
 export const signatureRecord = (id: string) =>
     call<ArtifactSignature>(artifact(id));

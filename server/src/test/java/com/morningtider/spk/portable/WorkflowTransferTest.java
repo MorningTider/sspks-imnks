@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -371,6 +372,11 @@ class WorkflowTransferTest {
                 .literal()
                 .asText());
         assertNull(workflow.configuration(target).revision());
+        mvc.perform(delete("/api/admin/upstream/resources/{id}",
+                right.path("id").asText())
+                .param("revision", right.path("revisionId").asText())
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())).andExpect(status().isConflict());
     }
 
     @Test

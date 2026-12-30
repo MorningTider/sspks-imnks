@@ -116,6 +116,14 @@ public interface SigningMapper {
     List<SigningItemDo> items();
 
     /**
+     * 按完整套件标识读取可管理的各架构制品。
+     *
+     * @param packageId 完整套件标识
+     * @return 制品及最新签名列表
+     */
+    List<SigningItemDo> packageItems(@Param("packageId") String packageId);
+
+    /**
      * 在活动证书及制品均未变化时写入新签名。
      *
      * @param item 制品与待签清单字段

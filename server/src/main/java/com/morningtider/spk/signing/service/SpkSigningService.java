@@ -2,10 +2,12 @@ package com.morningtider.spk.signing.service;
 
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.signing.dto.SigningDto.Artifact;
 import com.morningtider.spk.signing.dto.SigningDto.CertificateFile;
 import com.morningtider.spk.signing.dto.SigningDto.Detached;
 import com.morningtider.spk.signing.dto.SigningDto.Overview;
+import com.morningtider.spk.signing.dto.SigningDto.PackageSummary;
 import com.morningtider.spk.signing.dto.SigningDto.Page;
 
 /**
@@ -109,6 +111,30 @@ public interface SpkSigningService {
      * @return 公开证书及指纹
      */
     CertificateFile certificate(String id);
+
+    /**
+     * 按签名状态筛选，再按套件标识分组分页。
+     *
+     * @param status 签名状态筛选条件
+     * @param page 页码，从一开始
+     * @param size 每页套件数
+     * @return 最近入库优先的套件签名摘要
+     */
+    ListPage<PackageSummary> packages(String status, int page, int size);
+
+    /**
+     * 读取单个套件各版本及架构的签名记录，不读取 SPK 文件。
+     *
+     * @param packageId 完整套件标识
+     * @param status 签名状态筛选条件
+     * @param page 页码，从一开始
+     * @param size 每页制品数
+     * @return 按版本从新到旧排列的制品签名记录
+     */
+    ListPage<Artifact> versions(String packageId,
+        String status,
+        int page,
+        int size);
 
     /**
      * 按管理范围内当前签名筛选制品。

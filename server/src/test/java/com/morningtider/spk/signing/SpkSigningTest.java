@@ -154,6 +154,88 @@ class SpkSigningTest {
     }
 
     @Test
+    void packagesFilterBeforePagingAndRetainEachArchitecture() throws Exception {
+        String groups = ROOT + "/packages";
+        String versions = groups + "/versions";
+        SpkArtifactDto older = fixture("1.2-9");
+        SpkArtifactDto newer = fixture("1.2-10");
+        SpkArtifactDto arm = fixture("arm");
+        SpkArtifactDto other = fixture("3.0-1");
+        SpkArtifactDto hidden = fixture("10.0-1");
+        mutate("UPDATE spk_artifacts SET created_at='2026-04-01' WHERE id=?",
+            older.getId());
+        mutate("UPDATE spk_artifacts SET version='1.2-9',arch='armv8' WHERE id=?",
+            arm.getId());
+        mutate("UPDATE spk_artifacts SET package_id='Sample',created_at='2026-02-01' WHERE id=?",
+            other.getId());
+        mutate("UPDATE spk_artifacts SET state='ARCHIVED' WHERE id=?",
+            hidden.getId());
+        signing.initialize("admin",
+            true,
+            true,
+            signing.overview().preflight().reviewId());
+        signing.signOnIngest(newer);
+
+        JsonNode first = request(get(groups + "?size=1"), null, 200);
+        assertEquals(2, first.path("total").asInt());
+        JsonNode group = first.at("/items/0");
+        assertEquals("sample", group.path("packageId").asText());
+        assertEquals("1.2-10", group.path("latestVersion").asText());
+        assertEquals(2, group.path("versionCount").asInt());
+        assertEquals(2, group.path("unsignedCount").asInt());
+        assertEquals(1, group.path("validCount").asInt());
+        assertFalse(group.has("artifactId"));
+        assertEquals("Sample",
+            request(get(groups + "?size=1&page=2"), null, 200)
+                .at("/items/0/packageId")
+                .asText());
+        JsonNode filtered = request(get(groups + "?status=UNSIGNED"),
+            null,
+            200).at("/items/0");
+        assertEquals("1.2-9", filtered.path("latestVersion").asText());
+        assertEquals(1, filtered.path("versionCount").asInt());
+        assertEquals(2, filtered.path("unsignedCount").asInt());
+        assertEquals(0, filtered.path("validCount").intValue());
+        assertEquals(0,
+            request(get(groups + "?status=INVALID"), null, 200)
+                .path("items")
+                .size());
+
+        JsonNode list = request(get(versions + "?packageId=sample&size=1"),
+            null,
+            200);
+        assertEquals(3, list.path("total").asInt());
+        assertEquals(newer.getId(), list.at("/items/0/artifactId").asText());
+        assertEquals("UNKNOWN", list.at("/items/0/integrity").asText());
+        JsonNode last = request(get(versions + "?packageId=sample&status=UNSIGNED&size=1&page=7"),
+            null,
+            200);
+        assertEquals(2, last.path("page").asInt());
+        assertEquals(arm.getId(), last.at("/items/0/artifactId").asText());
+        assertEquals(0,
+            request(get(versions + "?packageId=unknown"), null, 200)
+                .path("items")
+                .size());
+        assertEquals(4,
+            request(get(ROOT + "/artifacts"), null, 200)
+                .path("total")
+                .asInt());
+        request(get(versions + "?packageId="), null, 400);
+        request(get(groups + "?status=OTHER"), null, 400);
+        request(get(groups + "?size=101"), null, 400);
+        for (String route : List.of(groups, versions + "?packageId=sample")) {
+            assertEquals(401,
+                mvc.perform(get(route)).andReturn().getResponse().getStatus());
+            assertEquals(403,
+                mvc
+                    .perform(get(route).with(user("viewer").roles("USER")))
+                    .andReturn()
+                    .getResponse()
+                    .getStatus());
+        }
+    }
+
+    @Test
     void defaultOffAndCredentialProtection() throws Exception {
         SpkArtifactDto original = fixture("1");
         assertFalse(signing.enabled());

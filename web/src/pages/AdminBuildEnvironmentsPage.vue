@@ -546,31 +546,43 @@ onMounted(load);
                             :key="entry.revisionId + '/' + entry.position"
                         >
                             <th scope="row">
-                                <button
+                                <div
                                     v-if="entry.projectId"
-                                    type="button"
-                                    class="secondary"
-                                    @click="openProject(entry.projectId)"
+                                    class="lock-project"
                                 >
-                                    {{ entry.projectName || entry.projectId }} ·
-                                    查看任务
-                                </button>
-                                <small v-if="entry.workDirectory">{{
-                                    entry.workDirectory
-                                }}</small>
-                                {{ entry.name
-                                }}<small :title="entry.revisionId">{{
-                                    entry.revisionId.slice(0, 12)
-                                }}</small>
+                                    <strong>{{
+                                        entry.projectName || entry.projectId
+                                    }}</strong>
+                                    <button
+                                        type="button"
+                                        class="secondary"
+                                        :aria-label="`查看${entry.projectName || entry.projectId}的构建任务`"
+                                        @click="openProject(entry.projectId)"
+                                    >
+                                        查看任务
+                                    </button>
+                                </div>
+                                {{ entry.name }}
+                                <small
+                                    v-if="
+                                        entry.workDirectory &&
+                                        entry.workDirectory !== '.'
+                                    "
+                                    >{{ entry.workDirectory }}</small
+                                >
+                                <small :title="entry.revisionId"
+                                    >修订
+                                    {{ entry.revisionId.slice(0, 12) }}</small
+                                >
                             </th>
-                            <td>
+                            <td data-label="来源 / 环境">
                                 {{ lockSource(entry.template) }}
                                 <small
                                     >{{ toolchainLabel(entry.template) }} ·
                                     {{ entry.lock.split(";")[0] }}</small
                                 >
                             </td>
-                            <td>
+                            <td data-label="锁定工具">
                                 <div class="versions">
                                     <code
                                         v-for="version in compactLock(
@@ -583,7 +595,7 @@ onMounted(load);
                                     >
                                 </div>
                             </td>
-                            <td>
+                            <td data-label="执行镜像">
                                 <code>{{ entry.image }}</code>
                             </td>
                         </tr>
@@ -674,30 +686,97 @@ fieldset select {
     border-left: 3px solid #08766e;
 }
 .recent {
+    container-type: inline-size;
     overflow: auto;
     max-height: 56vh;
 }
 .recent table {
+    display: table;
+    overflow: visible;
+    margin: 0;
     width: 100%;
-    min-width: 680px;
     table-layout: fixed;
 }
-.recent th:last-child {
-    width: 40%;
+.recent thead th:first-child {
+    width: 30%;
+}
+.recent thead th:nth-child(2) {
+    width: 20%;
 }
 .recent thead {
     position: sticky;
     top: 0;
+    z-index: 1;
+}
+.recent :is(th, td) {
+    padding-block: 12px;
+    vertical-align: top;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+.recent th[scope="row"] {
+    background: transparent;
+    font-weight: 400;
+}
+.lock-project {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+    color: #19383e;
+}
+.recent .lock-project button {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 12px;
 }
 .recent small {
     display: block;
     font-weight: 400;
+    font-size: 12px;
     margin-top: 4px;
 }
 .versions code {
+    min-width: 0;
+    max-width: 100%;
     color: #145d58;
     background: #e1f1ef;
     padding: 3px 6px;
     border-radius: 4px;
+}
+@container (max-width: 760px) {
+    .recent :is(table, tbody, tr, th, td) {
+        display: block;
+    }
+    .recent thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .recent tr {
+        border: 1px solid #d9e7e6;
+        border-radius: 8px;
+        padding: 12px;
+    }
+    .recent tr + tr {
+        margin-top: 12px;
+    }
+    .recent :is(th, td) {
+        padding: 0;
+        border: 0;
+    }
+    .recent td::before {
+        content: attr(data-label);
+        display: block;
+        margin: 12px 0 4px;
+        color: #4d6269;
+        font-weight: 600;
+    }
+    .recent .lock-project button {
+        min-height: 40px;
+    }
 }
 </style>

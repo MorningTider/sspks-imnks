@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from "vue";
+import { nextTick, onMounted, ref, watch } from "vue";
 import {
-    signaturePage,
+    signatureRecords,
+    type SignaturePackage,
     type ArtifactSignature,
     type SignatureFilter,
 } from "../api/signing";
@@ -19,27 +20,62 @@ const filter = ref<SignatureFilter>("ALL");
 const selected = ref<ArtifactSignature>();
 const open = ref(false);
 const pending = ref(false);
+const packageId = ref("");
+const heading = ref<HTMLElement>();
+const backButton = ref<HTMLButtonElement>();
+const triggers = ref<HTMLButtonElement[]>([]);
+let packagePage = 1;
 const { data, busy, error, page, pageSize, pageCount, total, load } =
-    useAdminPage((page) => signaturePage(page, filter.value));
+    useAdminPage((page) =>
+        signatureRecords(page, filter.value, packageId.value),
+    );
+
+function statusCounts(row: SignaturePackage) {
+    return {
+        INVALID: row.invalidCount,
+        REVOKED: row.revokedCount,
+        UNSIGNED: row.unsignedCount,
+        VALID: row.validCount,
+    };
+}
 function show(row: ArtifactSignature) {
     selected.value = row;
     open.value = true;
 }
 function first() {
+    packagePage = 1;
     return load(1);
 }
-async function refresh() {
-    await load();
-    if (page.value > pageCount.value) await load(pageCount.value);
+async function openVersions(id: string) {
+    packagePage = page.value;
+    packageId.value = id;
+    const loading = load(1);
+    await nextTick();
+    backButton.value?.focus();
+    await loading;
+}
+async function back() {
+    const id = packageId.value;
+    packageId.value = "";
+    await load(packagePage);
+    await nextTick();
+    const trigger = triggers.value.find((el) => el.dataset.package === id);
+    (trigger ?? heading.value)?.focus();
 }
 onMounted(first);
-watch(() => props.refreshKey, refresh);
+watch(
+    () => props.refreshKey,
+    () => load(),
+);
 </script>
 
 <template>
     <section class="card records">
         <div class="section-head">
-            <h2>制品签名记录</h2>
+            <h2 ref="heading" tabindex="-1">制品签名记录</h2>
+            <span v-if="data && !busy && !error" class="record-count"
+                >{{ total }} {{ packageId ? "个安装包" : "个套件" }}</span
+            >
             <label
                 >签名状态<select
                     v-model="filter"
@@ -57,8 +93,22 @@ watch(() => props.refreshKey, refresh);
                 </select></label
             >
         </div>
-        <p>
-            此列表核对签名记录与库内摘要。选择「查看与处理」后可读取实际文件，核验完整性并处理历史包。
+        <div v-if="packageId" class="selection">
+            <button
+                type="button"
+                class="secondary"
+                ref="backButton"
+                @click="back"
+            >
+                返回套件列表
+            </button>
+            <strong>{{ packageId }}</strong>
+        </div>
+        <p v-if="packageId">
+            每个架构的安装包单独签名。选择「查看与处理」可核验实际文件并处理历史包。
+        </p>
+        <p v-else>
+            版本数按版本号去重，签名状态按安装包计数。筛选后仅统计符合条件的记录。
         </p>
         <p v-if="busy" role="status">正在读取记录…</p>
         <p v-else-if="error" role="alert" class="error">
@@ -66,29 +116,100 @@ watch(() => props.refreshKey, refresh);
             <button type="button" class="secondary" @click="first">重试</button>
         </p>
         <p v-else-if="!data?.items.length">没有符合条件的制品。</p>
-        <div v-else class="table-wrap">
-            <table>
+        <div v-else class="package-table-container">
+            <table
+                v-if="data.kind === 'packages'"
+                class="package-table records-table group-table"
+                aria-label="套件签名汇总"
+            >
                 <thead>
                     <tr>
-                        <th>套件 / 版本</th>
-                        <th>签名状态</th>
-                        <th>证书指纹</th>
-                        <th>签发时间</th>
-                        <th>操作</th>
+                        <th scope="col">套件 ID</th>
+                        <th scope="col">
+                            {{ filter === "ALL" ? "最新版本" : "最新匹配版本" }}
+                        </th>
+                        <th scope="col">版本数</th>
+                        <th scope="col">签名状态</th>
+                        <th scope="col">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="group in data.items" :key="group.packageId">
+                        <td data-label="套件 ID">
+                            <strong>{{ group.packageId }}</strong>
+                        </td>
+                        <td
+                            :data-label="
+                                filter === 'ALL' ? '最新版本' : '最新匹配版本'
+                            "
+                        >
+                            {{ group.latestVersion }}
+                        </td>
+                        <td data-label="版本数">{{ group.versionCount }}</td>
+                        <td data-label="签名状态" class="summary">
+                            <div class="badges">
+                                <template
+                                    v-for="(count, status) in statusCounts(
+                                        group,
+                                    )"
+                                    :key="status"
+                                >
+                                    <span
+                                        v-if="count"
+                                        class="package-status"
+                                        :data-signature="status"
+                                        >{{ signatureStates[status] }}
+                                        {{ count }}</span
+                                    >
+                                </template>
+                            </div>
+                        </td>
+                        <td data-label="操作">
+                            <div class="row-actions">
+                                <button
+                                    ref="triggers"
+                                    type="button"
+                                    class="secondary"
+                                    :data-package="group.packageId"
+                                    :aria-label="
+                                        '查看版本 · ' + group.packageId
+                                    "
+                                    @click="openVersions(group.packageId)"
+                                >
+                                    查看版本
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            <table
+                v-else
+                class="package-table records-table"
+                aria-label="各版本签名记录"
+            >
+                <thead>
+                    <tr>
+                        <th scope="col">版本 / 架构</th>
+                        <th scope="col">签名状态</th>
+                        <th scope="col">证书指纹</th>
+                        <th scope="col">签发时间</th>
+                        <th scope="col">操作</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr v-for="row in data.items" :key="row.artifactId">
-                        <th scope="row">
-                            {{ row.packageId }}<br /><small
-                                >{{ row.version }} · {{ row.arch }}</small
+                        <td data-label="版本 / 架构">
+                            <strong>{{ row.version }}</strong>
+                            <small>{{ row.arch }}</small>
+                        </td>
+                        <td data-label="签名状态">
+                            <span
+                                class="package-status"
+                                :data-signature="row.status"
+                                >{{ signatureStates[row.status] }}</span
                             >
-                        </th>
-                        <td>
-                            <strong>{{
-                                signatureStates[row.status]
-                            }}</strong><br />
-                            <small v-if="row.sourceBlocked" class="error"
+                            <small v-if="row.sourceBlocked" class="blocked"
                                 >首次入库来源不符合当前策略，无法补签</small
                             >
                             <small v-if="row.certificateStatus"
@@ -97,29 +218,41 @@ watch(() => props.refreshKey, refresh);
                                 }}</small
                             >
                         </td>
-                        <td>
+                        <td data-label="证书指纹">
                             <code
                                 v-if="row.fingerprint"
                                 :title="row.fingerprint"
                                 >{{ row.fingerprint.slice(0, 12) }}…</code
-                            ><span v-else>—</span>
-                        </td>
-                        <td><PlatformDateTime :value="row.signedAt" /></td>
-                        <td>
-                            <button
-                                type="button"
-                                class="secondary"
-                                @click="show(row)"
                             >
-                                查看与处理
-                            </button>
+                            <span v-else>—</span>
+                        </td>
+                        <td data-label="签发时间" class="signed-at">
+                            <PlatformDateTime :value="row.signedAt" />
+                        </td>
+                        <td data-label="操作">
+                            <div class="row-actions">
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    :aria-label="
+                                        [
+                                            '查看与处理',
+                                            row.version,
+                                            row.arch,
+                                        ].join(' · ')
+                                    "
+                                    @click="show(row)"
+                                >
+                                    查看与处理
+                                </button>
+                            </div>
                         </td>
                     </tr>
                 </tbody>
             </table>
         </div>
         <AdminPagination
-            label="制品签名记录分页"
+            :label="packageId ? '制品签名记录分页' : '签名套件分页'"
             :page="page"
             :page-count="pageCount"
             :page-size="pageSize"
@@ -167,13 +300,60 @@ watch(() => props.refreshKey, refresh);
     width: auto;
     min-width: 8rem;
 }
-.table-wrap {
-    overflow-x: auto;
+
+.selection,
+.badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
 }
-.table-wrap table {
-    min-width: 46rem;
-}
+.record-count,
 .records small {
     color: #526977;
+}
+.records small {
+    display: block;
+}
+.records small.blocked {
+    color: #a12e25;
+}
+.records-table th {
+    width: auto;
+}
+.records-table th:first-child {
+    width: 24%;
+}
+.records-table th:nth-child(2) {
+    width: 20%;
+}
+.records-table th:last-child {
+    width: 12%;
+}
+.group-table th:nth-child(3) {
+    width: 10%;
+}
+.records-table td time,
+.records-table .package-status {
+    white-space: normal;
+}
+.records-table .package-status[data-signature="VALID"] {
+    background: #def2e9;
+    color: #216347;
+}
+.records-table
+    .package-status:is([data-signature="INVALID"], [data-signature="REVOKED"]) {
+    background: #fee9e5;
+    color: #a12e25;
+}
+@container (max-width: 559px) {
+    .records-table :is(.summary, .signed-at) {
+        grid-column: 1 / -1;
+    }
+}
+@container (max-width: 300px) {
+    .records-table tr {
+        grid-template-columns: minmax(0, 1fr);
+    }
 }
 </style>

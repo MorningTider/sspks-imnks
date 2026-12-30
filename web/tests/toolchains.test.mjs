@@ -856,6 +856,40 @@ test("工具锁历史显示项目及其目录，点击查看任务保留项目�
     assert.match(await render(), /全部项目/);
 });
 
+test("版本锁将长项目名与操作分开，根目录不占行，历史步骤仍可读", async (t) => {
+    const projectName = "build".repeat(20);
+    requests(t, [
+        {
+            ...overview,
+            locks: [
+                {
+                    ...overview.locks[0],
+                    projectId: "alpha",
+                    projectName,
+                    workDirectory: ".",
+                },
+                {
+                    ...overview.locks[0],
+                    projectId: null,
+                    projectName: null,
+                    position: 2,
+                    name: "历史脚本",
+                    workDirectory: "src/nested",
+                },
+            ],
+        },
+    ]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    const html = await render();
+    assert.ok(html.includes(`aria-label="查看${projectName}的构建任务"`));
+    assert.match(html, />\s*查看任务\s*<\/button>/);
+    assert.doesNotMatch(html, />\s*\.\s*<\/small>/);
+    assert.match(html, /历史脚本/);
+    assert.match(html, /src\/nested/);
+    assert.equal(html.match(/>\s*查看任务\s*</g)?.length, 1);
+});
+
 test("平台登记工具按目录生成候选，只传递匹配工具的版本要求", async () => {
     const { candidates } = await vite.ssrLoadModule(
         "/src/utils/recipeCandidates.ts",

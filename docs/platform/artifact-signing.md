@@ -28,6 +28,12 @@
 
 主密钥丢失后已启用的校验仍生效，历史签名仍可用公钥验证。新签发会失败。不要生成替代密钥覆盖原文件。按[平台备份与隔离恢复演练](../operations/platform-backup.md#套件签名和恢复)先用原密钥副本完成 `preview` 和 `drill`。恢复生产时暂停写入，核对证书撤销记录，按原权限恢复原文件，或用 `SPK_SIGNING_MASTER_KEY_FILE` 指向数据目录之外的受保护副本，再重启平台。切换整个数据目录时，先给平台和恢复控制台配置目录外的同一份原密钥，避免切换后找不到文件。
 
+## 按套件查看签名记录
+
+在「套件签名 → 制品签名记录」中，每个套件 ID 占一行。选定签名状态后，平台先筛选全部制品，再按套件分组分页。最新版本和版本数只统计匹配项。同一版本的多个架构记作一个版本，各自计入对应的签名状态。
+
+点「查看版本」可按版本从新到旧查看匹配的安装包。核对版本、架构、证书指纹和签发时间后，点对应行的「查看与处理」。文件核验和补签均针对所选安装包，不会同时处理同组的其他版本或架构。
+
 ## 签发、换签和撤销
 
 - 通过文件和发布来源检查的新包在入库时自动签发。签发失败将阻止本次入库。
@@ -74,6 +80,8 @@ java -Dloader.main=com.morningtider.spk.signing.OfflineSignatureVerifier \
 | `POST /rotate`、`POST /revoke` | 按证书 ID 确认轮换或撤销，撤销须填写原因 |
 | `GET /certificates/{id}` | 导出证书和公钥 PEM |
 | `GET /artifacts` | 用 status、page 和 size 过滤签名清单，排除已归档或清理中的包 |
+| `GET /packages` | 用 status 筛选后按完整套件 ID 分组，page 和 size 按套件计数 |
+| `GET /packages/versions` | 用 packageId 和 status 查询单个套件的签名记录，page 和 size 按制品计数 |
 | `GET /artifacts/{id}` | 查询签名及证书状态，文件校验状态为 UNKNOWN |
 | `POST /artifacts/{id}/verify` | 读取真实文件并返回 MATCH 或 MISMATCH 及签名状态 |
 | `POST /artifacts/{id}/sign` | 按活动证书 ID、完整 SHA-256 和确认标志补签或换签 |

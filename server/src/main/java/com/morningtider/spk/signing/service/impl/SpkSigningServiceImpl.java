@@ -7,6 +7,8 @@ import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkArtifactMapper;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.artifact.support.SpkVersion;
+import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.signing.component.ArtifactManifest;
 import com.morningtider.spk.signing.component.SigningKeys;
 import com.morningtider.spk.signing.component.SigningKeys.Generated;
@@ -16,6 +18,7 @@ import com.morningtider.spk.signing.dto.SigningDto.CertificateFile;
 import com.morningtider.spk.signing.dto.SigningDto.Detached;
 import com.morningtider.spk.signing.dto.SigningDto.MasterKeySource;
 import com.morningtider.spk.signing.dto.SigningDto.Overview;
+import com.morningtider.spk.signing.dto.SigningDto.PackageSummary;
 import com.morningtider.spk.signing.dto.SigningDto.Page;
 import com.morningtider.spk.signing.dto.SigningDto.Preflight;
 import com.morningtider.spk.signing.entity.SigningCertificateDo;
@@ -33,7 +36,10 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -420,11 +426,92 @@ public class SpkSigningServiceImpl implements SpkSigningService {
 
     @Override
     @Transactional(readOnly = true)
-    public Page artifacts(String filter, int page, int size) {
+    public ListPage<PackageSummary> packages(String filter,
+        int page,
+        int size) {
+        validatePage(filter, page, size);
+        Catalog catalog = new Catalog();
+        Map<String, PackageTotals> groups = new LinkedHashMap<>();
+        for (SigningItemDo row : records.items()) {
+            String status = catalog.statusOf(row);
+            if ("ALL".equals(filter) || filter.equals(status)) {
+                groups
+                    .computeIfAbsent(row.packageId(), id -> new PackageTotals())
+                    .add(row.version(), status);
+            }
+        }
+        return ListPage.read(page, size, groups.size(), (offset, limit) ->
+            groups
+                .entrySet()
+                .stream()
+                .skip(offset)
+                .limit(limit)
+                .map(entry -> entry.getValue().summary(entry.getKey()))
+                .toList());
+    }
+
+    private static final class PackageTotals {
+
+        private final Set<String> versions = new HashSet<>();
+        private final Map<String, Long> counts = new HashMap<>();
+        private String latest;
+
+        private void add(String version, String status) {
+            if (versions.add(version) &&
+                (latest == null || SpkVersion.newestFirst(version, latest) < 0)) {
+                latest = version;
+            }
+            counts.merge(status, 1L, Long::sum);
+        }
+
+        private PackageSummary summary(String id) {
+            return new PackageSummary(id,
+                latest,
+                versions.size(),
+                counts.getOrDefault("UNSIGNED", 0L),
+                counts.getOrDefault("INVALID", 0L),
+                counts.getOrDefault("REVOKED", 0L),
+                counts.getOrDefault("VALID", 0L));
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ListPage<Artifact> versions(String packageId,
+        String filter,
+        int page,
+        int size) {
+        validatePage(filter, page, size);
+        if (packageId == null || packageId.isBlank()) throw new SigningException(SigningErrorCode.PAGE);
+        Catalog catalog = new Catalog();
+        List<SigningItemDo> matches = records
+            .packageItems(packageId)
+            .stream()
+            .filter(row ->
+                    "ALL".equals(filter) || filter.equals(catalog.statusOf(row)))
+            .sorted(Comparator.comparing(SigningItemDo::version,
+                    SpkVersion::newestFirst))
+            .toList();
+        return ListPage.read(page, size, matches.size(), (offset, limit) ->
+            matches
+                .stream()
+                .skip(offset)
+                .limit(limit)
+                .map(row -> catalog.describe(row, "UNKNOWN"))
+                .toList());
+    }
+
+    private static void validatePage(String filter, int page, int size) {
         if (page < 1 ||
             size < 1 ||
             size > 100 ||
             !Set.of("ALL", "UNSIGNED", "VALID", "REVOKED", "INVALID").contains(filter)) throw new SigningException(SigningErrorCode.PAGE);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page artifacts(String filter, int page, int size) {
+        validatePage(filter, page, size);
         Catalog catalog = new Catalog();
         long total = 0;
         long offset = (page - 1L) * size;

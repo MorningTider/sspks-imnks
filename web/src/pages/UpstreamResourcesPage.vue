@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { listBuildProjects, type BuildProject } from "../api/buildTasks";
+import { requestErrorCode } from "../api/request";
 import {
     archiveUpstreamResource,
+    deleteUpstreamResource,
     saveUpstreamResource,
     upstreamResourceTypes,
     type UpstreamResource,
@@ -23,6 +25,8 @@ const tab = ref<"library" | "git">(props.initialProjectId ? "git" : "library");
 const refresh = ref(0);
 const editor = ref(false);
 const saving = ref(false);
+const changing = ref(false);
+const artifactReady = ref(false);
 const editError = ref("");
 const notice = ref("");
 const error = ref("");
@@ -51,6 +55,11 @@ const artifactId = computed({
         location.value.artifactId = value;
     },
 });
+const canSave = computed(
+    () =>
+        !saving.value &&
+        (type.value !== "UPLOAD" || (artifactId.value && artifactReady.value)),
+);
 
 watch(
     () => props.initialProjectId,
@@ -81,6 +90,7 @@ async function loadGitProjects() {
 }
 
 function edit(resource?: UpstreamResource) {
+    artifactReady.value = false;
     current.value = resource;
     name.value = resource?.name ?? "";
     type.value = resource?.type ?? "SOURCE_ARCHIVE";
@@ -88,7 +98,7 @@ function edit(resource?: UpstreamResource) {
     gitProjectId.value = "";
     editError.value = "";
     editor.value = true;
-    void loadGitProjects();
+    if (gitType.value && !resource) void loadGitProjects();
 }
 
 function addResource() {
@@ -96,8 +106,10 @@ function addResource() {
 }
 
 function resetType() {
+    artifactReady.value = false;
     location.value = {};
     gitProjectId.value = "";
+    if (gitType.value) void loadGitProjects();
 }
 
 function autofillGitProject() {
@@ -111,9 +123,11 @@ function autofillGitProject() {
 }
 
 async function save() {
-    if (saving.value) return;
+    if (!canSave.value) return;
     saving.value = true;
     editError.value = "";
+    error.value = "";
+    notice.value = "";
     try {
         await saveUpstreamResource(
             { name: name.value, type: type.value, location: location.value },
@@ -130,24 +144,45 @@ async function save() {
     }
 }
 
-async function archive(resource: UpstreamResource) {
-    if (
-        !(await confirmAdmin({
-            title: "归档上游资源",
-            message: `归档「${resource.name}」后，节点选择器将隐藏此资源。已保存的流程仍可运行此前绑定的修订。`,
-            confirmLabel: "归档资源",
-        }))
-    )
-        return;
-    error.value = "";
-    notice.value = "";
+function archive(resource: UpstreamResource) {
+    return changeResource(resource, "归档");
+}
+
+function remove(resource: UpstreamResource) {
+    return changeResource(resource, "删除");
+}
+
+async function changeResource(
+    resource: UpstreamResource,
+    action: "归档" | "删除",
+) {
+    if (changing.value) return;
+    changing.value = true;
+    const deleting = action === "删除";
     try {
-        await archiveUpstreamResource(resource);
-        notice.value = "资源已归档。";
+        const confirmed = await confirmAdmin({
+            title: action + "上游资源",
+            message: deleting
+                ? `将永久删除「${resource.name}」及其所有修订，无法恢复。不会删除安装包或归档文件。仍被引用的资源无法删除。`
+                : `归档「${resource.name}」后，节点选择器将隐藏此资源。已保存的流程仍可运行此前绑定的修订。`,
+            confirmLabel: action + "资源",
+        });
+        if (!confirmed) return;
+        error.value = "";
+        notice.value = "";
+        if (deleting) await deleteUpstreamResource(resource);
+        else await archiveUpstreamResource(resource);
+        notice.value = `已${action}资源「${resource.name}」。`;
         refresh.value++;
     } catch (failure) {
         error.value =
-            failure instanceof Error ? failure.message : "归档上游资源失败";
+            failure instanceof Error
+                ? failure.message
+                : action + "上游资源失败";
+        const code = requestErrorCode(failure);
+        if (code === "0030072" || code === "0030073") refresh.value++;
+    } finally {
+        changing.value = false;
     }
 }
 
@@ -183,14 +218,18 @@ function openProjectSection(section: string, projectId: string) {
     <section v-else class="card">
         <div class="section-head">
             <h2>已保存资源</h2>
-            <button type="button" @click="addResource">新建资源</button>
+            <button type="button" :disabled="changing" @click="addResource">
+                新建资源
+            </button>
         </div>
         <p v-if="notice" class="success" role="status">{{ notice }}</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <UpstreamResourceTable
             :refresh="refresh"
+            :changing="changing"
             @edit="edit"
             @archive="archive"
+            @remove="remove"
         />
     </section>
 
@@ -302,17 +341,17 @@ function openProjectSection(section: string, projectId: string) {
                     pattern="[a-fA-F0-9]{64}"
                 />
             </label>
-            <WorkflowSpkInput v-if="type === 'UPLOAD'" v-model="artifactId" />
+            <WorkflowSpkInput
+                v-if="type === 'UPLOAD'"
+                v-model="artifactId"
+                :disabled="saving"
+                @ready="artifactReady = $event"
+            />
             <small v-if="current"
                 >保存会创建新修订。已绑定的节点可以在选择器中切换修订。</small
             >
             <p v-if="editError" class="error" role="alert">{{ editError }}</p>
-            <button
-                type="submit"
-                :disabled="saving || (type === 'UPLOAD' && !artifactId)"
-            >
-                保存资源
-            </button>
+            <button type="submit" :disabled="!canSave">保存资源</button>
         </form>
     </AdminFormDialog>
 </template>

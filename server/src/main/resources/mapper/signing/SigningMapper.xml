@@ -68,9 +68,16 @@
     <select id="item" resultType="com.morningtider.spk.signing.entity.SigningItemDo">
         <include refid="materials"/> WHERE a.id=#{id}
     </select>
-    <select id="items" resultType="com.morningtider.spk.signing.entity.SigningItemDo">
+    <sql id="manageable">
         <include refid="materials"/>
         WHERE a.state NOT IN ('ARCHIVED','PURGING','PURGED','DELETING')
+    </sql>
+    <select id="packageItems" resultType="com.morningtider.spk.signing.entity.SigningItemDo">
+        <include refid="manageable"/> AND a.package_id=#{packageId}
+        ORDER BY a.created_at DESC,a.id
+    </select>
+    <select id="items" resultType="com.morningtider.spk.signing.entity.SigningItemDo">
+        <include refid="manageable"/>
         ORDER BY a.created_at DESC,a.id
     </select>
     <insert id="issue">

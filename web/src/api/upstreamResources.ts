@@ -90,6 +90,14 @@ export function archiveUpstreamResource(resource: UpstreamResource) {
     );
 }
 
+export function deleteUpstreamResource(resource: UpstreamResource) {
+    const query = new URLSearchParams({ revision: resource.revisionId });
+    return request<void>(
+        path + "/" + encodeURIComponent(resource.id) + "?" + query,
+        { method: "DELETE" },
+    );
+}
+
 export function upstreamResourceAddress(resource: UpstreamResource) {
     const location = resource.location;
     if (location.repository) {

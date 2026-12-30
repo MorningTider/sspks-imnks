@@ -386,25 +386,114 @@ test("证书仅可导出对应的公开 PEM，独立证明保持清单 UTF-8 文
             }),
         );
 });
-test("列表按状态分页，详情记录及证明路径编码制品 ID", async (t) => {
-    const calls = api(t, (url) =>
-        url.includes("?") ? { total: 1, items: [row], page: 1, size: 20 } : pem,
-    );
-    const { state, render } = await view("components/SigningArtifactList", {
-        refreshKey: 1,
+const packagesPath = base + "/packages";
+const listPath = "components/SigningArtifactList";
+const group = {
+    packageId: "demo+one",
+    latestVersion: "2.10-1",
+    versionCount: 2,
+    unsignedCount: 3,
+    invalidCount: 0,
+    revokedCount: 0,
+    validCount: 0,
+};
+const pageOf = (items, page = 1, total = items.length) => ({
+    items,
+    page,
+    total,
+    pageSize: 20,
+});
+test("签名记录按套件翻页，查看版本保留筛选，逐个架构处理后返回原页", async (t) => {
+    const records = [
+        { ...row, packageId: group.packageId, version: "2.10-1" },
+        {
+            ...row,
+            packageId: group.packageId,
+            version: "2.10-1",
+            artifactId: "abc",
+            arch: "armv8",
+            sourceBlocked: true,
+        },
+        {
+            ...row,
+            packageId: group.packageId,
+            version: "2.9-1",
+            artifactId: "def",
+        },
+    ];
+    const calls = api(t, (url) => {
+        if (url.startsWith(packagesPath + "/versions?")) return pageOf(records);
+        if (url.startsWith(packagesPath + "?")) return pageOf([group], 2, 21);
+        if (url.includes("?"))
+            return { total: 1, items: [row], page: 1, size: 20 };
+        return pem;
     });
+    const { state, render } = await view(listPath, { refreshKey: 1 });
     state.filter.value = "UNSIGNED";
-    await state.first();
-    assert.match(await render(), /查看与处理/);
+    await state.load(2);
+    const summary = await render();
+    assert.match(summary, /查看版本/);
+    assert.match(summary, /2\.10-1/);
+    assert.match(summary, /未签名\s*3/);
+    assert.doesNotMatch(summary, /签名有效\s*0/);
+    await state.openVersions(group.packageId);
+    const versions = await render();
+    assert.match(versions, /armv8/);
+    assert.match(versions, /来源不符合/);
+    assert.equal(versions.match(/aria-label="查看与处理/g)?.length, 3);
+    state.show(state.data.value.items[1]);
+    assert.equal(state.selected.value.artifactId, "abc");
+    state.open.value = false;
+    await state.back();
+    assert.match(await render(), /查看版本/);
     const client = await vite.ssrLoadModule("/src/api/signing.ts");
+    await client.signaturePage(1, "UNSIGNED");
     await client.exportCertificate(cert.id);
     await client.exportProof(row.artifactId);
     assert.deepEqual(
         calls.map((c) => c.url),
         [
+            packagesPath + "?status=UNSIGNED&page=2&size=20",
+            packagesPath +
+                "/versions?status=UNSIGNED&page=1&size=20&packageId=demo%2Bone",
+            packagesPath + "?status=UNSIGNED&page=2&size=20",
             base + "/artifacts?status=UNSIGNED&page=1&size=20",
             base + "/certificates/cert%2B1",
             artifactPath + "/manifest",
         ],
     );
+});
+test("签名列表空结果和读取失败可重试，旧请求不会覆盖新选择", async (t) => {
+    let respond;
+    t.mock.method(globalThis, "fetch", async (url) => {
+        if (url.includes("status=VALID"))
+            return Response.json({ data: pageOf([]) });
+        if (url.includes("status=INVALID"))
+            return Response.json({ msg: "读取失败" }, { status: 500 });
+        if (url.includes("status=UNSIGNED"))
+            return new Promise((resolve) => {
+                respond = resolve;
+            });
+        return Response.json({
+            data: pageOf([{ ...group, packageId: "another", invalidCount: 2 }]),
+        });
+    });
+    const { state, render } = await view(listPath, { refreshKey: 1 });
+    state.filter.value = "INVALID";
+    await state.first();
+    assert.match(await render(), /读取失败/);
+    state.filter.value = "VALID";
+    await state.first();
+    assert.match(await render(), /没有符合条件/);
+    state.filter.value = "UNSIGNED";
+    const stale = state.first();
+    assert.match(await render(), /正在读取/);
+    state.filter.value = "ALL";
+    await state.first();
+    respond(Response.json({ data: pageOf([group]) }));
+    await stale;
+    const html = await render();
+    assert.match(html, /another/);
+    assert.match(html, /签名无效\s*2/);
+    assert.doesNotMatch(html, /demo\+one/);
 });

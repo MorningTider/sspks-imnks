@@ -17,6 +17,26 @@
         SELECT * FROM spk_upstream_resource_revisions
         WHERE resource_id = #{id} ORDER BY revision DESC LIMIT 1
     </select>
+    <delete id="deleteIfUnused">
+        DELETE FROM spk_upstream_resource_revisions
+        WHERE resource_id = #{id}
+          AND #{revision} = (
+              SELECT r.id FROM spk_upstream_resource_revisions r
+              WHERE r.resource_id = #{id} ORDER BY r.revision DESC LIMIT 1
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM (
+                  SELECT steps_json AS document FROM upstream_workflows
+                  UNION ALL SELECT steps_json FROM upstream_workflow_runs
+                  UNION ALL SELECT workflow_json FROM spk_portable_drafts
+              ) saved CROSS JOIN json_tree(saved.document) pin
+              WHERE pin.path LIKE '%.settings.resource'
+                AND ((pin.key = 'id' AND pin.atom = #{id})
+                  OR (pin.key = 'revisionId' AND pin.atom IN (
+                      SELECT r.id FROM spk_upstream_resource_revisions r WHERE r.resource_id = #{id}
+                  )))
+          )
+    </delete>
     <select id="countCurrent" resultType="long">
         SELECT count(*) FROM spk_upstream_resource_revisions resource
         <include refid="currentFilter"/>

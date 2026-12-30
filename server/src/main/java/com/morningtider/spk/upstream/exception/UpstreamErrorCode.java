@@ -322,6 +322,9 @@ public enum UpstreamErrorCode implements ServiceCode {
     WORKFLOW_VERIFY_TARGET_REQUIRED("0030106",
         HttpStatus.BAD_REQUEST,
         "请在独立的「校验套件」节点选择已同步机型，或明确指定机型和架构"),
+    RESOURCE_IN_USE("0030107",
+        HttpStatus.CONFLICT,
+        "流水线、运行记录或导入草稿仍引用该资源，无法删除。归档可阻止新增绑定并保留原有引用"),
     RESOURCE_NOT_FOUND("0030073",
         HttpStatus.NOT_FOUND,
         "未找到该上游资源或指定修订");
