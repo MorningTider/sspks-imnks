@@ -10,7 +10,6 @@ import com.morningtider.spk.platform.component.DeploymentProxies;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import java.net.Proxy;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +25,15 @@ public class MirrorCatalog {
     private static final String DEPLOYED = "@deployed:";
 
     /** 一次读取绑定到同一地址、下载域名和授权修订。 */
-    public record Endpoint(String host, String cdn, long revision) {
+    public record Endpoint(String host,
+        String cdn,
+        long revision,
+        List<Endpoint> fallbacks) {
+        /** 单站探测和平台动态登记的来源不继承备用授权。 */
+        public Endpoint(String host, String cdn, long revision) {
+            this(host, cdn, revision, List.of());
+        }
+
         /** 页面登记的站点仅可直连公网。 */
         public boolean managed() {
             return revision > 0;
@@ -44,28 +51,12 @@ public class MirrorCatalog {
     @Resource
     private ToolchainOriginMapper mapper;
 
-    @Value("${SPK_TOOLCHAIN_CDN_HOSTS:}")
-    private String downloads;
-
     @Value("${SPK_TOOLCHAIN_DEFAULT_SOURCE:}")
     private String initial;
 
-    private final Map<String, String> cdns = new HashMap<>();
-
-    /** 下载配置文件时允许的精确 HTTPS 域名，每个镜像站至多一个。 */
     @PostConstruct
     void configure() {
         if (initial != null && initial.startsWith(MANAGED)) throw new IllegalArgumentException("SPK_TOOLCHAIN_DEFAULT_SOURCE");
-        for (String pair : downloads.split(",")) {
-            if (pair.isBlank()) continue;
-            String[] item = pair.trim().split("=", 2);
-            if (item.length != 2 ||
-                !approved.mirrors().containsKey(item[0]) ||
-                !item[1].matches("[a-z0-9.-]{1,240}[.][a-z]{2,15}") ||
-                item[1].endsWith(".local") ||
-                item[1].endsWith(".localhost") ||
-                cdns.putIfAbsent(item[0], item[1]) != null) throw new IllegalArgumentException("SPK_TOOLCHAIN_CDN_HOSTS");
-        }
     }
 
     /** 兼容已有的候选主机映射，另列出可在平台维护的站点。 */
@@ -134,7 +125,11 @@ public class MirrorCatalog {
             null,
             0);
         if (selected.startsWith(MANAGED)) return managed(selected.substring(MANAGED.length()));
-        return deployed(selected);
+
+        return new Endpoint(approved.mirror(selected),
+            approved.cdnHost(selected),
+            0,
+            approved.fallbackIds(selected).stream().map(this::deployed).toList());
     }
 
     private Endpoint managed(String id) {
@@ -143,8 +138,21 @@ public class MirrorCatalog {
         return new Endpoint(entry.host(), entry.cdn(), entry.revision());
     }
 
+    // 手动预热只允许使用随部署登记的仓库及下载域名，不继承工作台临时来源。
+    String downloadHost(String host) {
+        return approved
+            .mirrors()
+            .entrySet()
+            .stream()
+            .filter(entry -> entry.getValue().equals(host))
+            .map(entry -> approved.cdnHost(entry.getKey()))
+            .filter(Objects::nonNull)
+            .findFirst()
+            .orElse(null);
+    }
+
     private Endpoint deployed(String id) {
-        return new Endpoint(approved.mirror(id), cdns.get(id), 0);
+        return new Endpoint(approved.mirror(id), approved.cdnHost(id), 0);
     }
 
     /** 切换网络策略前识别需要公网直连的来源。 */
@@ -219,6 +227,11 @@ public class MirrorCatalog {
             rules,
             proxy,
             probe);
+        if (!probe && !endpoint.fallbacks().isEmpty()) return registry.checkSites(endpoint,
+            template,
+            platform,
+            rules,
+            proxy);
         return registry.check(endpoint.host(),
             endpoint.cdn(),
             template,
@@ -235,7 +248,8 @@ public class MirrorCatalog {
         List<ToolRequirement> rules) {
         Endpoint endpoint = current();
         if (!endpoint.host().equals(access.origin()) ||
-            endpoint.revision() != access.revision()) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+            endpoint.revision() != access.revision() ||
+            !Objects.equals(endpoint.fallbacks(), access.fallbacks())) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
         if (endpoint.managed() && access.proxy() != Proxy.NO_PROXY) throw new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT);
         if (platform == null || !platform.matches("linux/(amd64|arm64)")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
         List<Candidate> rows = registry.directory(endpoint,
@@ -253,7 +267,8 @@ public class MirrorCatalog {
         List<ToolRequirement> rules) {
         Endpoint endpoint = current();
         if (!endpoint.host().equals(access.origin()) ||
-            endpoint.revision() != access.revision()) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+            endpoint.revision() != access.revision() ||
+            !Objects.equals(endpoint.fallbacks(), access.fallbacks())) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
         return List.of(check(endpoint,
                 template,
                 platform,

@@ -6,6 +6,7 @@ import com.morningtider.spk.build.component.PublicMirrorSockets;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
+import com.morningtider.spk.platform.component.DeploymentProxies;
 import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -31,9 +32,11 @@ import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /** 只读 OCI 分发接口。使用已登记的站点和固定仓库，查询请求不能附加任意地址。 */
+@Slf4j
 @Component
 public class RegistryIndex {
 
@@ -44,6 +47,9 @@ public class RegistryIndex {
 
     @Resource
     private ObjectMapper mapper;
+
+    @Resource
+    private DeploymentProxies approved;
 
     record Reply(int status, String challenge, String location, byte[] body) {}
 
@@ -91,10 +97,6 @@ public class RegistryIndex {
             this.downloadHost = downloadHost;
         }
 
-        byte[] get(String resource) {
-            return get(resource, false);
-        }
-
         byte[] get(String resource, boolean sample) {
             return ok(read(resource, sample));
         }
@@ -104,13 +106,25 @@ public class RegistryIndex {
             Reply reply = request(url, token, transport, sample);
             if (reply.status() == 401 && token == null) {
                 Matcher realm = REALM.matcher(reply.challenge() == null ? "" : reply.challenge());
-                if (!realm.find() ||
-                    !realm.group(1).startsWith("https://" + host + "/") ||
-                    realm.group(1).contains("..")) throw TrustedToolImages.rejected(401);
+                if (!realm.find() || realm.group(1).contains("..")) throw TrustedToolImages.rejected(401);
+                String issuer = realm.group(1);
+                String extra = transport.managed()
+                    ? null
+                    : approved == null
+                      ? null
+                      : approved.authHost(host);
+                boolean hub =
+                    !transport.managed() &&
+                    host.equals("registry-1.docker.io") &&
+                    issuer.equals("https://auth.docker.io/token");
+                if (!issuer.startsWith("https://" + host + "/") &&
+                    !hub &&
+                    (extra == null ||
+                        !issuer.startsWith("https://" + extra + "/"))) throw TrustedToolImages.rejected(401);
                 String auth =
-                    realm.group(1) +
+                    issuer +
                     "?service=" +
-                    host +
+                    (hub ? "registry.docker.io" : host) +
                     "&scope=repository:" +
                     repository +
                     ":pull";
@@ -119,25 +133,148 @@ public class RegistryIndex {
                     .path("token")
                     .asText(credentials.path("access_token").asText(""));
                 if (token.length() > 16384 ||
-                    !token.matches("[A-Za-z0-9._~+/=-]+")) throw TrustedToolImages.rejected(401);
+                    !token.matches("[A-Za-z0-9._~+/=-]+(?:,[A-Za-z0-9._~+/=-]+)?")) throw TrustedToolImages.rejected(401);
                 reply = request(url, token, transport, sample);
             }
             // 仅允许摘要固定的配置文件或镜像层跳一次指定 CDN。绝不携带仓库令牌。
             if (resource.startsWith("blobs/") &&
                 (reply.status() == 307 || reply.status() == 302)) {
                 String next = reply.location();
-                if (next == null ||
-                    downloadHost == null ||
-                    !next.startsWith("https://" + downloadHost + "/")) throw TrustedToolImages.rejected(307);
+                if (next == null) throw TrustedToolImages.rejected(307);
+                boolean hub =
+                    !transport.managed() &&
+                    host.equals("registry-1.docker.io") &&
+                    (next.startsWith("https://production.cloudflare.docker.com/") ||
+                        next.startsWith("https://production.cloudfront.docker.com/"));
+                boolean mcr =
+                    !transport.managed() &&
+                    host.equals("mcr.microsoft.com") &&
+                    next.matches("https://[a-z0-9-]{1,63}[.]data[.]mcr[.]microsoft[.]com/.*");
+                if (!hub &&
+                    !mcr &&
+                    (downloadHost == null ||
+                        !next.startsWith("https://" + downloadHost + "/"))) throw TrustedToolImages.rejected(307);
                 reply = request(next, null, transport, sample);
             }
             return reply;
         }
     }
 
-    private JsonNode listing(Session session) {
-        JsonNode listing = json(session.get("tags/list"));
-        if (!session.repository.equals(listing.path("name").asText()) ||
+    // 每次读取都从上次成功的站点继续。切换只重试失败的资源，已选定的摘要始终不变。
+    private final class RoutedRead {
+
+        private final List<MirrorCatalog.Endpoint> backups;
+        private final long deadline;
+        private Session session;
+        private int next;
+
+        RoutedRead(Session session, List<MirrorCatalog.Endpoint> backups) {
+            this.session = session;
+            this.backups = backups;
+            this.deadline =
+                session.transport.deadline() + TimeUnit.SECONDS.toNanos(16);
+        }
+
+        Reply read(String resource) {
+            while (true) {
+                try {
+                    Reply reply = session.read(resource, false);
+                    if (reply.status() == 408 ||
+                        reply.status() == 429 ||
+                        reply.status() >= 500) throw TrustedToolImages.rejected(reply.status());
+                    return reply;
+                } catch (BuildException failure) {
+                    if (next >= backups.size() ||
+                        Thread.currentThread().isInterrupted() ||
+                        !TrustedToolImages.transientFailure(failure)) throw failure;
+                    long now = System.nanoTime();
+                    long share = (deadline - now) / (backups.size() - next);
+                    if (share <= 0) throw failure;
+                    MirrorCatalog.Endpoint backup = backups.get(next++);
+                    log.info("镜像站 {} 临时不可用，转到 {}，原因 {}",
+                        session.host,
+                        backup.host(),
+                        failure.getErrorCode());
+                    session = new Session(backup.host(),
+                        session.repository,
+                        new Transport(session.transport.proxy(),
+                            backup.managed(),
+                            now + share),
+                        backup.cdn());
+                }
+            }
+        }
+
+        byte[] get(String resource) {
+            return ok(read(resource));
+        }
+    }
+
+    // 标签只解析一次，按目标架构选择唯一清单，再核对配置中的实际架构。
+    String pinTag(List<MirrorCatalog.Endpoint> sites,
+        String repository,
+        String tag,
+        String platform,
+        Proxy proxy) {
+        MirrorCatalog.Endpoint first = sites.getFirst();
+        RoutedRead reader = new RoutedRead(new Session(first.host(),
+                repository,
+                new Transport(proxy,
+                    first.managed(),
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(12)),
+                first.cdn()),
+            sites.subList(1, sites.size()));
+        try {
+            Reply reply = reader.read("manifests/" + tag);
+            if (reply.status() == 404 || reply.status() == 410) throw new BuildException(BuildErrorCode.BUILD_IMAGE_TAG_MISSING);
+            byte[] body = ok(reply);
+            JsonNode manifest = json(body);
+            String digest = sha256(body);
+            boolean indexed = manifest.has("manifests");
+            if (indexed) {
+                if (manifest.path("schemaVersion").asInt() != 2 ||
+                    !manifest.get("manifests").isArray() ||
+                    manifest.has("layers")) throw invalid();
+                JsonNode match = null;
+                for (JsonNode item : manifest.get("manifests")) {
+                    if (!matchesPlatform(item.path("platform"), platform)) continue;
+                    if (match != null &&
+                        !descriptor(match).equals(descriptor(item))) throw invalid();
+                    match = item;
+                }
+                if (match == null) throw new BuildException(BuildErrorCode.BUILD_IMAGE_PLATFORM_MISSING);
+                digest = descriptor(match);
+                manifest = verified(reader.get("manifests/" + digest), digest);
+            }
+            if (manifest.path("schemaVersion").asInt() != 2 ||
+                manifest.has("manifests") ||
+                !manifest.path("layers").isArray()) throw invalid();
+            for (JsonNode layer : manifest.get("layers")) descriptor(layer);
+            String config = descriptor(manifest.path("config"));
+            JsonNode meta = verified(reader.get("blobs/" + config), config);
+            if (!matchesPlatform(meta, platform)) {
+                if (indexed) throw invalid();
+                throw new BuildException(BuildErrorCode.BUILD_IMAGE_PLATFORM_MISSING);
+            }
+            return digest;
+        } catch (BuildException failure) {
+            if (BuildErrorCode.TOOLCHAIN_DATA.getCode().equals(failure.getErrorCode())) throw new BuildException(BuildErrorCode.BUILD_IMAGE_MANIFEST_INVALID,
+                failure);
+            throw failure;
+        }
+    }
+
+    private static boolean matchesPlatform(JsonNode metadata, String platform) {
+        String variant = metadata.path("variant").asText("");
+        return ("linux".equals(metadata.path("os").asText()) &&
+            platform.equals("linux/" + metadata.path("architecture").asText()) &&
+            (variant.isEmpty() ||
+                ("linux/arm64".equals(platform) && "v8".equals(variant))));
+    }
+
+    private JsonNode listing(RoutedRead route) {
+        JsonNode listing = json(route.get("tags/list"));
+        if (!route.session.repository.equals(listing.path("name").asText()) ||
             !listing.path("tags").isArray() ||
             listing.path("tags").isEmpty()) throw invalid();
         return listing;
@@ -243,10 +380,11 @@ public class RegistryIndex {
         Transport transport = new Transport(query.proxy(),
             endpoint.managed(),
             System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
-        Session session = new Session(endpoint.host(),
-            image.substring("docker.io/".length()),
-            transport,
-            endpoint.cdn());
+        RoutedRead session = new RoutedRead(new Session(endpoint.host(),
+                image.substring("docker.io/".length()),
+                transport,
+                endpoint.cdn()),
+            endpoint.fallbacks());
         List<Tag> sorted = tags(listing(session),
             query.template(),
             query.rules())
@@ -255,7 +393,7 @@ public class RegistryIndex {
         Map<String, List<Candidate>> results = new HashMap<>();
         for (Tag tag : samples(TrustedToolImages.tool(query.template()),
             sorted)) {
-            Reply reply = session.read("manifests/" + tag.name(), false);
+            Reply reply = session.read("manifests/" + tag.name());
             if (reply.status() == 404 || reply.status() == 410) continue;
             JsonNode index = json(ok(reply));
             if (index.path("schemaVersion").asInt() != 2) throw invalid();
@@ -298,6 +436,7 @@ public class RegistryIndex {
             platform,
             rules,
             new Transport(proxy, false),
+            List.of(),
             probe);
     }
 
@@ -315,7 +454,26 @@ public class RegistryIndex {
             platform,
             rules,
             new Transport(proxy, true),
+            List.of(),
             probe);
+    }
+
+    // 只给已部署的主备对切换能力。手动探测始终测试所选站点本身。
+    Result checkSites(MirrorCatalog.Endpoint endpoint,
+        String template,
+        String platform,
+        List<ToolRequirement> rules,
+        Proxy proxy) {
+        return check(endpoint.host(),
+            endpoint.cdn(),
+            template,
+            platform,
+            rules,
+            new Transport(proxy,
+                false,
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(30)),
+            endpoint.fallbacks(),
+            false);
     }
 
     private Result check(String host,
@@ -324,6 +482,7 @@ public class RegistryIndex {
         String platform,
         List<ToolRequirement> rules,
         Transport transport,
+        List<MirrorCatalog.Endpoint> backups,
         boolean probe) {
         boolean tags = false,
             architecture = false,
@@ -332,12 +491,13 @@ public class RegistryIndex {
             String image = TrustedToolImages.repository(template);
             if (image == null || !image.startsWith("docker.io/")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
             String repo = image.substring("docker.io/".length());
-            Session session = new Session(host, repo, transport, downloadHost);
-            JsonNode listing = listing(session);
+            RoutedRead reader = new RoutedRead(new Session(host, repo, transport, downloadHost),
+                backups);
+            JsonNode listing = listing(reader);
             tags = true;
             List<Tag> sorted = tags(listing, template, rules).limit(5).toList();
             for (Tag tag : sorted) {
-                JsonNode index = json(session.get("manifests/" + tag.name()));
+                JsonNode index = json(reader.get("manifests/" + tag.name()));
                 if (index.path("schemaVersion").asInt() != 2 ||
                     !index.path("manifests").isArray()) throw invalid();
                 for (JsonNode child : index.path("manifests")) {
@@ -346,18 +506,19 @@ public class RegistryIndex {
                         !platform.equals("linux/" + target.path("architecture").asText())) continue;
                     architecture = true;
                     String sha = descriptor(child);
-                    JsonNode manifest = verified(session.get("manifests/" + sha),
+                    JsonNode manifest = verified(reader.get("manifests/" + sha),
                         sha);
                     if (manifest.path("schemaVersion").asInt() != 2 ||
                         !manifest.path("layers").isArray() ||
                         manifest.path("layers").isEmpty()) throw invalid();
                     String config = descriptor(manifest.path("config"));
                     digest = true;
-                    JsonNode meta = verified(session.get("blobs/" + config),
+                    JsonNode meta = verified(reader.get("blobs/" + config),
                         config);
                     if (!"linux".equals(meta.path("os").asText()) ||
                         !platform.equals("linux/" + meta.path("architecture").asText())) throw invalid();
-                    if (probe) probeLayer(session, manifest.get("layers"));
+                    if (probe) probeLayer(reader.session,
+                        manifest.get("layers"));
                     return new Result(true,
                         true,
                         true,
@@ -414,9 +575,13 @@ public class RegistryIndex {
     }
 
     private static void verifyDigest(byte[] body, String expected) {
+        if (!expected.equals(sha256(body))) throw invalid();
+    }
+
+    private static String sha256(byte[] body) {
         try {
-            if (!expected.equals("sha256:" +
-                        HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)))) throw invalid();
+            return ("sha256:" +
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)));
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }
@@ -505,6 +670,8 @@ public class RegistryIndex {
             try (InputStream input = connection.getInputStream()) {
                 byte[] body = readResponse(input, transport);
                 if (body.length > LIMIT) throw invalid();
+                String digest = connection.getHeaderField("Docker-Content-Digest");
+                if (digest != null) verifyDigest(body, digest);
                 return new Reply(200, null, null, body);
             }
         } catch (SocketTimeoutException ex) {

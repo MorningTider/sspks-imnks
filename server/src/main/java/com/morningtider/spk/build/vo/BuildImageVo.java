@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.vo;
 
+import com.morningtider.spk.build.component.ImageMirrorRoutes;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import java.util.List;
@@ -37,10 +38,11 @@ public record BuildImageVo(String id,
     public record Settings(Set<String> registries,
         List<BuildImageVo> images,
         boolean offlineEnabled,
-        long maxArchiveBytes) {}
+        long maxArchiveBytes,
+        List<ImageMirrorRoutes.Route> mirrorRoutes) {}
 
     /**
-     * 管理员提交的固定镜像引用。
+     * 管理员提交的版本标签、固定摘要引用或离线镜像 ID。
      */
     public record Request(String image, String targetPlatform) {}
 

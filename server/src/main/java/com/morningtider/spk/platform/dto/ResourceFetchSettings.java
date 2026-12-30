@@ -35,14 +35,24 @@ public record ResourceFetchSettings(@Min(1) @Max(900) Integer timeoutSeconds,
     public record WorkerRoutes(String git,
         String github,
         String dependency,
-        String imageMirror) {}
+        String imageMirror,
+        String catalog) {
+        /** 兼容旧部署的租约，网络配置继续由本地环境提供。 */
+        public WorkerRoutes(String git,
+            String github,
+            String dependency,
+            String imageMirror) {
+            this(git, github, dependency, imageMirror, null);
+        }
+    }
 
     /** 领取时冻结平台出口，旧策略不增加任何字段。 */
     public ResourceFetchSettings routed(WorkerRoutes routes) {
         if (routes.git() == null &&
             routes.github() == null &&
             routes.dependency() == null &&
-            routes.imageMirror() == null) {
+            routes.imageMirror() == null &&
+            routes.catalog() == null) {
             if (network == null) return this;
             routes = null;
         }

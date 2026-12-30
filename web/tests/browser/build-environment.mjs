@@ -30,7 +30,8 @@ const [{ output }] = await build({
                         'import Page from "/src/pages/AdminBuildEnvironmentsPage.vue";',
                         'import Confirm from "/src/components/AdminConfirmDialog.vue";',
                         'import Menu from "/src/components/PlatformSelectMenu.vue";',
-                        "export default {Page,Confirm,Menu};",
+                        'import Fields from "/src/components/ServicePolicyFields.vue";',
+                        "export default {Page,Confirm,Menu,Fields};",
                     ].join("\n");
             },
         },
@@ -54,7 +55,11 @@ async function exercise(page, touch) {
     await page.setContent(`<!doctype html>
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <div id="app"><div class="admin-shell" style="display:block">
-        <main><page></page></main></div><confirm></confirm><popup-menu></popup-menu></div>`);
+        <main><div v-show="!network"><page @navigate="navigate"></page></div>
+        <form v-if="network" @submit.prevent="unexpectedSubmit">
+        <fields v-model="services" section="network"></fields>
+        <button type="button" @click="network=false">返回镜像缓存</button>
+        </form></main></div><confirm></confirm><popup-menu></popup-menu></div>`);
     await page.addStyleTag({ path: resolve(root, "src/style.css") });
     await page.addStyleTag({
         content: output.find((f) => f.fileName.endsWith(".css")).source,
@@ -84,6 +89,35 @@ async function exercise(page, touch) {
             status: "CURRENT",
         };
         window.attempts = [];
+        window.imageRequests = [];
+        window.catalogWrites = [];
+        window.catalog = {
+            managed: true,
+            revision: 1,
+            registries: [
+                "registry.example.com",
+                "docker.io",
+                "primary.example",
+                "backup.example",
+            ],
+            mirrors: [
+                {
+                    id: "edge",
+                    host: "primary.example",
+                    authHost: null,
+                    cdnHost: null,
+                    fallbacks: ["secondary"],
+                },
+                {
+                    id: "secondary",
+                    host: "backup.example",
+                    authHost: null,
+                    cdnHost: null,
+                    fallbacks: ["edge"],
+                },
+            ],
+            proxies: [],
+        };
         let queued = false;
         let settings = {
             revision: 1,
@@ -97,6 +131,31 @@ async function exercise(page, touch) {
             const ok = (data) => Response.json({ data });
             if (url === "/api/public/csrf")
                 return ok({ headerName: "X-Test", token: "csrf" });
+            if (url === "/api/admin/platform/settings/network/catalog") {
+                if (options.method === "PUT") {
+                    if (options.headers.get("X-Test") !== "csrf")
+                        return Response.json(
+                            { msg: "CSRF missing" },
+                            { status: 403 },
+                        );
+                    const draft = JSON.parse(options.body);
+                    window.catalogWrites.push(draft);
+                    if (draft.revision !== window.catalog.revision)
+                        return Response.json(
+                            { msg: "冲突", errorCode: "0040162" },
+                            { status: 409 },
+                        );
+                    window.catalog = { ...draft, revision: draft.revision + 1 };
+                }
+                return ok(window.catalog);
+            }
+            if (url === "/api/admin/platform/settings/services")
+                return ok({
+                    connections: [],
+                    networkChecks: [],
+                    imageMirrors: window.catalog.mirrors.map((m) => m.id),
+                    proxies: window.catalog.proxies.map((p) => p.id),
+                });
             if (url === "/api/admin/platform/settings/automation") {
                 if (options.method === "PUT") {
                     settings = JSON.parse(options.body);
@@ -137,6 +196,16 @@ async function exercise(page, touch) {
                 });
             if (url === toolchains + "/mirrors")
                 return ok({ selected: "@official", mirrors: {}, managed: [] });
+            if (url === "/api/admin/builds/environment")
+                return ok({ executor: "WORKER" });
+            if (
+                [
+                    "/api/admin/builds/workers",
+                    "/api/admin/builds/worker-pools",
+                    "/api/admin/platform/settings/warnings",
+                ].includes(url)
+            )
+                return ok([]);
             if (url === toolchains + "/cache")
                 return ok({
                     entries: 0,
@@ -146,7 +215,43 @@ async function exercise(page, touch) {
                     offlineHours: 2,
                     ttlMinutes: 10,
                 });
+            if (url === "/api/admin/build-images/offline") {
+                const uploaded = options.headers.get("X-Build-Image-Id");
+                window.imageRequests.push({
+                    image: uploaded,
+                    targetPlatform: options.headers.get("X-Build-Platform"),
+                    size: options.body.size,
+                });
+                return ok({
+                    id: "4",
+                    image: uploaded,
+                    state: "QUEUED",
+                    targetPlatform: "linux/arm64",
+                    updatedAt: Date.now(),
+                });
+            }
             if (url === "/api/admin/build-images") {
+                if (options.method === "POST") {
+                    const body = JSON.parse(options.body);
+                    window.imageRequests.push(body);
+                    if (body.image === "team/app:missing")
+                        return Response.json(
+                            { msg: "找不到指定标签", errorCode: "0040151" },
+                            { status: 404 },
+                        );
+                    if (!body.image.includes("@"))
+                        await new Promise(
+                            (resolve) => (window.resume = resolve),
+                        );
+                    return ok({
+                        id: "3",
+                        image: "docker.io/library/alpine@" + image,
+                        targetPlatform: body.targetPlatform,
+                        actualImageId,
+                        state: "SUCCEEDED",
+                        updatedAt: Date.now(),
+                    });
+                }
                 const ready = {
                     id: "1",
                     image:
@@ -155,9 +260,22 @@ async function exercise(page, touch) {
                     actualImageId,
                     targetPlatform: "linux/amd64",
                     state: "SUCCEEDED",
+                    updatedAt: Date.now(),
                 };
                 return ok({
-                    registries: ["registry.example.com"],
+                    registries: window.catalog.registries,
+                    mirrorRoutes: [
+                        {
+                            registry: "docker.io",
+                            hosts: ["primary.example", "backup.example"],
+                        },
+                        {
+                            registry: "backup.example",
+                            hosts: ["backup.example", "primary.example"],
+                        },
+                    ],
+                    offlineEnabled: true,
+                    maxArchiveBytes: 1024 ** 3,
                     images: [ready, { ...ready, id: "2", state: "FAILED" }],
                 });
             }
@@ -300,9 +418,29 @@ async function exercise(page, touch) {
             throw new Error("unexpected request: " + url);
         };
         Vue.createApp({
+            data: () => ({
+                network: false,
+                services: {
+                    httpSeconds: 20,
+                    mcpSeconds: 20,
+                    catalogSeconds: 20,
+                    packageSeconds: 20,
+                    imageMirror: "edge",
+                    disabledHttp: [],
+                },
+            }),
             components: {
                 ...EnvironmentsPage,
                 PopupMenu: EnvironmentsPage.Menu,
+            },
+            methods: {
+                navigate(section) {
+                    window.navigationSection = section;
+                    this.network = true;
+                },
+                unexpectedSubmit() {
+                    throw new Error("目录写入不应提交外层策略");
+                },
             },
         }).mount("#app");
     });
@@ -542,6 +680,196 @@ async function exercise(page, touch) {
         "custom:zig:version",
     );
     await page.getByRole("textbox", { name: "zig 版本要求" }).waitFor();
+    await fits();
+    await click(button("镜像缓存"));
+    await page.getByRole("heading", { name: "手动预热镜像" }).waitFor();
+    await click(
+        page.locator("summary").filter({ hasText: "在哪里配置镜像仓库？" }),
+    );
+    const manage = button("管理仓库与代理");
+    const field = page.getByRole("textbox", { name: /镜像名称和版本标签/ });
+    await field.fill("org/untouched:1.0");
+    await click(manage);
+    const editor = page.getByRole("dialog", { name: "管理仓库与代理" });
+    await click(button("添加预热仓库"));
+    const host = editor.getByRole("textbox", { name: "预热仓库 第 5 项" });
+    await host.fill("new.example:5000");
+    await click(button("添加镜像站"));
+    await editor
+        .getByRole("textbox", { name: "镜像站标识" })
+        .last()
+        .fill("third");
+    await editor
+        .getByRole("textbox", { name: "主机域名" })
+        .last()
+        .fill("third.example");
+    await editor
+        .getByRole("textbox", { name: /匿名认证域名/ })
+        .last()
+        .fill("auth.example");
+    await editor
+        .getByRole("textbox", { name: /下载 CDN/ })
+        .last()
+        .fill("cdn.example");
+    const addFallback = editor
+        .getByRole("button", { name: "添加备用站" })
+        .last();
+    await click(addFallback);
+    const fallback = editor.getByRole("combobox", { name: /备用站/ }).last();
+    await click(fallback);
+    await click(
+        editor
+            .locator("#platform-select-menu")
+            .getByRole("option", { name: "edge · primary.example" }),
+    );
+    await click(addFallback);
+    await click(fallback);
+    await click(
+        editor
+            .locator("#platform-select-menu")
+            .getByRole("option", { name: "secondary · backup.example" }),
+    );
+    await click(editor.getByRole("button", { name: "上移备用站 2" }));
+    await click(editor.getByRole("button", { name: "移除备用站 2" }));
+    await click(addFallback);
+    await fallback.selectOption("edge");
+    await fits();
+    await click(button("保存仓库与代理"));
+    await page.getByText(/已启用仓库.*new\.example:5000/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.catalog.mirrors.at(-1)), {
+        id: "third",
+        host: "third.example",
+        authHost: "auth.example",
+        cdnHost: "cdn.example",
+        fallbacks: ["secondary", "edge"],
+    });
+    assert.equal(await field.inputValue(), "org/untouched:1.0");
+    await fits();
+    await click(button("配置网络"));
+    assert.equal(
+        await page.evaluate(() => window.navigationSection),
+        "network",
+    );
+    const timeout = page.getByRole("spinbutton", { name: "流水线 HTTP" });
+    await timeout.fill("65");
+    const mirror = page.getByRole("combobox", { name: "Docker 镜像拉取" });
+    await mirror.selectOption("third");
+    await click(manage);
+    await click(button("HTTP 代理"));
+    assert.equal(
+        await page.evaluate(() => document.activeElement.textContent.trim()),
+        "HTTP 代理",
+    );
+    await page.evaluate(() => window.catalog.revision++);
+    await click(button("添加代理"));
+    const proxyId = editor.getByRole("textbox", { name: "代理标识" });
+    const proxyUrl = editor.getByRole("textbox", { name: "代理地址" });
+    await proxyId.fill("office");
+    await proxyUrl.fill("http://proxy.example:8080");
+    await click(button("保存仓库与代理"));
+    await editor.getByRole("alert").filter({ hasText: "重新加载" }).waitFor();
+    assert.equal(await proxyId.inputValue(), "office");
+    assert.ok(await button("保存仓库与代理").isDisabled());
+    await click(button("重新加载"));
+    await proxyId.waitFor({ state: "hidden" });
+    await click(button("添加代理"));
+    await proxyId.fill("office");
+    await proxyUrl.fill("http://proxy.example:8080");
+    await fits();
+    await click(button("保存仓库与代理"));
+    await editor.waitFor({ state: "hidden" });
+    await page
+        .getByRole("combobox", { name: "Git 源码" })
+        .selectOption("office");
+    assert.equal(await timeout.inputValue(), "65");
+    assert.equal(await mirror.inputValue(), "third");
+    assert.equal(
+        await page.getByRole("button", { name: /测试连接 ·/ }).count(),
+        6,
+    );
+    await page.evaluate(() => {
+        window.catalog.managed = false;
+        window.catalog.proxies[0].url = "";
+    });
+    await click(manage);
+    await editor.getByText(/配置只读/).waitFor();
+    assert.equal(await proxyUrl.count(), 0);
+    assert.ok(await host.isDisabled());
+    assert.equal(await button("保存仓库与代理").count(), 0);
+    await click(editor.getByRole("button", { name: "关闭" }));
+    assert.equal(await page.evaluate(() => window.catalogWrites.length), 3);
+    await click(button("返回镜像缓存"));
+    await click(button("配置版本目录"));
+    await page
+        .locator("details[open] > summary")
+        .filter({ hasText: "镜像站管理" })
+        .waitFor();
+    assert.equal(
+        await page.evaluate(() => document.activeElement.textContent.trim()),
+        "镜像站管理",
+    );
+    await click(button("镜像缓存"));
+    await click(page.locator("summary").filter({ hasText: "自动故障切换" }));
+    await page
+        .getByText("primary.example → backup.example", { exact: true })
+        .waitFor();
+    await page
+        .getByText("backup.example → primary.example", { exact: true })
+        .waitFor();
+    await fits();
+    const platform = page.getByRole("combobox", { name: "镜像目标平台" });
+    await click(platform);
+    if (touch)
+        await click(
+            page
+                .locator("#platform-select-menu")
+                .getByRole("option", { name: /ARM64/ }),
+        );
+    else {
+        await platform.press("End");
+        await platform.press("Enter");
+    }
+    const input = page.getByRole("textbox", { name: /镜像名称和版本标签/ });
+    await input.fill("team/app:missing");
+    await click(button("预热镜像"));
+    await page
+        .getByRole("alert")
+        .filter({ hasText: "找不到指定标签" })
+        .waitFor();
+    assert.equal(await input.inputValue(), "team/app:missing");
+    await input.fill("alpine:3.21.3");
+    if (touch) await click(button("预热镜像"));
+    else await input.press("Enter");
+    await page.waitForFunction(() => !!window.resume);
+    assert.ok(await button("正在解析…").isDisabled());
+    await input.fill("org/other:v2");
+    await page.evaluate(() => window.resume());
+    const pin = "docker.io/library/alpine@sha256:" + "a".repeat(64);
+    await page.getByRole("status").filter({ hasText: pin }).waitFor();
+    assert.equal(await input.inputValue(), "org/other:v2");
+    await fits();
+    await click(
+        page
+            .getByRole("row")
+            .filter({ hasText: pin })
+            .getByRole("button", { name: "重新准备" }),
+    );
+    const offline = "sha256:" + "d".repeat(64);
+    await page.locator("input[type=file]").setInputFiles({
+        name: "example.tar",
+        mimeType: "application/x-tar",
+        buffer: Buffer.alloc(1024),
+    });
+    await page.getByRole("textbox", { name: "完整镜像 ID" }).fill(offline);
+    await click(button("导入镜像"));
+    await page.getByRole("row").filter({ hasText: offline }).waitFor();
+    const targetPlatform = "linux/arm64";
+    assert.deepEqual(await page.evaluate(() => window.imageRequests), [
+        { image: "team/app:missing", targetPlatform },
+        { image: "alpine:3.21.3", targetPlatform },
+        { image: pin, targetPlatform },
+        { image: offline, targetPlatform, size: 1024 },
+    ]);
     await fits();
     assert.deepEqual(errors, []);
 }

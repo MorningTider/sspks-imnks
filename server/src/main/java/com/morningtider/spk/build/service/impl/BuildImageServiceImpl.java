@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.build.component.BuildAdmission;
 import com.morningtider.spk.build.component.BuildAdmission.Decision;
 import com.morningtider.spk.build.component.BuildImageArchiveStore;
+import com.morningtider.spk.build.component.ImageMirrorRoutes;
 import com.morningtider.spk.build.component.WorkerRoutePolicy;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.entity.BuildImageDo;
@@ -12,22 +13,19 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildImageMapper;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.build.toolchain.ImageTagResolver;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.ResourceFetchService;
 import jakarta.annotation.Resource;
 import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -83,15 +81,15 @@ public class BuildImageServiceImpl implements BuildImageService {
     @Resource
     private BuildImageArchiveStore archives;
 
-    @Value("${SPK_BUILD_IMAGE_REGISTRIES:}")
-    private String configuredRegistries;
+    @Resource
+    private ImageTagResolver tagResolver;
+
+    @Resource
+    private ImageMirrorRoutes mirrorRoutes;
 
     @Override
     public Set<String> registries() {
-        return Arrays.stream(configuredRegistries.split(","))
-            .map(String::trim)
-            .filter(host -> !host.isEmpty())
-            .collect(Collectors.toCollection(TreeSet::new));
+        return mirrorRoutes.registries();
     }
 
     @Override
@@ -106,10 +104,15 @@ public class BuildImageServiceImpl implements BuildImageService {
     @Override
     public BuildImageDto enqueue(String image, String targetPlatform) {
         String reference = image == null ? "" : image.trim();
+        String platform = validateTarget(targetPlatform);
+        // 解析标签期间不占用队列写锁，离线 ID 和已固定的摘要不发起网络请求。
+        if (!reference.contains("@") && !reference.startsWith("sha256:")) {
+            reference = tagResolver.resolve(reference, platform, registries());
+        }
         if (reference.length() > 512 || !allowed(reference)) {
             throw new BuildException(BuildErrorCode.BUILD_IMAGE_REFERENCE_FORBIDDEN);
         }
-        return enqueueAllowed(reference, validateTarget(targetPlatform));
+        return enqueueAllowed(reference, platform);
     }
 
     @Override

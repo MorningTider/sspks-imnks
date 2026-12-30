@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
     readToolchains,
     toolchainOptions,
@@ -33,9 +33,20 @@ const emit = defineEmits<{ navigate: [id: "network"] }>();
 const directory = ref<InstanceType<typeof ToolchainDirectoryPanel>>();
 const origin = ref("");
 const route = ref("");
-function context(source: string, connection: string) {
+let openDirectoryOnLoad = false;
+async function context(source: string, connection: string) {
     origin.value = source;
     route.value = connection;
+    if (openDirectoryOnLoad) {
+        openDirectoryOnLoad = false;
+        // 目录接口返回后，等镜像站表单挂载再展开并聚焦。
+        await nextTick();
+        directory.value?.showSources();
+    }
+}
+function openImageDirectory() {
+    selectPanel("catalog");
+    openDirectoryOnLoad = true;
 }
 function network() {
     emit("navigate", "network");
@@ -63,6 +74,7 @@ function openProject(projectId: string) {
     activePanel.value = "projects";
 }
 function selectPanel(panel: PanelId) {
+    openDirectoryOnLoad = false;
     if (panel === "projects") initialProject.value = "";
     if (activePanel.value === "dependencySources" && panel === "catalog")
         resetPreview();
@@ -300,7 +312,11 @@ onMounted(load);
             section="catalogPolicy"
             @saved="load"
         />
-        <BuildImagesPanel v-else-if="activePanel === 'images'" />
+        <BuildImagesPanel
+            v-else-if="activePanel === 'images'"
+            @directory="openImageDirectory"
+            @network="network"
+        />
         <DependencySourcesPanel
             v-else-if="activePanel === 'dependencySources'"
         />

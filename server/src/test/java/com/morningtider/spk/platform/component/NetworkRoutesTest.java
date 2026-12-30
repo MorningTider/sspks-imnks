@@ -20,6 +20,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.MirrorCatalog;
 import com.morningtider.spk.platform.dto.ResourceFetchSettings;
 import com.morningtider.spk.platform.dto.ServicePolicy;
+import com.morningtider.spk.platform.service.NetworkCatalogService;
 import java.net.Proxy;
 import java.net.URI;
 import java.util.List;
@@ -129,6 +130,10 @@ class NetworkRoutesTest {
         assertEquals(1, invalid.attempts());
         assertFalse(invalid.toString().contains("secret"));
         assertEquals(3, routes.recent().size());
+        NetworkCatalogService catalogs = mock(NetworkCatalogService.class);
+        ReflectionTestUtils.setField(proxies, "catalogs", catalogs);
+        when(catalogs.digest()).thenReturn("a".repeat(64));
+        assertTrue(routes.recent().isEmpty());
         assertThrows(BuildException.class, () ->
             routes.probe(new NetworkRoutes.Test(NetworkRoutes.Kind.git,
                     "https://evil.example")));

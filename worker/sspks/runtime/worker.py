@@ -92,6 +92,7 @@ from sspks.runtime.sspks_transport import (
 from sspks.runtime.sspks_pool import init_manager, init_pool, managed_member, run_pool
 from sspks.runtime.sspks_monitor import PROCESS, LiveResources, host_id, preflight, publish_process, system_name
 from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
+from sspks.sources.sspks_network import NetworkCatalogError
 from sspks.sources.sspks_git_acquire import SourceIntegrityError
 from sspks.sources.sspks_sources import (
     fetch_pinned_source,
@@ -466,7 +467,6 @@ def main(active=None):
 def prewarm_image(image, workspace, policy):
     """An independent image lease shares one time budget across registry attempts."""
     deadline = time.monotonic() + 240
-    token = POLICY.set(policy or {})
     outcome = {"failure": "PULL_TIMEOUT"}
 
     def pull():
@@ -477,14 +477,15 @@ def prewarm_image(image, workspace, policy):
         return outcome
 
     try:
-        result = retry_transient(pull, deadline, lambda text: print(text, flush=True), TimeoutError)
-        if result.get("actualImageId"):
-            remember_origin(image, result["actualImageId"])
-        return result
+        with POLICY.bind(policy):
+            result = retry_transient(pull, deadline, lambda text: print(text, flush=True), TimeoutError)
+            if result.get("actualImageId"):
+                remember_origin(image, result["actualImageId"])
+            return result
+    except NetworkCatalogError:
+        return {"failure": "MIRROR_UNAVAILABLE"}
     except TimeoutError:
         return outcome
-    finally:
-        POLICY.reset(token)
 
 
 def run_image_preparation(password, workspace):
@@ -636,7 +637,6 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
     """Archive this execution for either the local executor or HTTP worker."""
     with gzip.open(workspace / ARCHIVE_LOG_NAME, "wb", compresslevel=3) as stream:
         token = BUILD_TRANSCRIPT.set(BuildTranscript(stream))
-        policy_token = POLICY.set(task.get("resourceFetchSettings") or {})
         source_token = SOURCE.set(task)
         try:
             return build_attempt(workspace, task, pipeline, package_version, fetch_access, lock_fd, package_icon,
@@ -648,7 +648,6 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
             raise
         finally:
             SOURCE.reset(source_token)
-            POLICY.reset(policy_token)
             BUILD_TRANSCRIPT.reset(token)
 
 
@@ -707,7 +706,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     summary_path = workspace / "claimed.log"
     try:
         summary_path.unlink(missing_ok=True)
-        with dependency_routes.bind(dependency_sources) as transfers, managed_attempt(managed_acceptance):
+        with POLICY.bind(task.get("resourceFetchSettings")), dependency_routes.bind(dependency_sources) as transfers, \
+                managed_attempt(managed_acceptance):
             independent = task.get("source") == "WORKSPACE"
             log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
             source_icon = package_icon and not package_icon.startswith(("base64:", "payload:"))
@@ -732,7 +732,8 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     except (OSError, EOFError, ValueError, tarfile.TarError, lzma.LZMAError, zlib.error, subprocess.SubprocessError,
             WorkerApiError) as error:
         stage = phases[-1].split(":")[0]
-        verification_rejected = stage == "claimed" and (managed_acceptance is not None or dependency_sources is not None)
+        verification_rejected = stage == "claimed" and (
+            isinstance(error, NetworkCatalogError) or managed_acceptance is not None or dependency_sources is not None)
         if verification_rejected:
             stage = "prepare-workspace"
             log_stage(stage)
@@ -749,7 +750,9 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
                 (workspace / f"{original}.log").replace(workspace / f"{stage}.log")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
         if verification_rejected:
-            if dependency_sources is not None and isinstance(error, dependency_routes.DependencyArchiveError):
+            if isinstance(error, NetworkCatalogError):
+                diagnostic += " - 无法核验本次任务的网络配置，请检查平台与 Worker 的共享目录和授权。"
+            elif dependency_sources is not None and isinstance(error, dependency_routes.DependencyArchiveError):
                 diagnostic += " - 无法核验依赖源，请检查 Worker 授权清单和代理。"
             else:
                 diagnostic += " - 无法核验平台验收参数，请检查 Worker 基线和审批修订。"

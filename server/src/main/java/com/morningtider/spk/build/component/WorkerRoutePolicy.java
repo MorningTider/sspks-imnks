@@ -14,6 +14,7 @@ import jakarta.annotation.Resource;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,7 +39,8 @@ public class WorkerRoutePolicy {
         return checked(fetch.routed(new WorkerRoutes(null,
                     null,
                     null,
-                    official(image) ? policy.imageMirror() : null)));
+                    official(image) ? policy.imageMirror() : null,
+                    approved.digest())));
     }
 
     /** 使用已冻结的流水线和归档输入决定能否拉取源码、下载依赖或访问 GitHub。 */
@@ -119,7 +121,8 @@ public class WorkerRoutePolicy {
         return checked(fetch.routed(new WorkerRoutes(git ? policy.gitProxy() : null,
                     github ? policy.githubProxy() : null,
                     dependency ? policy.dependencyProxy() : null,
-                    mirror ? policy.imageMirror() : null)));
+                    mirror ? policy.imageMirror() : null,
+                    approved.digest())));
     }
 
     /**
@@ -206,6 +209,7 @@ public class WorkerRoutePolicy {
         WorkerRoutes routes = fetch.network();
         if (routes == null) return fetch;
         try {
+            if (!Objects.equals(routes.catalog(), approved.digest())) throw new BuildException(BuildErrorCode.WORKER_ROUTE_REVOKED);
             approved.resolve(routes.git(), null);
             approved.resolve(routes.github(), null);
             approved.resolve(routes.dependency(), null);

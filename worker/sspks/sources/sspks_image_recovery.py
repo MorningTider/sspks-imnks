@@ -19,7 +19,7 @@ from sspks.sources.sspks_cache import lease
 from sspks.sources.sspks_images import (
     docker_load_archive, import_offline_image, inspect_cached_image, offline_image_root, prepare_image,
 )
-from sspks.sources.sspks_resources import private_directory, resource_cache_root, retry_transient
+from sspks.sources.sspks_resources import allowed_registries, private_directory, resource_cache_root, retry_transient
 
 IMAGE_ID = re.compile(r"sha256:[a-f0-9]{64}")
 _RECOVERY_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, tarfile.TarError, zlib.error, subprocess.SubprocessError)
@@ -50,7 +50,7 @@ def _approved_source(reference, folder, environment):
     if environment.get("SPK_WORKER_REPLAY") or os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() != "true":
         return None
     # Even a previously approved preparation may use only a still-authorized registry.
-    registries = {name.strip() for name in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",")}
+    registries = allowed_registries()
     if IMAGE_ID.fullmatch(reference):
         origin = folder / (reference[7:] + ".origin")
         try:
@@ -101,7 +101,7 @@ def _recover(image, environment, workspace, deadline, log):
 
 def download_candidate(reference, image, environment, workspace, deadline, log):
     """Only a frozen, doubly pinned entry can authorize a first pull without prewarming."""
-    registries = {x.strip() for x in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",")}
+    registries = allowed_registries()
     if (environment.get("SPK_WORKER_REPLAY") or os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() != "true"
             or not IMAGE_ID.fullmatch(image) or not PINNED_IMAGE.fullmatch(reference)
             or reference.partition("/")[0] not in registries):

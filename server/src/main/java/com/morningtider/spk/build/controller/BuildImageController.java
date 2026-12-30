@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.component.BuildImageArchiveStore;
+import com.morningtider.spk.build.component.ImageMirrorRoutes;
 import com.morningtider.spk.build.service.BuildImageLifecycleService;
 import com.morningtider.spk.build.service.BuildImageService;
 import com.morningtider.spk.build.vo.BuildImageLifecycleVo;
@@ -33,6 +34,9 @@ public class BuildImageController {
     private BuildImageArchiveStore archives;
 
     @Resource
+    private ImageMirrorRoutes routes;
+
+    @Resource
     private BuildImageLifecycleService lifecycle;
 
     /** 只读汇总当前、历史与运行中的镜像引用及各主机最新采样。 */
@@ -58,13 +62,14 @@ public class BuildImageController {
         return ResultUtils.success(new BuildImageVo.Settings(images.registries(),
                 images.recent().stream().map(BuildImageVo::from).toList(),
                 archives.enabled(),
-                archives.maxBytes()));
+                archives.maxBytes(),
+                routes.configured()));
     }
 
     /**
      * 将镜像缓存请求加入构建节点队列。
      *
-     * @param request 包含固定摘要的镜像引用
+     * @param request 包含镜像名称及版本标签、固定摘要或离线镜像 ID 的请求
      * @return 保存的任务及当前状态
      */
     @PostMapping

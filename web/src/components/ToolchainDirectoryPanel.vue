@@ -418,7 +418,7 @@ defineExpose({ load, showSources });
                 </p>
                 <p class="muted">
                     检测只下载镜像层样本。要验证 Worker
-                    能否拉取完整镜像，请在「镜像缓存」按目标架构和摘要准备镜像。
+                    能否拉取完整镜像，请在「镜像缓存」选择目标架构，按版本标签或摘要准备镜像。
                 </p>
                 <ToolchainMirrorEditor ref="editor" @saved="saved" />
             </details>

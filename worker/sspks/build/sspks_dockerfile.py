@@ -22,7 +22,8 @@ from sspks.build.sspks_requirements import _manifests
 from sspks.build.sspks_script_tools import compatible
 from sspks.build.sspks_versions import matches
 from sspks.runtime.sspks_core import DependencyArchiveError, worker_target_platform
-from sspks.sources.sspks_images import _mirror_reference
+from sspks.sources.sspks_images import buildkit_reference
+from sspks.sources.sspks_resources import allowed_registries
 
 
 # Only the image token of a simple FROM may change. Reject expansion, redirection and path traversal.
@@ -192,7 +193,7 @@ def _repository(name):
 def _choose(catalog, tool, repository, old, prefix, variant, specs):
     check(all(catalog.get(key) is True for key in ("allowUpgrade", "autoResolve", "trialBuild")),
           f"Dockerfile {tool} upgrade is not authorized.")
-    registries = {s.strip() for s in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",") if s.strip()}
+    registries = allowed_registries()
     check(os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() == "true",
           "Dockerfile registry not authorized by this Worker.")
     choices = {}
@@ -213,7 +214,7 @@ def _overlaps(old, specs):
     return all(compatible(old, spec) is True or matches(old, [spec]) for spec in specs)
 
 
-def _rewrite(text, platform, versions, catalog, log, origins):
+def _rewrite(text, platform, versions, catalog, log, origins, route):
     from sspks.build.sspks_toolchain import DEFINITIONS
 
     check(len(text.encode()) <= _LIMIT, "Dockerfile exceeds the adaptation limit.")
@@ -245,7 +246,7 @@ def _rewrite(text, platform, versions, catalog, log, origins):
         check(pinned != digest, "Dockerfile upgrade must select a new digest.")
         # Match the approved canonical source first. BuildKit then fetches this exact digest
         # through the lease's mirror and its own isolated egress, never a host proxy.
-        routed = _mirror_reference(repository + "@" + pinned).partition("@")[0]
+        routed = route(repository + "@" + pinned).partition("@")[0]
         suffix = ":" + prefix + version + variant + "@" + pinned
         origins[routed + suffix] = repository + suffix
         edits.append((offset, match, routed + suffix))
@@ -259,7 +260,7 @@ def _rewrite(text, platform, versions, catalog, log, origins):
     return "".join(lines)
 
 
-def adapt(task, stage, index, read, environment, log):
+def adapt(task, stage, index, read, environment, log, deadline):
     plan = task.get("environmentPlan") or {}
     catalog = plan.get("catalog") or {}
     if (plan.get("enabled") is not True or catalog.get("adaptDockerfile") is not True
@@ -269,6 +270,10 @@ def adapt(task, stage, index, read, environment, log):
         lines, files, inline = _recipes(stage["command"])
         directory = _path(stage.get("workDirectory") or ".")
         changes, replacements, events, origins = {}, [], [], {}
+
+        @lru_cache(maxsize=128)
+        def route(image):
+            return buildkit_reference(image, deadline)
 
         @lru_cache(maxsize=128)
         def requirements(folder, tool):
@@ -290,7 +295,7 @@ def adapt(task, stage, index, read, environment, log):
             if not source:
                 continue
             new = _rewrite(source, platform, lambda tool: requirements(directory / context, tool),
-                           catalog, events.append, origins)
+                           catalog, events.append, origins, route)
             if source == new:
                 continue
             if name in inline:

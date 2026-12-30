@@ -1,4 +1,5 @@
 """BuildKit source adaptation on real Git objects and disposable checkouts, no registry needed."""
+import hashlib
 from pathlib import Path
 import os
 import subprocess
@@ -12,6 +13,7 @@ from sspks.build.sspks_steps import STEP_EXECUTORS
 from sspks.build.sspks_toolchain import prepare_script_tools
 from sspks.runtime.sspks_core import DependencyArchiveError, INSTALL_DIR
 from sspks.sources.sspks_resources import POLICY
+from sspks.sources.sspks_images import buildkit_reference
 
 
 BASE = "sha256:" + "a" * 64
@@ -22,7 +24,7 @@ NODE = dict(tool="node", version="24.1.2", tag="24.1.2", image="docker.io/librar
 
 
 @patch.dict(os.environ, SPK_WORKER_TARGET_PLATFORM="linux/amd64", SPK_BUILD_IMAGE_REGISTRIES="docker.io",
-            SPK_TOOLCHAIN_PUBLIC_ENABLED="true")
+            SPK_TOOLCHAIN_PUBLIC_ENABLED="true", SPK_TOOLCHAIN_MIRROR_FALLBACKS="")
 class DockerfileAdaptationTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -146,6 +148,53 @@ prepare_step_inputs "$checkout" "$commit" _ _ "" custom . dist "$job"
         self.assertTrue(chosen["_dockerfilePlan"].fingerprint)
         self.stage["command"] = "docker build -f - . <<'END'\nFROM node:22\nEND\n"
         self.assertIn("node:24.1.2@" + NEW, self.prepare()["command"])
+
+    @patch.dict(os.environ, SPK_TOOLCHAIN_MIRRORS="edge=https://mirror.example,backup=https://backup.example",
+                SPK_TOOLCHAIN_MIRROR_FALLBACKS="edge=backup")
+    def test_preflight_selects_matching_spare_for_adapted_bases_only(self):
+        self.addCleanup(POLICY.reset, POLICY.set({"network": {"imageMirror": "edge"}}))
+        body = b'{"schemaVersion":2}'
+        pin = "sha256:" + hashlib.sha256(body).hexdigest()
+        self.catalog["resolved"] = [dict(PYTHON, image="docker.io/library/python@" + pin)]
+        unchanged = f"FROM docker.io/library/debian:12@{OLD} AS other\n"
+        self.pin({"build/api.Dockerfile": unchanged + self.source})
+        commands = []
+        original_run = subprocess.run
+
+        def inspect(command, **opts):
+            if command[0] != "docker":
+                return original_run(command, **opts)
+            self.assertEqual(["docker", "buildx", "imagetools", "inspect", "--raw"], command[:-1])
+            commands.append(command[-1])
+            if len(commands) == 1:
+                return subprocess.CompletedProcess(command, 1, stderr=b"502 Bad Gateway")
+            return subprocess.CompletedProcess(command, 0, stdout=body)
+
+        with patch.object(subprocess, "run", side_effect=inspect):
+            chosen = self.prepare()
+        self.assertEqual(["mirror.example/library/python@" + pin, "backup.example/library/python@" + pin], commands)
+        _, text = chosen["_dockerfilePlan"].files["build/api.Dockerfile"]
+        self.assertEqual(unchanged + f"FROM backup.example/library/python:3.13.2-slim@{pin} AS base\nFROM base AS run\n",
+                         text)
+        self.assertEqual({"backup.example/library/python:3.13.2-slim@" + pin:
+                          "docker.io/library/python:3.13.2-slim@" + pin}, chosen["_dockerfilePlan"].origins)
+
+    @patch.dict(os.environ, SPK_TOOLCHAIN_MIRRORS="edge=https://mirror.example,backup=https://backup.example",
+                SPK_TOOLCHAIN_MIRROR_FALLBACKS="edge=backup")
+    def test_buildkit_probe_rejects_mismatch_or_authorization_and_supports_container_only_buildx(self):
+        self.addCleanup(POLICY.reset, POLICY.set({"network": {"imageMirror": "edge"}}))
+        for reply in (subprocess.CompletedProcess([], 0, stdout=b"wrong digest"),
+                      subprocess.CompletedProcess([], 1, stderr=b"401 unauthorized"),
+                      subprocess.CompletedProcess([], 1, stderr=b"x509: invalid certificate")):
+            with patch.object(subprocess, "run", return_value=reply) as probe:
+                with self.assertRaises(DependencyArchiveError):
+                    buildkit_reference(NODE["image"], time.monotonic() + 20)
+                probe.assert_called_once()
+        missing = subprocess.CompletedProcess([], 1, stderr=b"docker: 'buildx' is not a docker command.")
+        with patch.object(subprocess, "run", return_value=missing) as probe:
+            self.assertEqual("mirror.example/library/node@" + NEW,
+                             buildkit_reference(NODE["image"], time.monotonic() + 20))
+            probe.assert_called_once()
 
     def test_generated_context_is_a_symbol_never_used_to_access_host_paths(self):
         command = ('cat > "$directory/other" <<EOF\ncd /ignored\nEOF\n'

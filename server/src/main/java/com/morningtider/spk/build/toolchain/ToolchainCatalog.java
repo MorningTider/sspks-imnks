@@ -513,6 +513,8 @@ public class ToolchainCatalog {
         TrustedToolImages.Access access = images.access(query.template());
         List<Directory> paths = new ArrayList<>();
         paths.add(new Directory("镜像版本", access.origin(), access.route()));
+        for (MirrorCatalog.Endpoint alternate : access.fallbacks())
+            paths.add(new Directory("备用镜像站", alternate.host(), access.route()));
         for (ToolMetadata item : ToolMetadata.values()) {
             if (!item.supports(query.template())) continue;
             if ("npm".equals(query.template()) &&

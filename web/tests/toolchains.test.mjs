@@ -218,6 +218,10 @@ test("构建环境的四个管理入口在本页按需打开，切回时保留�
         assert.match(html, new RegExp("<h2[^>]*>" + title + "</h2>"));
         if (name === "images") {
             assert.match(html, /多个镜像.*环境预设.*项目环境适配/s);
+            assert.match(html, /手动预热镜像.*在哪里配置镜像仓库？/s);
+            assert.match(html, /管理仓库与代理/);
+            assert.match(html, /预热仓库.*只读/s);
+            assert.match(html, /配置版本目录.*配置网络.*Docker 镜像拉取/s);
         }
         assert.doesNotMatch(html, /构建工具匹配预览|系统设置|自动化与构建环境/);
         assert.equal(html.match(/aria-pressed="true"/g)?.length, 1);
@@ -226,6 +230,109 @@ test("构建环境的四个管理入口在本页按需打开，切回时保留�
     assert.match(await render(), /公共目录 · 22.2.0/);
     state.resetPreview();
     assert.doesNotMatch(await render(), /公共目录 · 22.2.0/);
+});
+
+const imagePath = "/api/admin/build-images";
+const imageSettings = {
+    registries: ["docker.io", "primary.example", "backup.example"],
+    images: [],
+    offlineEnabled: true,
+    maxArchiveBytes: 1024 ** 3,
+};
+
+test("镜像预热按标签提交一次，显示固定摘要，重新准备仍用该摘要和原架构", async (t) => {
+    const task = {
+        id: "node-build",
+        image,
+        targetPlatform: "linux/arm64",
+        state: "QUEUED",
+        updatedAt: Date.now(),
+    };
+    const calls = requests(t, [
+        {
+            ...imageSettings,
+            mirrorRoutes: [
+                {
+                    registry: "docker.io",
+                    hosts: ["primary.example", "backup.example"],
+                },
+            ],
+        },
+        task,
+        task,
+    ]);
+    const { state, render } = await mount("components/BuildImagesPanel");
+    await state.refresh();
+    const content = await render();
+    assert.match(
+        content,
+        /docker\.io\/library\/.*primary\.example.*backup\.example/s,
+    );
+    assert.match(content, /导入离线镜像/);
+    assert.match(content, /备用站.*完整标签列表/s);
+    assert.match(content, />\s*预热镜像\s*<\/button>/);
+    state.image.value = " node:22.2.0 ";
+    state.targetPlatform.value = "linux/arm64";
+    const submitted = state.submit();
+    assert.match(await render(), /正在解析/);
+    await Promise.all([submitted, state.submit()]);
+    assert.equal(state.image.value, "");
+    assert.match(
+        await render(),
+        /node:22\.2\.0.*已锁定.*docker\.io\/library\/node@sha256:a{64}/s,
+    );
+    state.targetPlatform.value = "linux/amd64";
+    state.image.value = "org/other:1.0";
+    await state.enqueue(task.image, task.targetPlatform);
+    assert.equal(state.image.value, "org/other:1.0");
+    assert.equal(state.settings.value.images.length, 1);
+    assert.deepEqual(calls, [
+        [imagePath, "GET", undefined],
+        [
+            imagePath,
+            "POST",
+            { image: "node:22.2.0", targetPlatform: "linux/arm64" },
+        ],
+        [imagePath, "POST", { image, targetPlatform: "linux/arm64" }],
+    ]);
+});
+
+test("旧仓库配置仍可按摘要预热，端口不当作标签，失败后保留输入及错误", async (t) => {
+    const registry = "registry.example:5000";
+    const settings = { ...imageSettings, registries: [registry] };
+    const pinned = registry + "/ops/compiler@sha256:" + "c".repeat(64);
+    const calls = requests(t, [
+        settings,
+        Response.json(
+            { msg: "工具目录 HTTPS 认证失败", errorCode: "0040097" },
+            { status: 502 },
+        ),
+        settings,
+        {
+            id: "ops",
+            image: pinned,
+            state: "QUEUED",
+            targetPlatform: "linux/amd64",
+            updatedAt: Date.now(),
+        },
+    ]);
+    const { state, render } = await mount("components/BuildImagesPanel");
+    await state.refresh();
+    assert.doesNotMatch(await render(), /自动故障切换/);
+    state.image.value = registry + "/ops/compiler";
+    await state.submit();
+    assert.match(await render(), /请.*版本标签/);
+    assert.equal(calls.length, 1);
+    state.image.value += ":v2";
+    await state.submit();
+    await state.refresh();
+    assert.match(await render(), /镜像仓库.*证书/);
+    assert.equal(state.image.value, registry + "/ops/compiler:v2");
+    assert.equal(state.settings.value.images.length, 0);
+    state.image.value = pinned;
+    await state.submit();
+    assert.equal(calls.at(-1)[2].image, pinned);
+    assert.doesNotMatch(await render(), /正在解析|认证失败/);
 });
 
 test("构建环境只编辑预设，保留原策略和修订校验", async (t) => {

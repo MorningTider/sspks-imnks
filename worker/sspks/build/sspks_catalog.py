@@ -8,7 +8,7 @@ import time
 from sspks.build.sspks_auto_dependencies import check
 from sspks.build.sspks_toolchain import DEFINITIONS, parse_lock
 from sspks.sources.sspks_images import prepare_image
-from sspks.sources.sspks_resources import retry_transient
+from sspks.sources.sspks_resources import allowed_registries, retry_transient
 from sspks.build.sspks_versions import matches
 from sspks.runtime.sspks_core import PINNED_IMAGE, require_active_attempt
 
@@ -99,7 +99,7 @@ def expanded_candidates(allowed, task, step, required, missing, environment, wor
             or catalog.get("autoResolve") is not True or catalog.get("trialBuild") is not True
             or os.getenv("SPK_TOOLCHAIN_PUBLIC_ENABLED", "true").lower() != "true"):
         return
-    registries = {item.strip() for item in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",") if item.strip()}
+    registries = allowed_registries()
     aliases = {"python_cmd": "python", "java": "jdk", "gxx": "gcc", "cc": "gcc", "cxx": "gcc", "cargo": "rust"}
     seen, per_tool = set(allowed) | {step["image"]}, {}
     references = set()

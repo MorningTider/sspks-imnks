@@ -34,14 +34,20 @@ public interface BuildImageService {
     /**
      * 提交或重新准备固定摘要镜像。
      *
-     * @param image 镜像仓库及摘要
+     * @param image 含版本标签或摘要的镜像引用，或已上传的镜像 ID
      * @return 队列中的对应任务
      */
     default BuildImageDto enqueue(String image) {
         return enqueue(image, null);
     }
 
-    /** 为指定目标平台准备固定摘要镜像。 */
+    /**
+     * 为指定平台准备镜像，标签在排队前解析为固定摘要。
+     *
+     * @param image 含版本标签或摘要的镜像引用，或已上传的镜像 ID
+     * @param targetPlatform 目标平台，留空沿用 linux/amd64
+     * @return 已固定引用的缓存任务
+     */
     BuildImageDto enqueue(String image, String targetPlatform);
 
     /**

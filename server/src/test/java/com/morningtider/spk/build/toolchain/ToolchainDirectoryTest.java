@@ -72,6 +72,31 @@ class ToolchainDirectoryTest {
     @MockitoBean
     private RegistryIndex registry;
 
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void enqueuesOnlyTheResolvedPlatformManifestAndKeepsDigestRetriesOffline() throws Exception {
+        String api = "/api/admin/build-images";
+        String digest = "sha256:" + "f".repeat(64);
+        String pinned = "docker.io/library/alpine@" + digest;
+        when(registry.pinTag(anyList(),
+                eq("library/alpine"),
+                eq("3.21.3"),
+                eq(PLATFORM),
+                eq(Proxy.NO_PROXY))).thenReturn(digest);
+        for (String name : List.of("alpine:3.21.3", pinned)) {
+            mvc.perform(post(api)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"image\":\"" + name + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.image").value(pinned))
+                .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        }
+        mvc.perform(get(api))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.images.length()").value(1));
+    }
+
     private String write(String id, String host, long revision) {
         return """
         {"id":"%s","url":"https://%s","cdn":"cdn.example.org","revision":%d}

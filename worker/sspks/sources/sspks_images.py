@@ -16,10 +16,12 @@ import time
 import zlib
 from pathlib import Path, PurePosixPath
 
-from sspks.sources.sspks_resources import Adapters, _approved, _route_id
+from sspks.sources.sspks_resources import Adapters, POLICY, _approved, _route_id, allowed_registries
 from sspks.runtime.sspks_core import (
+    require_active_attempt,
     worker_target_platform,
     PINNED_IMAGE,
+    REGISTRY_HOST,
     DependencyArchiveError,
 )
 from sspks.runtime.sspks_workspace import (
@@ -27,46 +29,88 @@ from sspks.runtime.sspks_workspace import (
 )
 
 
-def _mirror_reference(image):
-    """Keep the official namespace, repository and digest. Only the approved HTTPS origin may differ."""
-    route = _route_id("imageMirror")
-    if route is None or not image or not image.startswith("docker.io/library/") or not PINNED_IMAGE.fullmatch(image):
-        return image
+def _mirror_host(route):
     url = _approved(route, "SPK_TOOLCHAIN_MIRRORS")
     host = url.removeprefix("https://")
-    reference = host + image[len("docker.io"):]
     if (not url.startswith("https://") or not re.fullmatch("[a-z0-9.-]{1,253}", host)
             or not re.search(r"\.[a-z][a-z0-9-]*$", host) or host.endswith((".local", ".localhost"))
-            or not PINNED_IMAGE.fullmatch(reference)):
+            or not re.fullmatch(REGISTRY_HOST, host)):
         raise DependencyArchiveError("Invalid SPK_TOOLCHAIN_MIRRORS endpoint.")
-    return reference
+    return host
+
+
+def _fallback_hosts(host, route=None):
+    """Use each authorized mirror once, without traversing a fallback's own policy."""
+    if POLICY.catalog is not None:
+        return POLICY.catalog.by_host.get(host, ()) if route is None else POLICY.catalog.by_route[route]
+    pairs = os.getenv("SPK_TOOLCHAIN_MIRROR_FALLBACKS", "").strip()
+    if not pairs:
+        return ()
+    by_route, by_host = {}, {}
+    for entry in pairs.split(","):
+        first, _, second = entry.strip().partition("=")
+        primary, secondary = _mirror_host(first), _mirror_host(second)
+        if primary == secondary or primary in by_host:
+            raise DependencyArchiveError("Invalid SPK_TOOLCHAIN_MIRROR_FALLBACKS pairing.")
+        by_route[first] = by_host[primary] = (secondary,)
+    return by_host.get(host, ()) if route is None else by_route.get(route, ())
+
+
+def _mirror_references(image):
+    """Resolve approved mirrors in order. Never change the repository or digest."""
+    if not image or not PINNED_IMAGE.fullmatch(image):
+        return (image,)
+    host, _, path = image.partition("/")
+    if host == "docker.io":
+        route = _route_id("imageMirror")
+        if not path.startswith("library/") or route is None:
+            return (image,)
+        host = _mirror_host(route)
+        backups = _fallback_hosts(host, route)
+    else:
+        # A manually named registry may only fail over to another approved manual registry.
+        allowed = allowed_registries()
+        if host not in allowed:
+            return (image,)
+        backups = tuple(site for site in _fallback_hosts(host) if site in allowed)
+    return tuple(site + "/" + path for site in (host, *backups))
+
+
+def _cached_reference(image, references, environment, deadline):
+    for reference in dict.fromkeys((image, *references)):
+        inspected = _inspect_local(reference, environment, deadline)
+        if inspected:
+            return reference, inspected
+    return references[0], None
 
 
 def inspect_cached_image(image, *, environment=None, timeout=15):
-    """Prefer a verified official cache hit, then try the current approved mirror."""
-    mirror = _mirror_reference(image)
-    inspected = _inspect_local(image, environment, timeout)
-    if mirror == image or (inspected and inspected[2] == worker_target_platform()):
-        return inspected
-    return _inspect_local(mirror, environment, timeout)
+    """Prefer the original pin, including images cached before the mirror was configured."""
+    return _cached_reference(image, _mirror_references(image), environment, time.monotonic() + timeout)[1]
 
 
 def image_reference(image, environment):
     """Use the same pinned reference for execution that passed local inspection."""
-    mirror = _mirror_reference(image)
-    if mirror == image:
+    references = _mirror_references(image)
+    if references == (image,):
         return image
-    inspected = _inspect_local(image, environment, 10)
-    return image if inspected and inspected[2] == worker_target_platform() else mirror
+    return _cached_reference(image, references, environment, time.monotonic() + 10)[0]
 
 
-def _inspect_local(image, environment, timeout):
+def _remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise subprocess.TimeoutExpired("docker", 0)
+    return seconds
+
+
+def _inspect_local(image, environment, deadline):
     """Read the cached image configuration, resolving an index to the selected target."""
     base = ["docker", "image", "inspect"]
     fields = ["--format", "{{.Id}} {{.Os}}/{{.Architecture}}", image]
     evidence_format = r"(sha256:[a-f0-9]{64}) (\w*/\w*)"
     checked = subprocess.run(
-        base + fields, env=environment, capture_output=True, text=True, timeout=timeout,
+        base + fields, env=environment, capture_output=True, text=True, timeout=_remaining(deadline),
     )
     if checked.returncode != 0:
         return None
@@ -75,7 +119,7 @@ def _inspect_local(image, environment, timeout):
         return inspected
     selected = subprocess.run(
         base + ["--platform", worker_target_platform()] + fields,
-        env=environment, capture_output=True, text=True, timeout=timeout,
+        env=environment, capture_output=True, text=True, timeout=_remaining(deadline),
     )
     variant = re.fullmatch(evidence_format, selected.stdout.strip()) if selected.returncode == 0 else None
     if variant and variant[2] == worker_target_platform():
@@ -373,28 +417,90 @@ def import_offline_image(image, workspace, *, root=None, deadline=None, environm
         return {"failure": "WORKER_ERROR"}
 
 
+def _registry_failure(stderr):
+    """Never return raw daemon messages (they can include credentials and signed URLs)."""
+    message = stderr.lower()
+    if re.search(r"\b(unauthorized|forbidden|authentication required|denied|401|403|407)\b", message):
+        return "REGISTRY_AUTH"
+    if re.search(r"\b(tls|x509|certificate|invalid checksum|digest mismatch|checksum mismatch|"
+                 r"failed size validation|failed to verify|manifest unknown|no matching manifest|404)\b", message):
+        return "PULL_FAILED"
+    if re.search(r"\b(429|5[0-9]{2}|too many requests|toomanyrequests|timeout|timed out|deadline exceeded|"
+                 r"connection (?:reset|refused|aborted)|network is unreachable|no such host|"
+                 r"temporary failure in name resolution|service unavailable|bad gateway|unexpected eof)\b", message):
+        return "REGISTRY_UNAVAILABLE"
+    return "PULL_FAILED"
+
+
+def buildkit_reference(image, deadline):
+    """Select a pinned FROM before running any user command, never replay a completed script."""
+    references = _mirror_references(image)
+    if len(references) == 1:
+        return references[0]
+    for index, reference in enumerate(references):
+        require_active_attempt()
+        timeout = min(15, (deadline - time.monotonic()) / (len(references) - index))
+        if timeout <= 0:
+            break
+        try:
+            manifest = subprocess.run(
+                ["docker", "buildx", "imagetools", "inspect", "--raw", reference],
+                capture_output=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            continue
+        except OSError as error:
+            raise DependencyArchiveError("Cannot inspect the pinned BuildKit manifest.") from error
+        if manifest.returncode == 0:
+            if "sha256:" + hashlib.sha256(manifest.stdout).hexdigest() != image.partition("@")[2]:
+                raise DependencyArchiveError("BuildKit mirror manifest digest mismatch.")
+            return reference
+        message = manifest.stderr.decode(errors="replace").lower()
+        # Some workers ship buildx only inside the approved client image.
+        if ("'buildx' is not a docker command" in message or "unknown command: docker buildx" in message
+                or "unknown flag: --raw" in message):
+            return references[0]
+        if _registry_failure(message) != "REGISTRY_UNAVAILABLE":
+            raise DependencyArchiveError("Cannot verify the pinned BuildKit manifest.")
+    raise DependencyArchiveError("No approved BuildKit mirror is available.")
+
+
+def _pull_registry(references, deadline):
+    for index, reference in enumerate(references):
+        require_active_attempt()
+        # Divide the remaining lease among untried sites, reusing time from fast failures.
+        timeout = _remaining(deadline) / (len(references) - index)
+        try:
+            pulled = subprocess.run(
+                ["docker", "pull", "--platform", worker_target_platform(), reference],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            failure = "PULL_TIMEOUT"
+            continue
+        if pulled.returncode == 0:
+            inspected = _inspect_local(reference, None, min(deadline, time.monotonic() + 15))
+            return inspected, None if inspected else "VERIFY_FAILED"
+        failure = _registry_failure(pulled.stderr)
+        if failure != "REGISTRY_UNAVAILABLE":
+            break
+    return None, failure
+
+
 def _registry_image(image, workspace, *, timeout):
     """Verify a registry image by digest and target platform."""
     if not PINNED_IMAGE.fullmatch(image):
         return {"failure": "VERIFY_FAILED"}
+    if POLICY.catalog is not None and image.partition("/")[0] not in allowed_registries():
+        return {"failure": "MIRROR_UNAVAILABLE"}
     try:
-        inspected = inspect_cached_image(image)
+        deadline = time.monotonic() + timeout
+        references = _mirror_references(image)
+        _, inspected = _cached_reference(image, references, None, min(deadline, time.monotonic() + 15))
         if not inspected:
-            pulled = subprocess.run(
-                ["docker", "pull", "--platform", worker_target_platform(), _mirror_reference(image)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=timeout,
-            )
-            if pulled.returncode != 0:
-                response = pulled.stderr.lower()
-                if any(word in response for word in ("unauthorized", "authentication required", "denied")):
-                    return {"failure": "REGISTRY_AUTH"}
-                if any(word in response for word in ("429", "too many requests", "timeout", "timed out",
-                                                       "connection reset", "service unavailable", "bad gateway")):
-                    return {"failure": "REGISTRY_UNAVAILABLE"}
-                return {"failure": "PULL_FAILED"}
-            inspected = inspect_cached_image(image)
-        if not inspected:
-            return {"failure": "VERIFY_FAILED"}
+            inspected, failure = _pull_registry(references, deadline)
+            if failure:
+                return {"failure": failure}
         if inspected[2] != worker_target_platform():
             return {"failure": "WRONG_PLATFORM"}
         return {"actualImageId": inspected[1]}

@@ -12,6 +12,7 @@ export interface BuildImage {
 
 export interface BuildImageSettings {
     registries: string[];
+    mirrorRoutes?: { registry: string; hosts: string[] }[];
     images: BuildImage[];
     offlineEnabled: boolean;
     maxArchiveBytes: number;

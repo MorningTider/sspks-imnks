@@ -11,6 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from sspks.runtime.sspks_core import require_active_attempt, DependencyArchiveError
+from sspks.sources.sspks_network import LeasePolicy
 
 
 class Adapters:
@@ -30,8 +31,14 @@ class Adapters:
 
 
 # A worker handling a legacy claim retains the existing default Git/registry behaviour.
-POLICY = ContextVar("resource_policy", default={})
+POLICY = LeasePolicy()
 SOURCE = ContextVar("resource_source", default=None)
+
+
+def allowed_registries():
+    if POLICY.catalog is not None:
+        return POLICY.catalog.registries
+    return {v.strip() for v in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",") if v.strip()}
 
 
 def _route_id(kind):
@@ -44,6 +51,13 @@ def _route_id(kind):
 def _approved(identifier, variable):
     if not isinstance(identifier, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,64}", identifier):
         raise DependencyArchiveError("Invalid network route name.")
+    catalog = POLICY.catalog
+    if catalog is not None:
+        if variable == "SPK_APPROVED_PROXIES" and identifier in catalog.proxies:
+            return catalog.proxies[identifier]
+        if variable == "SPK_TOOLCHAIN_MIRRORS" and identifier in catalog.mirrors:
+            return "https://" + catalog.mirrors[identifier]
+        raise DependencyArchiveError("Unapproved Worker network route.")
     values = [item.strip().partition("=")[2] for item in os.getenv(variable, "").split(",")
               if item.strip().partition("=")[0] == identifier]
     if len(values) != 1 or not values[0]:
@@ -56,6 +70,11 @@ def approved_proxy(kind, default):
     selected = _route_id(kind)
     if selected is None:
         return os.getenv(default, "") if default else ""
+    return selected_proxy(selected)
+
+
+def selected_proxy(selected):
+    """Resolve a source-specific override in the same lease as its parent route."""
     if selected == "@direct":
         return ""
     address = _approved(selected, "SPK_APPROVED_PROXIES")

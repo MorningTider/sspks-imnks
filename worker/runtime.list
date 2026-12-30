@@ -68,6 +68,7 @@ sspks/sources/sspks_git_batches.py
 sspks/sources/sspks_git_cache.py
 sspks/sources/sspks_image_recovery.py
 sspks/sources/sspks_images.py
+sspks/sources/sspks_network.py
 sspks/sources/sspks_resources.py
 sspks/sources/sspks_sources.py
 sspks/upgrade/__init__.py

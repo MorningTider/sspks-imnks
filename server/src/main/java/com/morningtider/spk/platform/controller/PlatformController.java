@@ -246,15 +246,10 @@ public class PlatformController {
             settings.runtime().buildSeconds() > buildLimit) {
             throw new BuildException(BuildErrorCode.BUILD_POLICY_LIMIT);
         }
-        proxies.resolve(settings.services().gitProxy(), null);
-        proxies.resolve(settings.services().githubProxy(), null);
         if (!Objects.equals(settings.services().toolchainProxy(),
                 platformSettingsService.automation().services().toolchainProxy())) {
             routes.validateToolchain(settings.services().toolchainProxy());
         }
-        if (settings.services().imageMirror() != null) proxies.mirror(settings.services().imageMirror());
-        proxies.resolve(settings.services().dependencyProxy(), null);
-        proxies.resolve(settings.services().externalProxy(), null);
         if (settings.services().usesDependencyProxy() &&
             !registered.bindings().isEmpty()) throw new BuildException(BuildErrorCode.BUILD_DEPENDENCY_MIRROR_FORBIDDEN);
         mirrors.validateRoutes(settings.runtime());

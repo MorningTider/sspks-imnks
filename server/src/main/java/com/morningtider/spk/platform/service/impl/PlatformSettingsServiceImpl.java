@@ -9,6 +9,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.device.mapper.DeviceMapper;
 import com.morningtider.spk.platform.component.DeploymentOperations;
+import com.morningtider.spk.platform.component.DeploymentProxies;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.GitFetchSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
@@ -56,6 +57,9 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
 
     @Resource
     private DeploymentOperations deployment;
+
+    @Resource
+    private DeploymentProxies proxies;
 
     @Resource
     private GitFetchSettingsMapper gitFetchSettingsMapper;
@@ -182,6 +186,7 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     @Transactional
     public void saveAutomation(AutomationSettings settings, String operator) {
         AutomationSettings previous = automation();
+        proxies.validate(settings.services());
         AutomationSettings updated = settings.atRevision(settings.revision() + 1,
             previous);
         if (!updated

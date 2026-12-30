@@ -3280,3 +3280,22 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name,column_name,description) V
     ('spk_task_environment_plans','','任务使用的环境授权快照'),
     ('spk_task_environment_plans','task_id','关联任务'),
     ('spk_task_environment_plans','plan_json','入队时确认的固定环境授权');
+
+CREATE TABLE IF NOT EXISTS platform_network_catalog (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL CHECK (revision >= 0),
+    digest TEXT NOT NULL,
+    content TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO platform_network_catalog(id,revision,digest,content,actor,updated_at)
+VALUES(1,0,'','','',0);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('platform_network_catalog','','平台和执行端共用的网络授权清单'),
+ ('platform_network_catalog','id','全局设置固定为 1'),
+ ('platform_network_catalog','revision','递增修订，0 表示沿用部署配置'),
+ ('platform_network_catalog','digest','对应 Worker 只读副本的 SHA-256 摘要'),
+ ('platform_network_catalog','content','完整网络清单 JSON，不含凭据'),
+ ('platform_network_catalog','actor','最近保存的管理员'),
+ ('platform_network_catalog','updated_at','保存时间戳（毫秒）');

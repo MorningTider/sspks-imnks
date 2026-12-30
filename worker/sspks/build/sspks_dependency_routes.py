@@ -14,7 +14,7 @@ from time import monotonic as _now
 from urllib.parse import urlsplit
 
 from sspks.runtime.sspks_core import DependencyArchiveError, record_build_output
-from sspks.sources.sspks_resources import POLICY, approved_proxy
+from sspks.sources.sspks_resources import POLICY, approved_proxy, selected_proxy
 
 _CONFIG = Path(__file__).resolve().parents[1] / "config/dependency-sources.json"
 _ACTIVE = ContextVar("dependency_sources", default=None)
@@ -85,11 +85,7 @@ class Destination:
     def proxy_url(self):
         if self.proxy == "@inherit":
             return approved_proxy("dependency", "SPK_TOOLCHAIN_HTTPS_PROXY")
-        token = POLICY.set({"network": {"dependency": self.proxy}})
-        try:
-            return approved_proxy("dependency", "")
-        finally:
-            POLICY.reset(token)
+        return selected_proxy(self.proxy)
 
 
 def _catalog(bundle):
@@ -233,7 +229,7 @@ def _key(origin, target):
         require(isinstance(network, dict))
         proxy = network.get("dependency")
         if proxy is None:
-            proxy = "@inherit" if os.getenv("SPK_TOOLCHAIN_HTTPS_PROXY") else "@direct"
+            proxy = "@inherit" if approved_proxy("dependency", "SPK_TOOLCHAIN_HTTPS_PROXY") else "@direct"
         require(isinstance(proxy, str) and (proxy in ("@inherit", "@direct") or _IDENTIFIER.fullmatch(proxy)))
     return origin, source, proxy
 

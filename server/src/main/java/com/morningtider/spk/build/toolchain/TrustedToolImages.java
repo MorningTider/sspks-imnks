@@ -50,7 +50,16 @@ public class TrustedToolImages {
         String route,
         Proxy proxy,
         long revision,
-        List<Endpoint> metadata) {
+        List<Endpoint> metadata,
+        List<MirrorCatalog.Endpoint> fallbacks) {
+        Access(String origin,
+            String route,
+            Proxy proxy,
+            long revision,
+            List<Endpoint> metadata) {
+            this(origin, route, proxy, revision, metadata, List.of());
+        }
+
         Access(String origin, String route, Proxy proxy, long revision) {
             this(origin, route, proxy, revision, List.of());
         }
@@ -377,7 +386,8 @@ public class TrustedToolImages {
             java.util.Arrays.stream(ToolMetadata.values()).anyMatch(item ->
                 item.supports(template))
                 ? sources.metadata(template, access.route(), access.proxy())
-                : List.of());
+                : List.of(),
+            endpoint.fallbacks());
     }
 
     Access routeForOrigin(String origin) {

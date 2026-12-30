@@ -70,6 +70,8 @@ public class ToolchainCache {
     static String scope(Access access) {
         String value =
             access.origin() + "\n" + access.route() + "\n" + access.proxy();
+        if (!access.fallbacks().isEmpty()) value +=
+            "\nmirror-fallback:" + access.fallbacks();
         if (!access.metadata().isEmpty()) value +=
             "\nmetadata:" + access.metadata();
         if (access.revision() != 0) value += "\nmanaged:" + access.revision();

@@ -158,7 +158,7 @@ def inspect_source(pipeline, workspace, commit, environment, deadline, log, *, t
             continue
         if task:
             from sspks.build.sspks_dockerfile import adapt
-            stage = adapt(task, stage, index+1, read, environment, log)
+            stage = adapt(task, stage, index+1, read, environment, log, deadline)
             result[index] = stage
         overlay = stage.get("_dockerfilePlan")
         directory = stage["workDirectory"] or "."

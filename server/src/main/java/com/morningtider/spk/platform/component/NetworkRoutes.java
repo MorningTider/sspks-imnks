@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.HttpsURLConnection;
@@ -55,7 +56,9 @@ public class NetworkRoutes {
     @Value("${SPK_EXTERNAL_CATALOG_HOSTS:}")
     private String externalHosts;
 
-    private final Map<Kind, Check> checks = new ConcurrentHashMap<>();
+    private record ProbeResult(String digest, Check check) {}
+
+    private final Map<Kind, ProbeResult> checks = new ConcurrentHashMap<>();
 
     /** 管理员可测试的六个业务通道。 */
     public enum Kind {
@@ -124,9 +127,12 @@ public class NetworkRoutes {
 
     /** 启动以来各通道最近一次手动检测，按业务顺序返回。 */
     public List<Check> recent() {
+        String digest = proxies.digest();
         return checks
             .values()
             .stream()
+            .filter(entry -> Objects.equals(entry.digest(), digest))
+            .map(ProbeResult::check)
             .filter(this::current)
             .sorted(Comparator.comparing(Check::kind))
             .toList();
@@ -199,8 +205,10 @@ public class NetworkRoutes {
 
     /** 真实 HTTPS 检测，只对瞬时失败重试一次。Docker 401 只代表服务可达。 */
     public Check probe(Test test) {
+        String digest = proxies.digest();
         Check result = probe(test, target(test), null);
-        checks.put(test.kind(), result);
+        if (!Objects.equals(digest, proxies.digest())) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+        checks.put(test.kind(), new ProbeResult(digest, result));
         return result;
     }
 

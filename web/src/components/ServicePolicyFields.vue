@@ -7,6 +7,8 @@ import type {
     ServicePolicy,
 } from "../api/automation";
 import { request } from "../api/request";
+import { readNetworkCatalog, type NetworkCatalog } from "../api/networkCatalog";
+import NetworkCatalogDialog from "./NetworkCatalogDialog.vue";
 import {
     GITHUB_API_ORIGIN,
     listGitCredentials,
@@ -17,6 +19,9 @@ const props = defineProps<{
 }>();
 const model = defineModel<ServicePolicy>({ required: true });
 const info = ref<ServiceInfo>();
+const catalog = ref<NetworkCatalog>();
+const editor = ref<InstanceType<typeof NetworkCatalogDialog>>();
+const catalogMessage = ref("");
 const failure = ref("");
 const githubCredentials = ref<GitCredential[]>([]);
 const status = ref("");
@@ -43,6 +48,25 @@ const routes = [
     ["external", "externalProxy", "外部套件源（含群晖官方）"],
 ] as const;
 const testing = ref<NetworkKind>();
+function routeName(kind: NetworkKind, id: string) {
+    const data = catalog.value;
+    if (!data) return id;
+    const host =
+        kind === "docker"
+            ? data.mirrors.find((m) => m.id === id)?.host
+            : data.managed &&
+              data.proxies
+                  .find((p) => p.id === id)
+                  ?.url?.replace(/^http:\/\//, "");
+    return host ? id + " · " + host : id;
+}
+function catalogSaved(value: NetworkCatalog) {
+    catalogMessage.value =
+        "已保存仓库与代理，修订 " +
+        value.revision +
+        "。请核对各出口选择，再保存策略。";
+    void refresh(value);
+}
 function routeOptions(kind: NetworkKind) {
     return (
         (kind === "docker" ? info.value?.imageMirrors : info.value?.proxies) ??
@@ -95,7 +119,7 @@ async function testRoute(kind: NetworkKind, selection: string | null) {
         testing.value = undefined;
     }
 }
-async function refresh() {
+async function refresh(updated?: NetworkCatalog) {
     busy.value = true;
     failure.value = "";
     try {
@@ -103,6 +127,10 @@ async function refresh() {
             (await request<ServiceInfo>(
                 "/api/admin/platform/settings/services",
             )) ?? undefined;
+        if (props.section === "network") {
+            catalog.value =
+                updated ?? (await readNetworkCatalog()) ?? undefined;
+        }
         if (props.section === "discovery")
             githubCredentials.value = (await listGitCredentials()).filter(
                 (c) => c.origin === GITHUB_API_ORIGIN && c.enabled,
@@ -164,7 +192,7 @@ if (props.section !== "monitoring") onMounted(refresh);
 </script>
 <template>
     <p v-if="failure" role="alert" class="error">
-        {{ failure }} <button type="button" @click="refresh">重新读取</button>
+        {{ failure }} <button type="button" @click="refresh()">重新读取</button>
     </p>
     <p v-if="busy">正在读取连接状态…</p>
     <details v-if="section === 'discovery'" open>
@@ -225,7 +253,7 @@ if (props.section !== "monitoring") onMounted(refresh);
             }}<br />本次启动后最近触发 {{ time(item.last) }} · 下次
             {{ time(item.next) }}（上海时间）
         </p>
-        <button type="button" :disabled="busy" @click="refresh">
+        <button type="button" :disabled="busy" @click="refresh()">
             刷新计划
         </button>
     </details>
@@ -256,10 +284,25 @@ if (props.section !== "monitoring") onMounted(refresh);
             /></label>
         </div>
         <template v-if="section === 'network'">
-            <h3>网络出口</h3>
+            <div class="row">
+                <h3>网络出口</h3>
+                <button
+                    type="button"
+                    class="primary"
+                    :disabled="busy || !!testing"
+                    @click="editor?.open()"
+                >
+                    管理仓库与代理
+                </button>
+            </div>
+            <Teleport to=".admin-shell" defer>
+                <NetworkCatalogDialog ref="editor" @saved="catalogSaved" />
+            </Teleport>
+            <p v-if="catalogMessage" role="status">{{ catalogMessage }}</p>
             <p class="muted">
-                平台与 Worker
-                需登记相同的代理或镜像站标识。保存后对新请求和新任务生效。
+                <strong>HTTP 代理</strong
+                >　在「管理仓库与代理」添加代理地址，再为
+                Git、GitHub、工具版本目录、编译依赖和外部套件源分别选择代理。保存策略后对新请求和新任务生效。
                 群晖官方依赖检查共用外部套件目录时限，最长 15 秒。
             </p>
             <p class="muted">
@@ -269,8 +312,9 @@ if (props.section !== "monitoring") onMounted(refresh);
                 <br />
                 <strong>Docker 镜像拉取</strong>　这里选择 Worker 下载 Docker
                 Hub 官方镜像的来源。可沿用 Docker
-                引擎，或选部署已授权的镜像站。保存后到「构建环境 →
-                镜像缓存」验证实际下载。
+                引擎，或选已授权的镜像站。如需为 Docker 引擎设置 HTTP
+                代理，请在宿主机配置。保存后到「构建环境 → 镜像缓存 →
+                手动预热镜像」验证实际下载。
             </p>
             <div
                 class="network-row"
@@ -302,7 +346,7 @@ if (props.section !== "monitoring") onMounted(refresh);
                             :key="id"
                             :value="id"
                         >
-                            {{ id }}
+                            {{ routeName(kind, id) }}
                         </option>
                     </select>
                 </label>

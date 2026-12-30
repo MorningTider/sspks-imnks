@@ -44,6 +44,7 @@ class RegistryDirectoryTest {
     private Proxy expectedProxy = Proxy.NO_PROXY;
     private int denied;
     private int challenges;
+    private int alternateReads;
 
     private MirrorCatalog source(List<String> names,
         String digest) throws Exception {
@@ -78,6 +79,12 @@ class RegistryDirectoryTest {
                         null,
                         null,
                         "{\"token\":\"anonymous\"}".getBytes());
+                }
+                if (url.startsWith("https://backup.example/v2/library/python/")) {
+                    assertNull(token);
+                    alternateReads++;
+                    String key = url.substring(url.lastIndexOf("/manifests/") + 1);
+                    return new Reply(200, null, null, data.get(key));
                 }
                 String base = "https://" + HOST + "/v2/library/python/";
                 assertTrue(url.startsWith(base));
@@ -251,5 +258,34 @@ class RegistryDirectoryTest {
             images.withAccess(access, () ->
                 images.releases("python", AMD, RULES, true)));
         assertEquals(2, reads.get("tags/list"));
+    }
+
+    @Test
+    void continuesDirectoryAtFailedManifestAndScopesCacheToBothSites() throws Exception {
+        revision = 0;
+        MirrorCatalog fixture = source(List.of("3.13.2", "3.12.1"), SHA);
+        RegistryIndex index = (RegistryIndex) ReflectionTestUtils.getField(fixture,
+            "registry");
+        MirrorCatalog.Endpoint pair = new MirrorCatalog.Endpoint(HOST,
+            null,
+            0,
+            List.of(new MirrorCatalog.Endpoint("backup.example", null, 0)));
+        denied = 503;
+        assertEquals(2,
+            index.directory(pair, "python", AMD, RULES, expectedProxy).size());
+        assertEquals(2, alternateReads);
+        assertEquals(1, reads.get("tags/list"));
+        denied = 403;
+        assertThrows(BuildException.class, () ->
+            index.directory(pair, "python", AMD, RULES, expectedProxy));
+        assertEquals(2, alternateReads);
+        Access primary = new Access(HOST, "direct", expectedProxy);
+        Access multi = new Access(HOST,
+            "direct",
+            expectedProxy,
+            0,
+            List.of(),
+            pair.fallbacks());
+        assertFalse(ToolchainCache.scope(primary).equals(ToolchainCache.scope(multi)));
     }
 }

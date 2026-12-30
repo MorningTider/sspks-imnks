@@ -231,7 +231,7 @@ class RegistryIndexTest {
         when(proxies.mirror("mirror")).thenReturn(HOST);
         ReflectionTestUtils.setField(catalog, "approved", proxies);
         ReflectionTestUtils.setField(catalog, "mapper", records);
-        ReflectionTestUtils.setField(catalog, "downloads", "mirror=" + CDN);
+        when(proxies.cdnHost("mirror")).thenReturn(CDN);
         catalog.configure();
         MirrorCatalog.Probe request = new MirrorCatalog.Probe("mirror",
             "go",

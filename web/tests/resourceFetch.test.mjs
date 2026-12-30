@@ -355,6 +355,94 @@ test("自动化配置按职责分开渲染，旧页保留菜单链接", async ()
     );
 });
 
+const catalogUrl = "/api/admin/platform/settings/network/catalog";
+const catalog = {
+    revision: 3,
+    managed: true,
+    registries: ["docker.io", "edge.example"],
+    mirrors: [
+        {
+            id: "mirror",
+            host: "edge.example",
+            authHost: null,
+            cdnHost: null,
+            fallbacks: [],
+        },
+        {
+            id: "backup",
+            host: "backup.example",
+            authHost: null,
+            cdnHost: null,
+            fallbacks: [],
+        },
+    ],
+    proxies: [{ id: "approved", url: "http://proxy.example:3128" }],
+};
+
+test("网络目录拒绝泄露凭据及失效的备用站。修订冲突时保留输入，不覆盖并发修改", async (t) => {
+    const writes = [];
+    t.mock.method(globalThis, "fetch", async (path, options) => {
+        if (path === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        assert.equal(path, catalogUrl);
+        if (options.method !== "PUT") return Response.json({ data: catalog });
+        assert.equal(options.headers.get("X-CSRF"), "test");
+        writes.push(JSON.parse(options.body));
+        return Response.json({ msg: "修订过期" }, { status: 409 });
+    });
+    const { state } = await mount("NetworkCatalogDialog");
+    await state.open();
+    state.draft.value.proxies[0].url =
+        "http://user:password@proxy.example:3128";
+    await state.save();
+    assert.match(state.error.value, /代理地址/);
+    state.draft.value.proxies[0].url = "http://proxy2.example:8080";
+    state.draft.value.mirrors[0].fallbacks = ["mirror"];
+    await state.save();
+    assert.match(state.error.value, /备用站/);
+    state.draft.value.mirrors[0].fallbacks = ["backup", "backup"];
+    await state.save();
+    assert.match(state.error.value, /不能重复/);
+    assert.deepEqual(writes, []);
+    state.draft.value.mirrors[0].fallbacks = ["backup"];
+    state.draft.value.mirrors[0].authHost = "";
+    await Promise.all([state.save(), state.save()]);
+    assert.match(state.error.value, /重新加载/);
+    assert.equal(state.visible.value, true);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].revision, 3);
+    assert.deepEqual(writes[0].mirrors[0].fallbacks, ["backup"]);
+    assert.equal(writes[0].mirrors[0].authHost, null);
+    assert.equal(
+        state.draft.value.proxies[0].url,
+        "http://proxy2.example:8080",
+    );
+    await state.reload();
+    assert.deepEqual(state.draft.value, catalog);
+});
+
+test("网络目录只读时拒绝保存，关闭后清理代理草稿", async (t) => {
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async (path) => {
+        calls.push(path);
+        return Response.json({
+            data: {
+                ...catalog,
+                managed: false,
+                proxies: [{ id: "gateway", url: "" }],
+            },
+        });
+    });
+    const { state } = await mount("NetworkCatalogDialog");
+    await state.open();
+    await state.save();
+    assert.deepEqual(calls, [catalogUrl]);
+    state.close();
+    assert.equal(state.draft.value, undefined);
+});
+
 test("六类出口按部署标识检测，变更选项不会显示旧结果", async (t) => {
     const services = structuredClone(automation.services);
     services.toolchainProxy = "approved";
@@ -368,6 +456,7 @@ test("六类出口按部署标识检测，变更选项不会显示旧结果", as
         connections: [],
         networkChecks: [],
     };
+    state.catalog.value = catalog;
     t.mock.method(globalThis, "fetch", async (path, options) => {
         if (path === "/api/public/csrf")
             return Response.json({
@@ -396,6 +485,9 @@ test("六类出口按部署标识检测，变更选项不会显示旧结果", as
     assert.match(html, /Docker 镜像拉取.*Docker Hub 官方镜像.*镜像缓存/s);
     assert.equal(html.match(/value="@direct"/g)?.length, 5);
     assert.equal(html.match(/value="mirror"/g)?.length, 1);
+    assert.match(html, /管理仓库与代理/);
+    assert.match(html, /mirror · edge\.example/);
+    assert.match(html, /approved · proxy\.example:3128/);
     await state.testRoute("toolchain", "approved");
     assert.match(
         await render(),

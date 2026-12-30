@@ -1565,7 +1565,7 @@ class DsmPublishingFlowTest {
         Cookie token = csrfCookie();
         mvc.perform(get(admin)).andExpect(status().isUnauthorized());
         mvc.perform(post(worker + "/claim")).andExpect(status().isUnauthorized());
-        for (String invalid : List.of("registry.example.test/test/busybox:latest",
+        for (String invalid : List.of("registry.example.test/test/busybox",
             "different.registry/test/busybox@sha256:" + "a".repeat(64))) {
             mvc.perform(post(admin)
                     .session(session)

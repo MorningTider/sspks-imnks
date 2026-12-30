@@ -12,7 +12,7 @@ from sspks.build.sspks_auto_dependencies import Blob, DependencyFetchUnavailable
 from sspks.runtime.sspks_core import DependencyArchiveError, require_active_attempt, worker_target_platform
 from sspks.build.sspks_dependencies import dependency_log
 from sspks.sources.sspks_images import prepare_image
-from sspks.sources.sspks_resources import retry_transient
+from sspks.sources.sspks_resources import allowed_registries, retry_transient
 from sspks.build.sspks_script_tools import IMAGE_ID, MODES, PROBES, VERSION, inspect_source, required_tools
 
 
@@ -130,7 +130,7 @@ def prepare_tools(stages, workspace, log_stage, deadline, *, replay=False):
         log(f"Verified {image} as {outcome['actualImageId']}.")
 
     try:
-        allowed = {x.strip() for x in os.getenv("SPK_BUILD_IMAGE_REGISTRIES", "").split(",") if x.strip()}
+        allowed = allowed_registries()
         images = {}
         for step in stages:
             if step.get("autoToolchain") or step.get("toolchainLock"):
