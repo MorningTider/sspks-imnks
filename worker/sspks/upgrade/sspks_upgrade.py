@@ -407,10 +407,11 @@ def recovery_tree(state, name):
     return [identity(directory), directory_signature(directory, private=True)]
 
 
-def check_owned(path):
-    entry = path.stat()
+def check_owned(path, entry=None):
+    if entry is None:
+        entry = path.stat()
     if (entry.st_uid != os.geteuid() or entry.st_gid != os.getegid() or entry.st_mode & 0o7000
-            or (path.is_file() and entry.st_nlink != 1)
+            or (stat.S_ISREG(entry.st_mode) and entry.st_nlink != 1)
             or (sys.platform.startswith("linux") and os.listxattr(path, follow_symlinks=False))):
         raise ValueError("自动恢复需要同一套件账号的普通文件和目录，不能包含硬链接或扩展属性。")
 
@@ -685,8 +686,11 @@ def field(data, key):
 def identity(item):
     if not item.exists() or item.is_symlink() or item.is_mount():
         return None
-    stat = item.stat()
-    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+    return file_identity(item.stat())
+
+
+def file_identity(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
 def backup_parent(state, spec):
@@ -743,23 +747,41 @@ def script_candidate(state, spec):
     return item
 
 
-def directory_signature(folder, private=False):
-    """Do not remove a script snapshot if it changed while the new service was starting."""
+def directory_signature(folder, private=False, *, audit=None):
+    """Keep the existing depth-first fingerprint format, reusing one lstat per entry."""
+    started = time.monotonic()
     digest = hashlib.sha256()
+    entries = regular = size = 0
 
     def fail(error):
         raise error
 
     for root, dirs, files in os.walk(folder, onerror=fail):
+        parent = os.stat(root, follow_symlinks=False)
+        if not stat.S_ISDIR(parent.st_mode):
+            raise ValueError("目录副本已变化，保留副本。")
+        prefix = os.path.relpath(root, folder)
         dirs.sort()
-        for name in dirs + sorted(files):
-            entry = Path(root) / name
-            info = identity(entry)
-            if info is None or not (entry.is_dir() or (entry.is_file() and entry.stat().st_nlink == 1)):
-                raise ValueError("目录副本含有链接、挂载点或特殊文件，保留副本。")
-            if private:
-                check_owned(entry)
-            digest.update(json.dumps([str(entry.relative_to(folder)), info]).encode())
+        for is_directory, names in ((True, dirs), (False, sorted(files))):
+            for name in names:
+                path = os.path.join(root, name)
+                info = os.stat(path, follow_symlinks=False)
+                # Match POSIX mount checks without repeating stat for each child and parent.
+                if (info.st_dev != parent.st_dev or info.st_ino == parent.st_ino
+                        or (is_directory and not stat.S_ISDIR(info.st_mode))
+                        or (not is_directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))):
+                    raise ValueError("目录副本含有链接、挂载点或特殊文件，保留副本。")
+                if private:
+                    check_owned(path, info)
+                relative = name if prefix == "." else os.path.join(prefix, name)
+                digest.update(json.dumps([relative, file_identity(info)]).encode())
+                entries += 1
+                if not is_directory:
+                    regular += 1
+                    size += info.st_size
+    if audit:
+        elapsed = round((time.monotonic() - started) * 1000)
+        upgrade_log(*audit, f"entries={entries} files={regular} bytes={size} elapsed_ms={elapsed}")
     return digest.hexdigest()
 
 
@@ -823,6 +845,20 @@ def verify_delivery(state, item, data):
     raise ValueError("应用健康检查未通过，已保留备份。请检查服务日志和数据库连接。")
 
 
+def check_script_retry(state, version, spec):
+    # A historical pointer may predate this attempt. Once the original script
+    # publishes a new one, preserve both the pre-capture and captured records.
+    pointer = state / spec["pointer"]
+    if not os.path.lexists(pointer):
+        return
+    record = script_record(state, version)
+    if os.path.lexists(record):
+        previous = delivery_json(record)
+        current = identity(pointer)
+        if "identity" in previous or current is None or previous.get("pointer") != current:
+            raise ValueError("已有待验收的升级副本，请先核对升级日志和备份标记。")
+
+
 def track_script(state, version, spec, before):
     # Only a new snapshot reported by the original preupgrade hook can be retired.
     record = script_record(state, version)
@@ -862,7 +898,7 @@ def track_script(state, version, spec, before):
                         or os.path.lexists(state / DELIVERY["protection"]["result"])):
                     raise ValueError("未确认本次升级的完整配置备份。请检查历史验收记录，暂勿删除。")
                 data["contents"] = previous["contents"]
-            data["entries"] = directory_signature(item)
+            data["entries"] = directory_signature(item, audit=(state, version, "capture-scan"))
         record.unlink()
     with record.open("x") as output:
         json.dump(data, output)
@@ -888,7 +924,8 @@ def retire_script(state, version, spec):
             verify_delivery(state, item, data)
         if data["pointer"] != identity(pointer) or not shutil.rmtree.avoids_symlink_attacks:
             raise ValueError("无法安全清理目录副本。")
-        if data.get("entries") != directory_signature(item) or data["identity"] != identity(item):
+        current = directory_signature(item, audit=(state, version, "check-scan"))
+        if data.get("entries") != current or data["identity"] != identity(item):
             raise ValueError("目录副本内容已变化，保留副本。")
         shutil.rmtree(item)
         pointer.unlink()
@@ -991,8 +1028,11 @@ def lifecycle(state, package, version, cleanup, action, approval=None, *, checke
     if action in ("preinst", "preupgrade"):
         preflight(state, rules, action == "preupgrade")
     if action == "preupgrade":
-        if acceptance_owner(state, package, version) and (pending.exists() or pending.is_symlink()):
+        directory_backup = spec and spec.get("pointer")
+        if (acceptance_owner(state, package, version) or directory_backup) and os.path.lexists(pending):
             raise ValueError("已有待验收的升级副本。")
+        if directory_backup:
+            check_script_retry(state, version, spec)
         # DSM 不一定先调用本版的 stop。拒绝给仍有写入者的目录做离线快照。
         if config.get("verifyStop") and (POLICY["paths"] or db):
             wait_for_service(version, stopping=True)
