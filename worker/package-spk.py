@@ -39,6 +39,12 @@ def normalize_entry(entry):
     return entry
 
 
+def normalize_script(entry):
+    """DSM runs these root-owned hooks as the package account, outside the build workspace."""
+    entry.mode = 0o755
+    return normalize_entry(entry)
+
+
 def validate_script(path):
     """Require an executable file with an interpreter declaration."""
     if path.is_symlink() or not path.is_file() or not (path.stat().st_mode & 0o111):
@@ -52,9 +58,9 @@ def package_spk(payload, metadata, destination):
     """Create the DSM package archive without running application or lifecycle code."""
     if not payload.is_dir() or not any(payload.iterdir()):
         raise ValueError("The application payload must be a nonempty directory")
-    if not (metadata / "INFO").is_file() or not (metadata / "scripts").is_dir():
-        raise ValueError("The DSM configuration must provide INFO and scripts")
     scripts = metadata / "scripts"
+    if not (metadata / "INFO").is_file() or not scripts.is_dir() or scripts.is_symlink():
+        raise ValueError("The DSM configuration must provide INFO and scripts")
     validate_script(scripts / "start-stop-status")
     for script in scripts.iterdir():
         validate_script(script)
@@ -84,12 +90,11 @@ def package_spk(payload, metadata, destination):
                 if name in DEFAULT_ICONS and not entry.exists():
                     entry = Path(__file__).resolve().parent / "sspks/assets" / DEFAULT_ICONS[name]
                 if entry.exists() or name in DEFAULT_ICONS:
-                    package.add(entry, arcname=name, filter=normalize_entry)
+                    package.add(entry, arcname=name, filter=normalize_script if name == "scripts" else normalize_entry)
             for name in missing_hooks:
                 hook = tarfile.TarInfo(f"scripts/{name}")
                 hook.size = len(NOOP_HOOK)
-                hook.mode = 0o755
-                package.addfile(normalize_entry(hook), io.BytesIO(NOOP_HOOK))
+                package.addfile(normalize_script(hook), io.BytesIO(NOOP_HOOK))
             if not (metadata / "conf" / "privilege").exists():
                 privilege = tarfile.TarInfo("conf/privilege")
                 privilege.size = len(DEFAULT_PRIVILEGE)

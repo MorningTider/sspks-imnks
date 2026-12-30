@@ -251,6 +251,7 @@ sequenceDiagram
 
 ## 验收与发布边界
 
+- 受管组包先校验脚本输入，再在[写入外层归档](../../worker/package-spk.py)时将 `scripts/` 及其直属脚本统一为 `0755`。不更改工作区、`package.tgz` 或私有配置。Worker 在[制品回传前](../../worker/sspks/packaging/sspks_package.py)复核目录、脚本类型、权限和已批准脚本的内容，覆盖自动补齐的钩子。权限异常在 `validate-spk` 阶段失败。不能用演练解包后的权限代替原文件检查。直接接收的完整 SPK 不适用受管组包规则。回归见[权限测试](../../worker/tests/test_package_permissions.py)。
 - `VERIFY_SPK` 检查文件、可选包标识与摘要、DSM 兼容性和部署限制，再调用自动验证。此节点接受 `PASSED` 和 `UNCOVERED`。后者说明缺少对应的验证覆盖，不能据此声称实际业务或设备验收已通过。
 - [审批逻辑](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowReviews.java)区分普通流程决定和安装包审批。发布必须有同一草稿的肯定审批，明确拒绝会阻止该草稿发布。自动审批仍检查文件、来源策略、矩阵和适用的验收证据。
 - [发布事务](../../server/src/main/java/com/morningtider/spk/upstream/component/WorkflowPublication.java)在准备依赖、核对文件后，再次确认取消状态、自动验证、矩阵和要求的实机证据。审批后证据过期仍会阻止发布。同批制品任一项发布失败，数据库事务回滚。事务不能撤销之前已发送的外部请求。

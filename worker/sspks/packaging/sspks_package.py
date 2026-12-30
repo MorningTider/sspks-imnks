@@ -325,6 +325,18 @@ def validate_native_configuration(package):
 
 def validate_managed_metadata(package, entries, metadata):
     """Verify that platform-managed entries match the approved revision."""
+    # Check the final archive, including generated hooks, before a rehearsal can reset modes.
+    scripts = set()
+    for entry in package.getmembers():
+        name = posixpath.normpath(entry.name)
+        if name != "scripts" and not name.startswith("scripts/"):
+            continue
+        valid_type = entry.isdir() if name == "scripts" else entry.isfile() and posixpath.dirname(name) == "scripts"
+        if not valid_type or name in scripts:
+            raise SpkValidationError("scripts/ 目录或脚本类型错误，或存在重复条目")
+        if entry.mode != 0o755:
+            raise SpkValidationError(f"scripts/ 权限错误，{name} 需要 0755，实际为 {entry.mode:04o}")
+        scripts.add(name)
     if package.extractfile(entries["INFO"]).read() != (metadata / "INFO").read_bytes():
         raise SpkValidationError("SPK 中的 INFO 与批准的组包配置不一致")
     for directory in ("conf", "WIZARD_UIFILES"):
@@ -349,9 +361,8 @@ def validate_managed_metadata(package, entries, metadata):
         if not name.startswith("scripts/"):
             continue
         approved = (metadata / name).read_bytes()
-        if (not entry.mode & 0o111 or entry.size != len(approved)
-                or package.extractfile(entry).read() != approved):
-            raise SpkValidationError("scripts/ 中的脚本没有执行权限或内容与批准版本不一致")
+        if entry.size != len(approved) or package.extractfile(entry).read() != approved:
+            raise SpkValidationError("scripts/ 中的脚本内容与批准版本不一致")
 
 
 def migration_sources(approved):

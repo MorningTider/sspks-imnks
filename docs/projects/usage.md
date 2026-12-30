@@ -105,6 +105,8 @@
 
 应用归档可以直接以应用文件为根目录。需要额外 DSM 文件时，归档可包含 `sspks-application.json`（字段为 `schemaVersion: 1`、`packageId`、`version`）、`payload/`、可选的 `dsm/scripts/`、`dsm/conf/`、`dsm/WIZARD_UIFILES/` 和两种套件图标。打包时校验包 ID 和版本与平台配置匹配，使用已审批打包配置生成 INFO，从归档读取的 DSM 脚本在 Worker 上仅校验及归档，由 DSM 在安装或运行时执行。请先在隔离环境核对安装、启动和升级。
 
+受管组包要求 `dsm/scripts/` 下的脚本是有执行位的普通文件，首行用 `#!/` 声明解释器。Worker 将 SPK 外层的 `scripts/` 目录、启停脚本、升级脚本和辅助脚本写为 `0755`，使套件账户能够读取和执行。应用载荷内部即使有同名目录也保留原权限。请勿把口令、令牌或私有配置写进这些脚本。
+
 ## 在流水线中引用上游资源
 
 在「上游资源 → 资源库」保存固定提交的 Git 源码归档、[已授权站点的 Release 成品](git-forges.md)、HTTPS 归档或 SPK、平台已有的归档或 SPK。Git 源码归档需要公网 GitHub 仓库和完整提交 SHA。Release 附件需要固定标签、附件名后缀和文件摘要。HTTPS 资源使用现有资源节点的下载限制与 SHA-256 校验。
