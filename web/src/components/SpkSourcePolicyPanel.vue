@@ -44,6 +44,14 @@ function apply(value: SourcePolicy | null) {
     baseline.value = JSON.stringify(value);
 }
 
+function resetUploadMode() {
+    const value = policy.value;
+    if (!value) return;
+    value.allowManualUpload = false;
+    if (value.allowManualDraftUpload !== undefined)
+        value.allowManualDraftUpload = false;
+}
+
 async function perform(action: () => Promise<void>) {
     if (busy.value) return;
     busy.value = true;
@@ -111,13 +119,18 @@ function save() {
         const ok = await confirmAdmin({
             title: "保存安装包来源策略",
             message:
-                "新规则将立即用于入库、审批、发布和回退。已发布的版本仍保留在套件源中。缺少首次入库凭据的包无法通过受限发布。",
+                "新规则将立即用于入库、审批、发布和回退。已发布的版本仍保留在套件源中。" +
+                (value.requireWorkflowBuild && value.allowManualDraftUpload
+                    ? "管理员直传的新包仅保存为受限草稿。历史包的首次来源和补签资格保持原有要求。"
+                    : "缺少首次入库凭据的包无法通过受限发布。"),
             confirmLabel: "保存并生效",
         });
         if (!ok) return;
         apply(
             await saveSourcePolicy({
                 ...value,
+                allowManualDraftUpload:
+                    value.allowManualDraftUpload && value.requireWorkflowBuild,
                 rules: value.rules.map((rule) => ({
                     ...rule,
                     packageId: rule.packageId?.trim() || null,
@@ -142,19 +155,36 @@ function save() {
                     <input
                         type="checkbox"
                         v-model="policy.requireWorkflowBuild"
+                        @change="resetUploadMode"
                     />
-                    只允许通过流水线构建的 SPK
+                    只允许发布通过流水线构建的 SPK
                 </label>
                 <small
-                    >手动启动和定时启动的流水线均可。启用后会拒绝直接上传、导入成品和独立构建任务。</small
+                    >手动和定时启动的流水线均可。启用后，外部成品和独立任务的产物无法入库。</small
                 >
-                <label class="choice">
-                    <input
-                        type="checkbox"
-                        v-model="policy.allowManualUpload"
-                        :disabled="policy.requireWorkflowBuild"
-                    />
-                    未要求流水线构建时，允许手动上传
+                <template v-if="policy.requireWorkflowBuild">
+                    <template
+                        v-if="
+                            typeof policy.allowManualDraftUpload === 'boolean'
+                        "
+                    >
+                        <label class="choice">
+                            <input
+                                type="checkbox"
+                                v-model="policy.allowManualDraftUpload"
+                            />
+                            允许管理员手动上传新 SPK 为受限草稿
+                        </label>
+                        <small>
+                            仅限「上传安装包」直传。套件 ID
+                            白名单仍生效。草稿不能签发、验收、审批或发布。历史包的来源不变。发布时须通过允许的流水线构建新版本。
+                        </small>
+                    </template>
+                    <small v-else>当前服务端的流水线模式禁止手动上传。</small>
+                </template>
+                <label v-else class="choice">
+                    <input type="checkbox" v-model="policy.allowManualUpload" />
+                    允许手动上传，包括随第三方目录上传的本地 SPK
                 </label>
             </fieldset>
             <fieldset :disabled="busy">

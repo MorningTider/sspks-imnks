@@ -541,7 +541,9 @@ public class PackageStoreImpl implements PackageStore {
         artifact.setExcludedModels(compatibility.excludedModels());
         artifact.setExcludedArchitectures(compatibility.excludedArchitectures());
         artifactService.save(artifact);
-        sourcePolicy.record(SpkArtifactDto.from(artifact), origin, true);
+        SpkSourceService.Intake intake = sourcePolicy.record(SpkArtifactDto.from(artifact),
+            origin,
+            true);
         if ("MANUAL".equals(origin.kind())) artifactMapper.recordManualUpload(artifact.getId());
 
         Path target = storage.resolve(artifact.getId() + ".spk");
@@ -566,7 +568,9 @@ public class PackageStoreImpl implements PackageStore {
                 exception);
         }
         SpkArtifactDto saved = find(artifact.getId(), false);
-        if (signing.enabled()) {
+        if (intake == SpkSourceService.Intake.RESTRICTED_DRAFT) {
+            verifyContents(saved);
+        } else if (signing.enabled()) {
             SpkFileVerification snapshot = verifyContents(saved);
             signing.signOnIngest(saved);
             requireVerification(saved, snapshot);

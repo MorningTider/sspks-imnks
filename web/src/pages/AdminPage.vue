@@ -805,6 +805,7 @@ onMounted(() =>
             <AdminUploadPage
                 v-else-if="section === 'upload'"
                 @open-build="openBuildTrace"
+                @open-packages="chooseSection('packages')"
             />
             <AdminPackagesPage
                 v-else-if="section === 'packages' || section === 'reviews'"

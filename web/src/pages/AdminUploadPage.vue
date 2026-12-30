@@ -1,12 +1,12 @@
 <script setup>
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { readSourcePolicy } from "../api/spkSources";
 import { uploadSpk } from "../api/adminPackages";
 import { stateLabel } from "../api/artifactState";
 import SpkUploadFailureHistory from "../components/SpkUploadFailureHistory.vue";
 import AdminPackagesPage from "./AdminPackagesPage.vue";
 
-const emit = defineEmits(["open-build"]);
+const emit = defineEmits(["open-build", "open-packages"]);
 const refreshKey = ref(0);
 const failureRefreshKey = ref(0);
 
@@ -15,19 +15,27 @@ const uploadResults = ref([]);
 const fileInput = ref(null);
 const busy = ref(false);
 
-const uploadEnabled = ref(false);
+const policy = ref(null);
+const draftOnly = computed(
+    () =>
+        policy.value?.requireWorkflowBuild === true &&
+        policy.value.allowManualDraftUpload === true,
+);
+const uploadEnabled = computed(
+    () =>
+        draftOnly.value ||
+        (policy.value?.requireWorkflowBuild === false &&
+            policy.value.allowManualUpload === true),
+);
 const policyError = ref("");
-const policyLoaded = ref(false);
 
 async function loadPolicy() {
     policyError.value = "";
     try {
-        const policy = await readSourcePolicy();
-        if (!policy) throw new Error("未读取到来源策略");
-        uploadEnabled.value =
-            policy.allowManualUpload && !policy.requireWorkflowBuild;
-        policyLoaded.value = true;
+        policy.value = await readSourcePolicy();
+        if (!policy.value) throw new Error("未读取到来源策略");
     } catch (failure) {
+        policy.value = null;
         policyError.value =
             failure instanceof Error ? failure.message : "读取来源策略失败";
     }
@@ -52,7 +60,7 @@ function choose(event) {
 function upload() {
     return run(async () => {
         const batch = selected.value;
-        if (!batch.length) return;
+        if (!uploadEnabled.value || !batch.length) return;
 
         uploadResults.value = [];
         const retry = [];
@@ -62,7 +70,10 @@ function upload() {
                 if (!artifact) throw new Error("平台未返回安装包记录");
                 uploadResults.value.push({
                     name: file.name,
-                    outcome: stateLabel(artifact.state),
+                    outcome:
+                        draftOnly.value && artifact.state === "DRAFT"
+                            ? "受限草稿"
+                            : stateLabel(artifact.state),
                     success: true,
                 });
             } catch (failure) {
@@ -94,12 +105,23 @@ function upload() {
                     重试
                 </button>
             </p>
-            <p v-else-if="!policyLoaded" role="status">正在读取来源策略…</p>
+            <p v-else-if="!policy" role="status">正在读取来源策略…</p>
             <p v-else-if="!uploadEnabled">
-                平台已禁用手动上传。可在「安装包」查看来源策略。
+                手动上传已关闭。可在「安装包列表」展开「安装包来源策略」查看设置。
+            </p>
+            <p v-else-if="draftOnly">
+                仅保存为受限草稿，不能签发、验收、审批或发布。同一套件和架构不能重传已有版本。白名单保护的套件不接受直传。发布时须通过允许的流水线构建新版本。
             </p>
             <p v-else>读取版本和架构，校验通过后保存为草稿。</p>
         </div>
+        <button
+            v-if="policy && !uploadEnabled"
+            type="button"
+            class="secondary"
+            @click="emit('open-packages')"
+        >
+            前往安装包列表
+        </button>
         <input
             v-if="uploadEnabled"
             ref="fileInput"
@@ -116,7 +138,12 @@ function upload() {
             @click="upload"
             :disabled="busy || !selected.length"
         >
-            {{ busy ? "处理中…" : `上传并检查（${selected.length}）` }}
+            {{
+                busy
+                    ? "处理中…"
+                    : (draftOnly ? "上传为受限草稿" : "上传并检查") +
+                      `（${selected.length}）`
+            }}
         </button>
     </section>
     <section
@@ -142,3 +169,17 @@ function upload() {
     />
     <SpkUploadFailureHistory :refresh-key="failureRefreshKey" />
 </template>
+
+<style scoped>
+.uploader {
+    flex-wrap: wrap;
+}
+.uploader > div {
+    flex-basis: 20rem;
+}
+@media (max-width: 800px) {
+    .uploader > div {
+        flex-basis: auto;
+    }
+}
+</style>

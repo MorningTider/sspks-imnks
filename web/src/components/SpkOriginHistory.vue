@@ -57,6 +57,9 @@ onMounted(load);
                     <span
                         >该版本缺少首次入库凭据。历史记录仅供追溯，无法用于受限发布。</span
                     >
+                    <span v-if="data.legacyEvidence.manualUpload"
+                        >历史上传标记无法证明由流水线构建。重新开放上传不会补齐凭据。</span
+                    >
                 </article>
                 <p v-else>{{ sourceLabels.UNKNOWN }}</p>
             </template>
@@ -80,6 +83,9 @@ onMounted(load);
                 >
                 <span v-if="record.runId">运行 {{ record.runId }}</span>
                 <span v-if="record.taskId">构建任务 {{ record.taskId }}</span>
+                <span v-if="record.initial && record.kind === 'MANUAL'"
+                    >首次入库为手动上传。要求流水线构建时，此版本不能补签或发布，重复提交也不会改变首次来源。</span
+                >
             </article>
         </template>
     </section>

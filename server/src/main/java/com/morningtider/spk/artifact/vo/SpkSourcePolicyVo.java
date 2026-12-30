@@ -9,7 +9,8 @@ import java.util.List;
 public record SpkSourcePolicyVo(Long version,
     Boolean allowManualUpload,
     Boolean requireWorkflowBuild,
-    List<SpkSourcePolicy.Rule> rules) {
+    List<SpkSourcePolicy.Rule> rules,
+    Boolean allowManualDraftUpload) {
     /**
      * 组装管理端可编辑策略。
      *
@@ -20,6 +21,7 @@ public record SpkSourcePolicyVo(Long version,
         return new SpkSourcePolicyVo(policy.version(),
             policy.allowManualUpload(),
             policy.requireWorkflowBuild(),
-            policy.rules());
+            policy.rules(),
+            policy.allowManualDraftUpload());
     }
 }

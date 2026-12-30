@@ -44,7 +44,7 @@
 
 | 菜单组 | 工作台入口 | 使用说明 |
 | --- | --- | --- |
-| 套件发布 | 安装包列表、发布审批、上传安装包 | [发布状态、验收、回退和保留策略](platform/publishing.md) |
+| 套件发布 | 安装包列表、发布审批、上传安装包 | [保留流水线限制并上传新草稿](platform/source-policy.md#保留流水线限制并上传新草稿) · [发布状态、验收、回退和保留策略](platform/publishing.md) |
 | 套件发布 | 发布渠道 | [按设备或组分配渠道与回退](platform/release-channels.md) |
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](platform/source-policy.md) · [比较两个 SPK](platform/artifact-diff.md) |
 | 构建与上游 | 多架构组包、运行依赖 | [多架构统一发布](platform/multi-architecture.md) · [发布前依赖检查](platform/dependency-availability.md) · [测试机安装计划和回退](verification/test-plan.md) |
@@ -61,7 +61,7 @@
 | 构建配置 | 源码与依赖获取、依赖镜像源 | [获取策略与缓存](operations/resources.md) · [构建前准备依赖](operations/automatic-dependencies.md) |
 | 构建配置 | Worker 与队列、构建任务记录 | [实例池与扩缩容](operations/resources.md#上线核验与日常调整) · [架构和能力匹配](operations/worker-architecture.md) |
 | 套件发布 | 校验与发布保护 | [自动验收](verification/automatic-acceptance.md) · [审批与发布](projects/configuration.md#兼容性和审批) |
-| 系统管理 | 套件签名 | [启用平台签名、补签历史包、轮换证书和离线验签](platform/artifact-signing.md) |
+| 套件发布 | 套件签名 | [启用平台签名、补签历史包、轮换证书和离线验签](platform/artifact-signing.md) |
 | 系统管理 | 成员授权 | [项目成员和测试设备权限](projects/project-access.md) |
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](platform/administration.md) · [AI 修复试构建](projects/recipe-replay.md) |
 | 系统管理 | 平台服务器监控 | [页面刷新与主机、进程和设备监控](operations/monitoring.md) |

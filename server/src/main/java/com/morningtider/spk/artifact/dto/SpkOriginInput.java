@@ -10,7 +10,7 @@ public record SpkOriginInput(String kind,
     String taskId,
     String reference) {
     /**
-     * 记录本地上传，包含随第三方目录手工传入的 SPK。
+     * 记录管理员从安装包页面直接上传的 SPK。第三方目录上传使用独立来源。
      *
      * @param actor 上传人
      * @return 本地上传来源

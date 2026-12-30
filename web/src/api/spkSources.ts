@@ -37,6 +37,7 @@ export interface SourceRule {
 export interface SourcePolicy {
     version: number;
     allowManualUpload: boolean;
+    allowManualDraftUpload?: boolean;
     requireWorkflowBuild: boolean;
     rules: SourceRule[];
 }

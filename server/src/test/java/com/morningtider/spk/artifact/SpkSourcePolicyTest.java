@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,10 +20,13 @@ import com.morningtider.spk.artifact.dto.SpkOriginInput;
 import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy.Rule;
+import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
+import com.morningtider.spk.signing.service.SpkSigningService;
 import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -34,6 +38,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -46,7 +51,10 @@ import org.springframework.test.context.TestExecutionListeners;
 import org.springframework.test.context.support.DependencyInjectionTestExecutionListener;
 import org.springframework.test.context.transaction.TransactionalTestExecutionListener;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 使用真实 SPK 和内存数据库检查首次来源、触发方式、策略版本与管理权限。
@@ -54,6 +62,7 @@ import org.springframework.transaction.annotation.Transactional;
 @SpringBootTest(properties = {
         "SPK_DEFAULT_WORKFLOW_ONLY=false",
         "platform.admin-password=source-rules-test",
+        "platform.repository-base-url=https://repo.example/",
         "platform.upstream.workflow-runner.enabled=false",
         "platform.upstream.check-cron=-",
         "spring.datasource.url=jdbc:sqlite::memory:",
@@ -67,7 +76,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 class SpkSourcePolicyTest {
 
-    private static final String PATH = "/api/admin/packages/source-policy";
+    private static final String PACKAGES = "/api/admin/packages";
+    private static final String PATH = PACKAGES + "/source-policy";
 
     @TempDir
     static Path storage;
@@ -79,6 +89,9 @@ class SpkSourcePolicyTest {
     private JdbcTemplate jdbc;
 
     @Resource
+    private PlatformTransactionManager transactions;
+
+    @Resource
     private SqlSession session;
 
     @Resource
@@ -88,10 +101,17 @@ class SpkSourcePolicyTest {
     private DsmRepositoryService repository;
 
     @Resource
+    private DsmAcceptanceSourceService acceptance;
+
+    @Resource
     private SpkSourceService sources;
+
+    @Resource
+    private SpkSigningService signing;
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
+        properties.add("SPK_SIGNING_MASTER_KEY", () -> "7f".repeat(32));
         properties.add("platform.storage", () ->
             storage.resolve("spks").toString());
         properties.add("SPK_BUILD_DEPENDENCY_ARCHIVES", () ->
@@ -122,7 +142,8 @@ class SpkSourcePolicyTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.version").value(1));
+            .andExpect(jsonPath("$.data.version").value(1))
+            .andExpect(jsonPath("$.data.allowManualDraftUpload").value(false));
         mvc.perform(put(PATH)
                 .with(user("admin").roles("ADMIN"))
                 .with(csrf())
@@ -130,6 +151,177 @@ class SpkSourcePolicyTest {
                 .content(body)).andExpect(status().isConflict());
         assertThrows(ArtifactException.class, () ->
             packages.upload(file("1.0")));
+    }
+
+    @Test
+    void legacyPolicyWithBothFlagsEnabledStillRejectsManualDrafts() throws Exception {
+        jdbc.update("""
+            INSERT INTO spk_source_policies(version,policy_json,changed_by,changed_at)
+            VALUES (1,'{"version":1,"allowManualUpload":true,"requireWorkflowBuild":true,"rules":[]}','admin',0)
+            """);
+        mvc.perform(get(PATH).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.version").value(1))
+            .andExpect(jsonPath("$.data.allowManualDraftUpload").value(false));
+        mvc.perform(multipart(PACKAGES)
+                .file(file("1.0"))
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf()))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.errorCode").value(ArtifactErrorCode.SPK_SOURCE_BLOCKED.getCode()));
+    }
+
+    @Test
+    void draftFlagCannotOverrideDisabledUploadsOutsideWorkflowMode() throws Exception {
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"version":0,"allowManualUpload":false,"requireWorkflowBuild":false,
+                     "allowManualDraftUpload":true,"rules":[]}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.allowManualDraftUpload").value(false));
+        assertSourceBlocked(() -> packages.upload(file("1.0"), "admin"));
+    }
+
+    @Test
+    void adminCanUploadOnlyANewManualDraftWithoutReleaseOrSigningEligibility() throws Exception {
+        allowManualDrafts();
+        mvc.perform(get(PATH).with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.allowManualUpload").value(false))
+            .andExpect(jsonPath("$.data.requireWorkflowBuild").value(true))
+            .andExpect(jsonPath("$.data.allowManualDraftUpload").value(true));
+        MockMultipartFile upload = file("1.0");
+        mvc.perform(multipart(PACKAGES)
+                .file(upload)
+                .with(user("reader").roles("USER"))
+                .with(csrf())).andExpect(status().isForbidden());
+        mvc.perform(multipart(PACKAGES)
+                .file(upload)
+                .with(user("operator").roles("ADMIN"))
+                .with(csrf()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("DRAFT"));
+
+        SpkArtifactDto draft = packages.versionsForAdmin("fixture").getFirst();
+        String id = draft.getId();
+        assertEquals(List.of("MANUAL"), draft.getSources());
+        SpkOriginSnapshot first = sources.history(id).getFirst();
+        assertTrue(first.initial());
+        assertEquals("MANUAL", first.trigger());
+        assertEquals("operator", first.reference());
+        assertTrue(signing.inspect(id).sourceBlocked());
+        assertSourceBlocked(() -> acceptance.select("fixture", id, true));
+        assertSourceBlocked(() -> packages.state(id, "APPROVED", "operator"));
+        assertSourceBlocked(() -> packages.state(id, "PUBLISHED", "operator"));
+        workflow("retry", "MANUAL");
+        assertSourceBlocked(() -> sources.requireAllowed(draft, "run-retry"));
+        assertSourceBlocked(() -> build("retry", upload));
+        assertSourceBlocked(() -> packages.upload(upload, "operator"));
+        assertEquals(List.of(first), sources.history(id));
+        assertEquals("DRAFT", packages.find(id, false).getState());
+    }
+
+    @Test
+    void closingManualDraftsStopsNewUploadsWithoutChangingEarlierEvidence() throws Exception {
+        allowManualDrafts();
+        SpkArtifactDto draft = packages.upload(file("example-extra", "8.2-1"),
+            "operator");
+        List<SpkOriginSnapshot> history = sources.history(draft.getId());
+        SpkSourcePolicy current = sources.current();
+        sources.save(new SpkSourcePolicy(current.version(),
+                false,
+                true,
+                current.rules(),
+                false),
+            "admin");
+        // 测试用例整体运行在事务内，使用保存点单独回滚第二次入库。
+        TransactionTemplate attempt = new TransactionTemplate(transactions);
+        attempt.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+        try (PreparedSpk next = packages.prepare(file("example-extra", "8.2-2"),
+                null)) {
+            assertSourceBlocked(() ->
+                attempt.execute(status ->
+                    packages.storePrepared(next,
+                        SpkOriginInput.manual("operator"))));
+        }
+        assertSourceBlocked(() -> sources.requireAllowed(draft, null));
+        assertEquals(history, sources.history(draft.getId()));
+        assertEquals(1, packages.versionsForAdmin("example-extra").size());
+    }
+
+    @Test
+    void signingSkipsOnlyRestrictedManualDraftsAndRejectsResigning() throws Exception {
+        allowManualDrafts();
+        String certId = signing
+            .initialize("admin",
+                true,
+                true,
+                signing.overview().preflight().reviewId())
+            .activeCertificateId();
+        SpkArtifactDto draft = packages.upload(file("1.0"), "admin");
+        assertEquals("DRAFT", draft.getState());
+        assertEquals(1, signing.overview().unsignedCount());
+        assertFalse(signing.available(draft));
+        assertSourceBlocked(() ->
+            signing.sign(packages.verifyUnsignedFile(draft.getId()),
+                "admin",
+                certId,
+                draft.getSha256(),
+                true));
+        workflow("job", "MANUAL");
+        SpkArtifactDto built = build("job", file("2.0"));
+        assertTrue(signing.available(built));
+        assertEquals(1, signing.overview().validCount());
+    }
+
+    @Test
+    void manualDraftExceptionRespectsPackageRulesAndExistingWorkflowOrigins() throws Exception {
+        allowManualDrafts();
+        workflow("job", "MANUAL");
+        MockMultipartFile upload = file("2.0");
+        SpkArtifactDto built = build("job", upload);
+        List<SpkOriginSnapshot> original = sources.history(built.getId());
+        assertSourceBlocked(() -> packages.upload(upload, "admin"));
+        assertEquals(original, sources.history(built.getId()));
+        publish(built);
+        assertSourceBlocked(() ->
+            packages.upload(file("reserved", "1.0"), "admin"));
+    }
+
+    @Test
+    void manualDraftExceptionExcludesCatalogImportsUpstreamAssetsAndStandaloneBuilds() throws Exception {
+        allowManualDrafts();
+        workflow("job", "MANUAL");
+        workflow("standalone", "MANUAL");
+        jdbc.update("DELETE FROM upstream_workflow_runs WHERE id='run-standalone'");
+        SpkArtifactDto draft = new SpkArtifactDto();
+        draft.setId("pending");
+        draft.setPackageId("fixture");
+        draft.setState("DRAFT");
+        for (SpkOriginInput input : List.of(new SpkOriginInput("EXTERNAL",
+                "LOCAL_UPLOAD",
+                null,
+                null,
+                null,
+                "catalog"),
+            SpkOriginInput.external(null, false, "catalog"),
+            SpkOriginInput.upstream("project", "run-job", "release.spk"),
+            SpkOriginInput.build("standalone"),
+            new SpkOriginInput("MANUAL",
+                "LOCAL_UPLOAD",
+                null,
+                null,
+                null,
+                "admin"))) {
+            assertSourceBlocked(() -> sources.record(draft, input, true));
+        }
+        draft.setState("APPROVED");
+        assertSourceBlocked(() ->
+            sources.record(draft, SpkOriginInput.manual("admin"), true));
     }
 
     @Test
@@ -356,6 +548,25 @@ class SpkSourcePolicyTest {
         assertEquals("DRAFT", packages.find(draft.getId(), false).getState());
     }
 
+    private void allowManualDrafts() throws Exception {
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"version":0,"allowManualUpload":false,"requireWorkflowBuild":true,"allowManualDraftUpload":true,
+                     "rules":[{"packageId":"reserved","projectId":"project","revision":"approved","kinds":["EXTERNAL"]}]}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.allowManualDraftUpload").value(true));
+    }
+
+    private void assertSourceBlocked(Executable action) {
+        ArtifactException error = assertThrows(ArtifactException.class, action);
+        assertEquals(ArtifactErrorCode.SPK_SOURCE_BLOCKED.getCode(),
+            error.getErrorCode());
+    }
+
     private void publish(SpkArtifactDto item) {
         packages.state(item.getId(), "APPROVED", "admin");
         packages.state(item.getId(), "PUBLISHED", "admin");
@@ -391,12 +602,17 @@ class SpkSourcePolicyTest {
     }
 
     private MockMultipartFile file(String version) throws IOException {
+        return file("fixture", version);
+    }
+
+    private MockMultipartFile file(String packageId,
+        String version) throws IOException {
         String info = """
-        package="fixture"
+        package="%s"
         version="%s"
         arch="geminilake"
         os_min_ver="7.0-40000"
-        """.formatted(version);
+        """.formatted(packageId, version);
         ByteArrayOutputStream payload = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(payload)) {
             gzip.write(new byte[1024]);

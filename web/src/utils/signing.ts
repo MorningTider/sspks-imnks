@@ -39,6 +39,7 @@ export function checkRecord(
 export function canIssue(record: ArtifactSignature) {
     if (
         !record.enabled ||
+        record.sourceBlocked ||
         !record.canSign ||
         record.integrity !== "MATCH" ||
         !record.activeCertificateId ||

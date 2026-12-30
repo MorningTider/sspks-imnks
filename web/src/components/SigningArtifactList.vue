@@ -11,6 +11,7 @@ import AdminPagination from "./AdminPagination.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import ArtifactSignaturePanel from "./ArtifactSignaturePanel.vue";
+import SpkOriginHistory from "./SpkOriginHistory.vue";
 
 const props = defineProps<{ refreshKey: number }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -88,7 +89,7 @@ watch(() => props.refreshKey, refresh);
                                 signatureStates[row.status]
                             }}</strong><br />
                             <small v-if="row.sourceBlocked" class="error"
-                                >来源受限，需重新构建</small
+                                >首次入库来源不符合当前策略，无法补签</small
                             >
                             <small v-if="row.certificateStatus"
                                 >证书{{
@@ -138,6 +139,11 @@ watch(() => props.refreshKey, refresh);
                     :sha256="selected.sha256"
                     @changed="emit('changed')"
                     @pending="pending = $event"
+                />
+                <SpkOriginHistory
+                    v-if="selected.sourceBlocked"
+                    :key="selected.artifactId"
+                    :artifact-id="selected.artifactId"
                 />
             </template>
         </AdminFormDialog>

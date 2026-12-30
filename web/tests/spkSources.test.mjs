@@ -36,6 +36,134 @@ function history(data) {
 const task = { manualUpload: false, taskId: "task-12", commitSha: "c0ffee" };
 const manual = { ...task, manualUpload: true };
 
+async function view(path) {
+    const { default: component } = await server.ssrLoadModule(path);
+    let state;
+    const wrapper = {
+        ...component,
+        setup(props, context) {
+            state ??= component.setup(props, context);
+            return state;
+        },
+    };
+    const render = () => renderToString(h(wrapper));
+    await render();
+    return { state, render };
+}
+
+const restricted = {
+    version: 2,
+    allowManualUpload: false,
+    requireWorkflowBuild: true,
+    rules: [
+        {
+            packageId: "fixture",
+            projectId: null,
+            revision: null,
+            kinds: ["BUILD"],
+        },
+    ],
+};
+
+test("流水线模式仅在独立开关开启时允许上传新草稿，旧开关互不替代", async (t) => {
+    let data = { ...restricted, allowManualUpload: true };
+    t.mock.method(globalThis, "fetch", async () => Response.json({ data }));
+    const { state, render } = await view("/src/pages/AdminUploadPage.vue");
+    await state.loadPolicy();
+    assert.doesNotMatch(await render(), /type="file"/);
+    assert.match(await render(), /前往安装包列表/);
+    data = { ...restricted, allowManualDraftUpload: true };
+    await state.loadPolicy();
+    const draft = await render();
+    assert.match(draft, /受限草稿/);
+    assert.match(draft, /type="file"/);
+    assert.match(draft, /新版本/);
+    data.requireWorkflowBuild = false;
+    await state.loadPolicy();
+    assert.doesNotMatch(await render(), /type="file"/);
+    data.allowManualUpload = true;
+    await state.loadPolicy();
+    const normal = await render();
+    assert.match(normal, /type="file"/);
+    assert.doesNotMatch(normal, /受限草稿/);
+});
+
+test("直传新草稿沿用管理员上传接口，保留被来源策略拒绝的文件", async (t) => {
+    const uploaded = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        assert.equal(url, "/api/admin/packages");
+        assert.equal(options.method, "POST");
+        assert.equal(options.headers.get("X-CSRF"), "test");
+        const file = options.body.get("file");
+        uploaded.push(file.name);
+        if (file.name === "fixture.spk")
+            return Response.json(
+                { msg: "来源策略禁止此操作", errorCode: "0010026" },
+                { status: 403 },
+            );
+        return Response.json({ data: { state: "DRAFT" } });
+    });
+    const { state, render } = await view("/src/pages/AdminUploadPage.vue");
+    const files = ["example.spk", "fixture.spk"].map(
+        (name) => new File(["test"], name),
+    );
+    state.choose({ target: { files } });
+    await state.upload();
+    assert.deepEqual(uploaded, []);
+    state.policy.value = { ...restricted, allowManualDraftUpload: true };
+    await state.upload();
+    assert.deepEqual(uploaded, ["example.spk", "fixture.spk"]);
+    const result = await render();
+    assert.match(result, /example.spk · 通过 · 受限草稿/);
+    assert.match(result, /fixture.spk · 失败 · 来源策略禁止此操作/);
+    assert.deepEqual(state.selected.value, [files[1]]);
+});
+
+test("保存受限草稿开关保留白名单与修订，切换模式不自动放开普通上传", async (t) => {
+    const confirm = await server.ssrLoadModule(
+        "/src/utils/adminConfirmation.ts",
+    );
+    const { state, render } = await view(
+        "/src/components/SpkSourcePolicyPanel.vue",
+    );
+    state.apply({ ...restricted });
+    assert.doesNotMatch(await render(), /受限草稿/);
+    state.apply({ ...restricted, allowManualDraftUpload: false });
+    assert.match(await render(), /受限草稿/);
+    state.policy.value.allowManualDraftUpload = true;
+    let saved;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf") {
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        }
+        assert.equal(options.method, "PUT");
+        assert.equal(options.headers.get("X-CSRF"), "test");
+        saved = JSON.parse(options.body);
+        return Response.json({ data: { ...saved, version: 3 } });
+    });
+    const saving = state.save();
+    confirm.finishAdminConfirmation(true);
+    await saving;
+    assert.deepEqual(saved, { ...restricted, allowManualDraftUpload: true });
+    state.policy.value.requireWorkflowBuild = false;
+    state.resetUploadMode();
+    assert.equal(state.policy.value.allowManualUpload, false);
+    assert.equal(state.policy.value.allowManualDraftUpload, false);
+    assert.doesNotMatch(await render(), /受限草稿/);
+    state.policy.value.allowManualDraftUpload = true;
+    const unrestricted = state.save();
+    confirm.finishAdminConfirmation(true);
+    await unrestricted;
+    assert.equal(saved.requireWorkflowBuild, false);
+    assert.equal(saved.allowManualDraftUpload, false);
+});
+
 test("版本列表优先展示首次来源，缺少凭据时区分手动上传、成功任务和无记录", () => {
     assert.equal(sourceLabel("BUILD", manual), "平台构建");
     assert.equal(sourceLabel("MANUAL", task), "手动上传");
@@ -59,6 +187,8 @@ test("历史任务显示提交和缺失凭据提示，手动上传记录与任�
         assert.match(html, /成功构建任务 task-12/);
         assert.match(html, /提交 c0ffee/);
         assert.match(html, /缺少首次入库凭据/);
+        if (evidence.manualUpload)
+            assert.match(html, /重新开放上传不会补齐凭据/);
         assert.doesNotMatch(html, /平台构建|未记录来源/);
     }
 });

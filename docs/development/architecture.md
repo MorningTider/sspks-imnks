@@ -293,6 +293,14 @@ ORDER BY c.claimed_at;
 4. **批准与发布。** 常规路径为 `DRAFT → APPROVED → PUBLISHED`。发布时重新检查文件快照、来源、签名和依赖，并按配置核对升级、验收和多架构证据。状态更新要求旧状态仍然匹配，同时写入发布事件。下架进入 `UNLISTED`，通过检查后可重新发布。撤回进入 `WITHDRAWN`，再次发布前需要重新批准。
 5. **为设备选版本。** [正式源服务](../../server/src/main/java/com/morningtider/spk/repository/service/impl/DsmRepositoryServiceImpl.java)的 `catalog` 按[供源规则](../../server/src/main/java/com/morningtider/spk/repository/support/DsmSupplyPolicy.java)为每个套件选取目标设备可用的最新本地版本，再补入没有同 ID 本地候选的外部条目。验收目录单独检查指定文件。设备看到验收包不代表正式目录已经更新。
 
+### 受限草稿的入库与后续检查
+
+[管理员直传](../platform/source-policy.md#保留流水线限制并上传新草稿)沿用 `POST /api/admin/packages`。服务端根据实际入口生成来源，客户端不能指定来源。受限草稿沿用 `DRAFT` 状态，能否用于后续操作由首次入库凭据和当前策略决定。
+
+1. `storePrepared` 按套件 ID、版本和架构查重。[来源服务](../../server/src/main/java/com/morningtider/spk/artifact/service/impl/SpkSourceServiceImpl.java)只在 `requireWorkflowBuild` 和 `allowManualDraftUpload` 同时开启时受理直传例外。必须是未受套件 ID 规则保护的新草稿，首次来源和触发方式均为 `MANUAL`，且没有关联项目、运行和任务。随目录上传的触发方式为 `LOCAL_UPLOAD`，手动启动流水线组包的来源为 `BUILD`，两者都沿用各自的来源检查。
+2. 来源服务在入库事务内记录首次来源并返回 `Intake.RESTRICTED_DRAFT`。存储服务移动文件后仍校验文件内容，跳过自动签发。已有同版同架构的记录不能使用这项例外。重复提交仍核对首次来源，失败时回滚本次入库，保留原记录。
+3. 补签、验收、审批、发布和回退按原规则复核来源。缺少首次凭据的历史上传标记、后续成功任务和重复提交都不能代替流水线构建凭据。需要发布时，通过允许的流水线构建新版本，沿用原验收和审批流程。
+
 ## 故障边界与恢复依据
 
 | 中断位置 | 可能保留的状态 | 处理方式 |
@@ -307,6 +315,7 @@ ORDER BY c.claimed_at;
 
 ## 核心回归场景
 
+- 在 `server` 运行 `mvn -Dtest=SpkSourcePolicyTest,SpkSigningTest test`，核对旧配置、管理员直传、重复入库、套件白名单、签名和发布限制。在 `web` 运行 `node --test tests/spkSources.test.mjs tests/signing.test.mjs`，核对上传选项、策略保存和补签条件。
 - [发布集成测试](../../server/src/test/java/com/morningtider/spk/repository/DsmPublishingFlowTest.java)覆盖 SQLite 并发读写、暂存期间租约到期、任务关联失败回滚和校验后文件变化。
 - [保留策略测试](../../server/src/test/java/com/morningtider/spk/repository/RepositoryRetentionTest.java)覆盖过期清理预览、并发领取、引用变更和失败重试。
 - [目录测试](../../server/src/test/java/com/morningtider/spk/repository/DsmRepositoryTest.java)覆盖按 DSM 版本、机型与架构筛选，以及新版本不兼容时保留旧版本。

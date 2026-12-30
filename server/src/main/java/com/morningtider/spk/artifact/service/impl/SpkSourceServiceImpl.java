@@ -109,7 +109,8 @@ public class SpkSourceServiceImpl implements SpkSourceService {
         SpkSourcePolicy updated = new SpkSourcePolicy(policy.version() + 1,
             policy.allowManualUpload(),
             policy.requireWorkflowBuild(),
-            policy.rules());
+            policy.rules(),
+            policy.allowManualDraftUpload());
         try {
             if (sources.append(policy.version(),
                     json.writeValueAsString(updated),
@@ -158,7 +159,7 @@ public class SpkSourceServiceImpl implements SpkSourceService {
 
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
-    public void record(SpkArtifactDto artifact,
+    public Intake record(SpkArtifactDto artifact,
         SpkOriginInput input,
         boolean initial) {
         SpkOriginDo row;
@@ -182,7 +183,21 @@ public class SpkSourceServiceImpl implements SpkSourceService {
         if (input.reference() != null) row.setSourceRef(input.reference());
         row.setRecordedAt(System.currentTimeMillis());
         SpkSourcePolicy policy = current();
-        check(policy, artifact.getPackageId(), row, row.getProjectId());
+        // 例外只在首次直传时生效，审批、签发和复用始终重查原始来源。
+        boolean draftOnly =
+            initial &&
+            policy.allowManualDraftUpload() &&
+            "DRAFT".equals(artifact.getState()) &&
+            "MANUAL".equals(input.kind()) &&
+            "MANUAL".equals(input.trigger()) &&
+            input.projectId() == null &&
+            input.runId() == null &&
+            input.taskId() == null;
+        if (draftOnly) {
+            checkRules(policy, artifact.getPackageId(), row, null);
+        } else {
+            check(policy, artifact.getPackageId(), row, row.getProjectId());
+        }
         if (!initial) {
             // 相同内容再次回传也不能把首次手工上传变成可信构建。
             checkOriginal(policy, artifact, row.getProjectId());
@@ -190,6 +205,7 @@ public class SpkSourceServiceImpl implements SpkSourceService {
         sources.record(row);
         matrix.bind(row);
         acceptanceRelease.bindBuild(row);
+        return draftOnly ? Intake.RESTRICTED_DRAFT : Intake.REGULAR;
     }
 
     @Override
@@ -233,14 +249,23 @@ public class SpkSourceServiceImpl implements SpkSourceService {
             row == null ||
             "MANUAL".equals(row.getKind()) ||
             "LOCAL_UPLOAD".equals(row.getTriggerKind());
-        boolean workflow =
-            row != null && row.getRunId() != null && row.getRevision() != null;
         if ((!policy.allowManualUpload() && manual) ||
             (policy.requireWorkflowBuild() &&
-                (!workflow || !"BUILD".equals(row.getKind())))) {
+                (!isWorkflow(row) || !"BUILD".equals(row.getKind())))) {
             throw new ArtifactException(ArtifactErrorCode.SPK_SOURCE_BLOCKED);
         }
+        checkRules(policy, packageId, row, projectId);
+    }
 
+    private boolean isWorkflow(SpkOriginDo row) {
+        return (row != null && row.getRunId() != null && row.getRevision() != null);
+    }
+
+    private void checkRules(SpkSourcePolicy policy,
+        String packageId,
+        SpkOriginDo row,
+        String projectId) {
+        boolean workflow = isWorkflow(row);
         boolean packageRestricted = false;
         boolean packageAllowed = false;
         boolean projectRestricted = false;

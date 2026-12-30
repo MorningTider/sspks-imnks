@@ -10737,6 +10737,8 @@ class DsmPublishingFlowTest {
             """,
             now,
             now);
+        // JDBC 插入设备后刷新同一事务内的 MyBatis 查询，避免同一毫秒复用空目标列表。
+        sqlSession.clearCache();
     }
 
     private String officialSetup(String revision,

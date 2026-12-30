@@ -143,6 +143,20 @@ test("签名列表和详情的记录不能代替实际 SPK 文件核验", async 
     );
     assert.throws(() => checkRecord(row, row.artifactId, "1".repeat(64)));
 });
+test("即使文件摘要一致，来源受限时仍说明首次入库要求并禁止补签", async (t) => {
+    const calls = api(t, () => ({ ...row, sourceBlocked: true }));
+    const { state, render } = await view(panel, props);
+    await state.inspect(true);
+    const page = await render();
+    assert.match(page, /首次入库凭据/);
+    assert.match(page, /不会改变历史包的来源/);
+    assert.doesNotMatch(page, /签发独立签名/);
+    await state.sign();
+    assert.deepEqual(
+        calls.map((call) => call.url),
+        [artifactPath + "/verify"],
+    );
+});
 test("生成主密钥不接收密钥值或路径，正式启用需要另行确认", async (t) => {
     const calls = api(t, () => ({ ...initial, masterKeySource: "MANAGED" }));
     const { state, render } = await view(admin);

@@ -12,6 +12,14 @@ import java.util.Set;
  */
 public interface SpkSourceService {
     /**
+     * 入库事务对新制品的处理方式，受限草稿只保留文件和来源记录。
+     */
+    enum Intake {
+        REGULAR,
+        RESTRICTED_DRAFT,
+    }
+
+    /**
      * 读取生效策略。
      *
      * @return 策略及其版本
@@ -41,8 +49,11 @@ public interface SpkSourceService {
      * @param artifact 入库制品
      * @param input 服务端确认的来源
      * @param initial 是否为本次新建的制品
+     * @return 当前策略允许的入库方式
      */
-    void record(SpkArtifactDto artifact, SpkOriginInput input, boolean initial);
+    Intake record(SpkArtifactDto artifact,
+        SpkOriginInput input,
+        boolean initial);
 
     /**
      * 对发布、审批和回退目标检查首次来源资格，复用旧包不产生新的授权。

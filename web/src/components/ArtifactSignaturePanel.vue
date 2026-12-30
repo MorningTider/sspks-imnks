@@ -158,10 +158,10 @@ onMounted(() => inspect());
                 >
             </div>
             <p v-if="!current.enabled">
-                平台尚未启用签名。管理员可到「系统管理 → 套件签名」配置。
+                平台尚未启用签名。管理员可到「套件发布 → 套件签名」配置。
             </p>
             <p v-if="current.sourceBlocked" class="error">
-                按当前来源策略无法补签，请通过允许的流水线重新构建。
+                首次入库凭据缺失或来源不符合当前策略，无法补签。请查看下方「安装包入库来源」。开启受限草稿上传不会改变历史包的来源。需要发布时，请通过允许的流水线构建新版本。
             </p>
             <p v-if="current.message">{{ current.message }}</p>
             <p>
@@ -210,9 +210,7 @@ onMounted(() => inspect());
                 <p>
                     在用证书指纹 <code>{{ current.activeFingerprint }}</code>
                 </p>
-                <p>
-                    签发时会重新核对文件与来源策略。来源受限的制品请经流水线重新构建。
-                </p>
+                <p>签发时会重新核对文件与来源策略。</p>
                 <label
                     >已核对的 SHA-256
                     <input

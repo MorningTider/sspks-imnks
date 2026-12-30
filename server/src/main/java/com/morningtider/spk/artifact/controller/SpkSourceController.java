@@ -55,7 +55,8 @@ public class SpkSourceController {
         SpkSourcePolicy input = new SpkSourcePolicy(policy.version(),
             policy.allowManualUpload(),
             policy.requireWorkflowBuild(),
-            policy.rules());
+            policy.rules(),
+            policy.allowManualDraftUpload());
         return ResultUtils.success(SpkSourcePolicyVo.from(sources.save(input, actor.getName())));
     }
 
