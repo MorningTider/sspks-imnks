@@ -50,6 +50,12 @@ function resetUploadMode() {
     value.allowManualUpload = false;
     if (value.allowManualDraftUpload !== undefined)
         value.allowManualDraftUpload = false;
+    resetTrustedImports();
+}
+
+function resetTrustedImports() {
+    if (policy.value?.allowTrustedImports !== undefined)
+        policy.value.allowTrustedImports = false;
 }
 
 async function perform(action: () => Promise<void>) {
@@ -116,13 +122,22 @@ function save() {
     return perform(async () => {
         const value = policy.value;
         if (!value || invalid.value) return;
+        const allowTrustedImports =
+            value.allowTrustedImports &&
+            value.requireWorkflowBuild &&
+            value.allowManualDraftUpload === true;
         const ok = await confirmAdmin({
             title: "保存安装包来源策略",
             message:
                 "新规则将立即用于入库、审批、发布和回退。已发布的版本仍保留在套件源中。" +
-                (value.requireWorkflowBuild && value.allowManualDraftUpload
-                    ? "管理员直传的新包仅保存为受限草稿。历史包的首次来源和补签资格保持原有要求。"
-                    : "缺少首次入库凭据的包无法通过受限发布。"),
+                (allowTrustedImports
+                    ? "管理员可在版本详情中逐包核验并批准可信导入。批准后仍须按发布要求签发和审批。"
+                    : value.requireWorkflowBuild && value.allowManualDraftUpload
+                      ? "管理员直传的新包仅保存为受限草稿。历史包不会自动取得补签资格。"
+                      : "缺少首次入库凭据的包无法通过受限发布。") +
+                (value.allowTrustedImports !== undefined
+                    ? "保存新策略会使先前的可信导入授权失效。"
+                    : ""),
             confirmLabel: "保存并生效",
         });
         if (!ok) return;
@@ -131,6 +146,7 @@ function save() {
                 ...value,
                 allowManualDraftUpload:
                     value.allowManualDraftUpload && value.requireWorkflowBuild,
+                allowTrustedImports,
                 rules: value.rules.map((rule) => ({
                     ...rule,
                     packageId: rule.packageId?.trim() || null,
@@ -157,7 +173,7 @@ function save() {
                         v-model="policy.requireWorkflowBuild"
                         @change="resetUploadMode"
                     />
-                    只允许发布通过流水线构建的 SPK
+                    默认只允许发布通过流水线构建的 SPK
                 </label>
                 <small
                     >手动和定时启动的流水线均可。启用后，外部成品和独立任务的产物无法入库。</small
@@ -172,13 +188,31 @@ function save() {
                             <input
                                 type="checkbox"
                                 v-model="policy.allowManualDraftUpload"
+                                @change="resetTrustedImports"
                             />
                             允许管理员手动上传新 SPK 为受限草稿
                         </label>
                         <small>
                             仅限「上传安装包」直传。套件 ID
-                            白名单仍生效。草稿不能签发、验收、审批或发布。历史包的来源不变。发布时须通过允许的流水线构建新版本。
+                            白名单仍生效。受限草稿不能直接签发、审批或发布，历史包的来源不变。
                         </small>
+                        <template
+                            v-if="
+                                policy.allowManualDraftUpload &&
+                                typeof policy.allowTrustedImports === 'boolean'
+                            "
+                        >
+                            <label class="choice">
+                                <input
+                                    type="checkbox"
+                                    v-model="policy.allowTrustedImports"
+                                />
+                                允许逐包审核可信导入
+                            </label>
+                            <small
+                                >首次申请仅限手动上传的草稿，包括保留手动标记且未关联构建任务的历史草稿。请在「版本详情」中逐包提交来源和摘要。隔离核验通过并经人工批准后，才能按常规要求签发、审批和发布。授权不能用于流水线复用。保存新策略会使先前授权失效。</small
+                            >
+                        </template>
                     </template>
                     <small v-else>当前服务端的流水线模式禁止手动上传。</small>
                 </template>

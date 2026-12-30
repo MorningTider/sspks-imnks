@@ -788,7 +788,7 @@ public class PackageStoreImpl implements PackageStore {
         SpkFileVerification prepared,
         PublicationTargetDto target) {
         SpkArtifactDto artifact = find(id, false);
-        requireTransition(artifact, state);
+        requireTransition(artifact, state, runId);
         if (state.equals(artifact.getState())) {
             if ("APPROVED".equals(state)) {
                 SpkFileVerification checked = forRelease(artifact, prepared);
@@ -868,6 +868,7 @@ public class PackageStoreImpl implements PackageStore {
                     !canPublishAutomatically(current, firmware, target)) {
                     return false;
                 }
+                sourcePolicy.requireOriginal(current);
                 requireVerification(current, verification);
                 if ("DRAFT".equals(current.getState())) {
                     transition(current, "APPROVED", actor, null, verification);
@@ -941,7 +942,7 @@ public class PackageStoreImpl implements PackageStore {
                 SpkArtifactDto artifact = find(verification.id(), false);
                 if ("PUBLISHED".equals(artifact.getState())) {
                     requireVerification(artifact, verification);
-                    sourcePolicy.requireAllowed(artifact, null);
+                    sourcePolicy.requireAllowed(artifact, runId);
                     return true;
                 }
                 if (!"APPROVED".equals(artifact.getState()) ||
@@ -1103,9 +1104,11 @@ public class PackageStoreImpl implements PackageStore {
         }
     }
 
-    private void requireTransition(SpkArtifactDto artifact, String state) {
+    private void requireTransition(SpkArtifactDto artifact,
+        String state,
+        String runId) {
         if ("APPROVED".equals(state) || "PUBLISHED".equals(state)) {
-            sourcePolicy.requireAllowed(artifact, null);
+            sourcePolicy.requireAllowed(artifact, runId);
         }
         if ("PUBLISHED".equals(state) && artifact.isPublicReleaseBlocked()) {
             throw new ArtifactException(ArtifactErrorCode.SPK_PRIVATE_PACKAGE);
@@ -1125,7 +1128,7 @@ public class PackageStoreImpl implements PackageStore {
         String actor,
         String runId,
         SpkFileVerification verification) {
-        requireTransition(artifact, state);
+        requireTransition(artifact, state, runId);
         if ("APPROVED".equals(state) || "PUBLISHED".equals(state)) {
             matrix.requireGrant(artifact.getId(),
                 runId,

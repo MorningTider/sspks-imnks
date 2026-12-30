@@ -3,6 +3,7 @@ import { readTargetProfile } from "../utils/targetProfile";
 import SpkOriginHistory from "./SpkOriginHistory.vue";
 import SpkDiffPanel from "./SpkDiffPanel.vue";
 import ArtifactSignaturePanel from "./ArtifactSignaturePanel.vue";
+import TrustedImportPanel from "./TrustedImportPanel.vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed, onMounted, ref } from "vue";
 import { formatDateTime } from "../utils/dateTime";
@@ -33,7 +34,32 @@ const history = ref(null);
 const error = ref("");
 const working = ref(false);
 const signatureBusy = ref(false);
-const busy = computed(() => working.value || signatureBusy.value);
+const trustedBusy = ref(false);
+const signingRevision = ref(0);
+const busy = computed(
+    () => working.value || signatureBusy.value || trustedBusy.value,
+);
+const available = computed(
+    () =>
+        !["ARCHIVED", "PURGED", "PURGING", "DELETING"].includes(
+            history.value?.state,
+        ),
+);
+const manualSource = computed(() => {
+    const artifact = history.value?.artifact;
+    const source = artifact?.sources?.[0];
+    const evidence = artifact?.legacy_evidence;
+    return (
+        source === "MANUAL" ||
+        (source === "UNKNOWN" && evidence?.manualUpload && !evidence.taskId)
+    );
+});
+
+function trustedChanged() {
+    signingRevision.value++;
+    emit("changed");
+}
+
 const packageVersions = ref([]);
 const categoryInput = ref("");
 const offeredVersion = ref(null);
@@ -500,6 +526,14 @@ function approveHistory() {
             <p v-if="error" class="error" role="alert">
                 {{ error }}
             </p>
+            <TrustedImportPanel
+                v-if="available && manualSource"
+                :key="'trusted-' + history.id"
+                :artifact="history.artifact"
+                :disabled="working || signatureBusy"
+                @pending="trustedBusy = $event"
+                @changed="trustedChanged"
+            />
             <RuntimeChecksPanel
                 :key="history.id"
                 :package-id="history.packageId"
@@ -524,13 +558,10 @@ function approveHistory() {
                 }}
             </button>
             <ArtifactSignaturePanel
-                v-if="
-                    !['ARCHIVED', 'PURGED', 'PURGING', 'DELETING'].includes(
-                        history.state,
-                    )
-                "
+                v-if="available"
+                :inert="trustedBusy"
                 @pending="signatureBusy = $event"
-                :key="'signing-' + history.id"
+                :key="'signing-' + history.id + '-' + signingRevision"
                 :artifact-id="history.id"
                 :sha256="history.sha256"
             />

@@ -110,7 +110,17 @@ function upload() {
                 手动上传已关闭。可在「安装包列表」展开「安装包来源策略」查看设置。
             </p>
             <p v-else-if="draftOnly">
-                仅保存为受限草稿，不能签发、验收、审批或发布。同一套件和架构不能重传已有版本。白名单保护的套件不接受直传。发布时须通过允许的流水线构建新版本。
+                仅保存为受限草稿，同一套件和架构不能重传已有版本。白名单保护的套件不接受直传。
+                <template v-if="policy.allowTrustedImports === true"
+                    >需要发布成品包时，在下方「上传记录 → 版本详情 →
+                    可信导入」提交独立摘要和来源，核验后申请逐包授权。</template
+                >
+                <template v-else
+                    >草稿不能直接签发、审批或发布。可通过允许的流水线构建新版本。<template
+                        v-if="policy.allowTrustedImports === false"
+                        >如需逐包核验，请先在「安装包来源策略」开启可信导入。</template
+                    ></template
+                >
             </p>
             <p v-else>读取版本和架构，校验通过后保存为草稿。</p>
         </div>

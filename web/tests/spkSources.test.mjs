@@ -164,6 +164,53 @@ test("保存受限草稿开关保留白名单与修订，切换模式不自动�
     assert.equal(saved.allowManualDraftUpload, false);
 });
 
+test("可信导入默认关闭，仅在允许管理员上传受限草稿时可单独授权", async (t) => {
+    const confirm = await server.ssrLoadModule(
+        "/src/utils/adminConfirmation.ts",
+    );
+    const { state, render } = await view(
+        "/src/components/SpkSourcePolicyPanel.vue",
+    );
+    const drafts = { ...restricted, allowManualDraftUpload: true };
+    state.apply(drafts);
+    assert.doesNotMatch(await render(), /允许逐包审核可信导入/);
+    state.apply({ ...drafts, allowTrustedImports: false });
+    assert.match(await render(), /允许逐包审核可信导入/);
+    let saved;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
+        saved = JSON.parse(options.body);
+        return Response.json({ data: saved });
+    });
+    state.policy.value.allowTrustedImports = true;
+    const saving = state.save();
+    assert.match(
+        confirm.pendingConfirmation.value.message,
+        /使先前的可信导入授权失效/,
+    );
+    confirm.finishAdminConfirmation(true);
+    await saving;
+    assert.deepEqual(saved, { ...drafts, allowTrustedImports: true });
+    state.policy.value.allowManualDraftUpload = false;
+    state.resetTrustedImports();
+    assert.equal(state.policy.value.allowTrustedImports, false);
+    assert.doesNotMatch(await render(), /允许逐包审核可信导入/);
+    state.apply({
+        ...drafts,
+        allowTrustedImports: true,
+        requireWorkflowBuild: false,
+    });
+    const changing = state.save();
+    confirm.finishAdminConfirmation(true);
+    await changing;
+    assert.equal(saved.allowTrustedImports, false);
+    assert.equal(saved.allowManualDraftUpload, false);
+    assert.equal(saved.allowManualUpload, false);
+});
+
 test("版本列表优先展示首次来源，缺少凭据时区分手动上传、成功任务和无记录", () => {
     assert.equal(sourceLabel("BUILD", manual), "平台构建");
     assert.equal(sourceLabel("MANUAL", task), "手动上传");

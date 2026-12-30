@@ -46,7 +46,7 @@
 | --- | --- | --- |
 | 套件发布 | 安装包列表、发布审批、上传安装包 | [保留流水线限制并上传新草稿](platform/source-policy.md#保留流水线限制并上传新草稿) · [发布状态、验收、回退和保留策略](platform/publishing.md) |
 | 套件发布 | 发布渠道 | [按设备或组分配渠道与回退](platform/release-channels.md) |
-| 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](platform/source-policy.md) · [比较两个 SPK](platform/artifact-diff.md) |
+| 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](platform/source-policy.md) · [逐包审核可信导入](platform/trusted-import.md) · [比较两个 SPK](platform/artifact-diff.md) |
 | 构建与上游 | 多架构组包、运行依赖 | [多架构统一发布](platform/multi-architecture.md) · [发布前依赖检查](platform/dependency-availability.md) · [测试机安装计划和回退](verification/test-plan.md) |
 | 设备管理 | 验收任务 | [流水线实机验收和审批](verification/acceptance-workflow.md) · [隔离测试机执行器](verification/nas-execution.md) · [菜单可见性](verification/menu-verification.md) |
 | 设备管理 | 群晖服务器 → 服务器详情 | [设备连接与同步](verification/device-connection.md) · [Agent 一键配置与手动配对](verification/device-agent.md) · [检查和升级采集脚本](verification/device-agent.md#更新监控采集脚本) · [套件清单、预检和命令行](verification/device-preflight.md) |
@@ -84,6 +84,7 @@
 | 要解释的现象 | 对应设计 |
 | --- | --- |
 | Worker 已经上传文件，为什么 DSM 还看不到版本 | [平台架构、入库和发布](development/architecture.md) |
+| 手动上传包怎样取得单独授权，哪些变化会使凭据失效 | [可信导入的授权与复核](development/architecture.md#可信导入的授权与复核) |
 | 流程已经修改，为什么原运行继续使用旧配置 | [流水线快照、节点条件与重试](development/workflow-design.md) |
 | 同一标签被跳过，或两个不同标签同时构建 | [定时检查、去重、补试与并发](development/scheduling-design.md) |
 | 队列有任务而实例数没有增加，或任务完成后暂未缩容 | [Worker 资源决策与进程回收](development/worker-design.md) |

@@ -3156,3 +3156,57 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_external_source_targets','','第三方套件源的默认查询目标'),
  ('spk_external_source_targets','source_id','第三方套件源标识，其固件取自同一源配置'),
  ('spk_external_source_targets','model','默认查询的完整机型标识，决定查询时的 CPU 架构');
+
+-- 可信导入只授权一次直传的确定内容，不修改来源表和工作流记录。
+CREATE TABLE IF NOT EXISTS spk_trusted_imports (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT UNIQUE NOT NULL,
+    artifact_id TEXT NOT NULL REFERENCES spk_artifacts(id) ON DELETE CASCADE,
+    package_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    artifact_arch TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    source TEXT NOT NULL,
+    model TEXT NOT NULL,
+    arch TEXT NOT NULL,
+    firmware TEXT NOT NULL,
+    policy_version INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('RUNNING','FAILED','VERIFIED','APPROVED','REVOKED')),
+    message TEXT NOT NULL,
+    checks_json TEXT NOT NULL DEFAULT '[]',
+    scope TEXT,
+    reviewer TEXT,
+    reviewed_at INTEGER,
+    revoked_by TEXT,
+    revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS spk_trusted_imports_by_artifact ON spk_trusted_imports(artifact_id,seq DESC);
+CREATE INDEX IF NOT EXISTS spk_trusted_imports_active ON spk_trusted_imports(created_at) WHERE status='RUNNING';
+INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_trusted_imports','','逐制品可信导入的核验、人工授权与撤销凭据'),
+    ('spk_trusted_imports','seq','申请顺序，仅最新一份可生效'),
+    ('spk_trusted_imports','id','核验申请编号'),
+    ('spk_trusted_imports','artifact_id','直传制品编号'),
+    ('spk_trusted_imports','package_id','套件标识快照'),
+    ('spk_trusted_imports','version','套件版本快照'),
+    ('spk_trusted_imports','artifact_arch','制品声明架构'),
+    ('spk_trusted_imports','sha256','独立核对的文件摘要'),
+    ('spk_trusted_imports','source','管理员核对的无凭据来源地址'),
+    ('spk_trusted_imports','model','验收目标机型'),
+    ('spk_trusted_imports','arch','目标芯片'),
+    ('spk_trusted_imports','firmware','目标系统版本'),
+    ('spk_trusted_imports','policy_version','提交时的来源策略版本'),
+    ('spk_trusted_imports','fingerprint','隔离验收规则摘要'),
+    ('spk_trusted_imports','actor','发起管理员'),
+    ('spk_trusted_imports','created_at','申请时间毫秒'),
+    ('spk_trusted_imports','status','核验及授权状态'),
+    ('spk_trusted_imports','message','核验结论'),
+    ('spk_trusted_imports','checks_json','受信验收工具的检查明细'),
+    ('spk_trusted_imports','scope','隔离验收范围'),
+    ('spk_trusted_imports','reviewer','批准管理员'),
+    ('spk_trusted_imports','reviewed_at','批准时间毫秒'),
+    ('spk_trusted_imports','revoked_by','撤销管理员'),
+    ('spk_trusted_imports','revoked_at','撤销时间毫秒');

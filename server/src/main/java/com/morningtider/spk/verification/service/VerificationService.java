@@ -1,6 +1,7 @@
 package com.morningtider.spk.verification.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.morningtider.spk.verification.dto.VerificationDto.Findings;
 import com.morningtider.spk.verification.dto.VerificationDto.Overview;
 import com.morningtider.spk.verification.dto.VerificationDto.Report;
 import com.morningtider.spk.verification.dto.VerificationDto.Target;
@@ -75,6 +76,21 @@ public interface VerificationService {
      * @return 手工验收任务
      */
     Report run(String project, long revision, String artifact, String actor);
+
+    /**
+     * 对已校验的手动导入包执行隔离验收。导入流程单独保存证据，不能用来替代流水线报告。
+     *
+     * @param target 平台从制品库取得的文件和已核对的摘要
+     * @return 含失败和未覆盖项的真实验收结论，供导入流程判断是否允许审核
+     */
+    Findings verifyImport(Target target);
+
+    /**
+     * 固定导入策略和已批准验收参数的摘要。导入流程在验收前后和放行时复核。
+     *
+     * @return 当前策略的 SHA-256
+     */
+    String importPolicyFingerprint();
 
     /**
      * 校验节点在兼容性检查后执行，只有未覆盖且策略允许时才可继续。

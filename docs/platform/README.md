@@ -8,7 +8,7 @@
 
 | 步骤 | 核对要点 | 手册 |
 | --- | --- | --- |
-| 1. 确认来源 | 流水线、直接导入、手动上传是否允许。检查项目或包级限制 | [安装包来源策略](source-policy.md) |
+| 1. 确认来源 | 流水线、直接导入、手动上传是否允许。检查项目或包级限制 | [安装包来源策略](source-policy.md) · [逐包审核可信导入](trusted-import.md) |
 | 2. 检查产物 | 核对版本差异、权限、启停和迁移脚本，确认运行依赖在目标架构可用 | [比较两个 SPK](artifact-diff.md) · [依赖可用性](dependency-availability.md) |
 | 3. 验收候选 | 确认报告与候选摘要一致。不同架构分别核验，同版重放与跨版本升级分开记录 | [验收与设备](../verification/README.md) · [多架构整批发布](multi-architecture.md) |
 | 4. 审批并发布 | 确认目标、签名、审批路径、发布记录和正式目录 | [发布、验收与版本管理](publishing.md) · [签发与离线验签](artifact-signing.md) |

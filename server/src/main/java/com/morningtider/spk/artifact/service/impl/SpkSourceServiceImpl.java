@@ -13,6 +13,7 @@ import com.morningtider.spk.artifact.exception.ArtifactErrorCode;
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.mapper.SpkSourceMapper;
 import com.morningtider.spk.artifact.service.SpkSourceService;
+import com.morningtider.spk.artifact.service.TrustedImportService;
 import com.morningtider.spk.signing.service.SpkSigningService;
 import com.morningtider.spk.upstream.component.WorkflowMatrix;
 import jakarta.annotation.Resource;
@@ -58,6 +59,10 @@ public class SpkSourceServiceImpl implements SpkSourceService {
 
     @Resource
     private ObjectMapper json;
+
+    @Resource
+    @Lazy
+    private TrustedImportService trustedImports;
 
     @Override
     public SpkSourcePolicy current() {
@@ -110,7 +115,8 @@ public class SpkSourceServiceImpl implements SpkSourceService {
             policy.allowManualUpload(),
             policy.requireWorkflowBuild(),
             policy.rules(),
-            policy.allowManualDraftUpload());
+            policy.allowManualDraftUpload(),
+            policy.allowTrustedImports());
         try {
             if (sources.append(policy.version(),
                     json.writeValueAsString(updated),
@@ -220,11 +226,20 @@ public class SpkSourceServiceImpl implements SpkSourceService {
         if (policy.allowManualUpload() &&
             !policy.requireWorkflowBuild() &&
             policy.rules().isEmpty()) return;
+        // 只给该制品的手工签发和常规审核授予例外。流水线与重复入库仍检查首次来源。
+        if (runId == null &&
+            policy.allowTrustedImports() &&
+            trustedImports.authorized(artifact, policy)) return;
         SpkOriginDo run = runId == null ? null : sources.workflow(runId);
         if (runId != null && run == null) throw new ArtifactException(ArtifactErrorCode.SPK_SOURCE_BLOCKED);
         checkOriginal(policy,
             artifact,
             run == null ? null : run.getProjectId());
+    }
+
+    @Override
+    public void requireOriginal(SpkArtifactDto artifact) {
+        checkOriginal(current(), artifact, null);
     }
 
     private void checkOriginal(SpkSourcePolicy policy,

@@ -10,7 +10,8 @@ public record SpkSourcePolicyVo(Long version,
     Boolean allowManualUpload,
     Boolean requireWorkflowBuild,
     List<SpkSourcePolicy.Rule> rules,
-    Boolean allowManualDraftUpload) {
+    Boolean allowManualDraftUpload,
+    Boolean allowTrustedImports) {
     /**
      * 组装管理端可编辑策略。
      *
@@ -22,6 +23,7 @@ public record SpkSourcePolicyVo(Long version,
             policy.allowManualUpload(),
             policy.requireWorkflowBuild(),
             policy.rules(),
-            policy.allowManualDraftUpload());
+            policy.allowManualDraftUpload(),
+            policy.allowTrustedImports());
     }
 }

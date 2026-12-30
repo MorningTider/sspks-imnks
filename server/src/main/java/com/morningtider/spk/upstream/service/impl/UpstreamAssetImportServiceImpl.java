@@ -98,6 +98,7 @@ public class UpstreamAssetImportServiceImpl
         UpstreamAssetDto asset = releaseAsset(candidate, name, digest);
         SpkArtifactDto existing = findImportedAsset(projectId, candidate, asset);
         if (existing != null) {
+            sourcePolicy.requireOriginal(existing);
             sourcePolicy.requireAllowed(existing, null);
             return existing;
         }
@@ -127,6 +128,7 @@ public class UpstreamAssetImportServiceImpl
             candidate,
             asset);
         if (existing != null) {
+            sourcePolicy.requireOriginal(existing);
             sourcePolicy.requireAllowed(existing, runId);
             return existing;
         }

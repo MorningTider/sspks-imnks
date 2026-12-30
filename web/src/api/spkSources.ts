@@ -38,6 +38,7 @@ export interface SourcePolicy {
     version: number;
     allowManualUpload: boolean;
     allowManualDraftUpload?: boolean;
+    allowTrustedImports?: boolean;
     requireWorkflowBuild: boolean;
     rules: SourceRule[];
 }

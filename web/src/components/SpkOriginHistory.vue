@@ -55,16 +55,22 @@ onMounted(load);
                         >提交 {{ data.legacyEvidence.commitSha }}</span
                     >
                     <span
-                        >该版本缺少首次入库凭据。历史记录仅供追溯，无法用于受限发布。</span
+                        >该版本缺少首次入库凭据，历史记录本身不能授予发布资格。</span
                     >
-                    <span v-if="data.legacyEvidence.manualUpload"
-                        >历史上传标记无法证明由流水线构建。重新开放上传不会补齐凭据。</span
-                    >
+                    <span v-if="data.legacyEvidence.manualUpload">
+                        重新开放上传不会补齐凭据。
+                        <template v-if="data.legacyEvidence.taskId"
+                            >该版本另有关联构建任务，不能按手动上传申请可信导入。</template
+                        >
+                        <template v-else
+                            >可在「可信导入」检查逐包核验资格，授权后仍保留历史标记。</template
+                        >
+                    </span>
                 </article>
                 <p v-else>{{ sourceLabels.UNKNOWN }}</p>
             </template>
             <small v-if="data.events.length"
-                >发布资格以首次入库为准。最多展示 25 条记录。</small
+                >来源按首次入库记录认定。最多展示 25 条记录。</small
             >
             <article v-for="(record, index) in data.events" :key="index">
                 <strong
@@ -84,7 +90,7 @@ onMounted(load);
                 <span v-if="record.runId">运行 {{ record.runId }}</span>
                 <span v-if="record.taskId">构建任务 {{ record.taskId }}</span>
                 <span v-if="record.initial && record.kind === 'MANUAL'"
-                    >首次入库为手动上传。要求流水线构建时，此版本不能补签或发布，重复提交也不会改变首次来源。</span
+                    >首次入库为手动上传。重复提交或批准可信导入都不会改变首次来源。</span
                 >
             </article>
         </template>

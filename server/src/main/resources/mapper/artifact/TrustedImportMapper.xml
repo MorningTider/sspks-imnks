@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.artifact.mapper.TrustedImportMapper">
+    <select id="recent" resultType="com.morningtider.spk.artifact.entity.TrustedImportDo">
+        SELECT * FROM spk_trusted_imports WHERE artifact_id=#{id} ORDER BY seq DESC LIMIT #{limit}
+    </select>
+    <insert id="start">
+        INSERT INTO spk_trusted_imports(id, artifact_id, package_id, version, artifact_arch, sha256, source,
+            model, arch, firmware, policy_version, fingerprint, actor, created_at, status, message)
+        SELECT #{r.id},#{r.artifactId},#{r.packageId},#{r.version},#{r.artifactArch},#{r.sha256},#{r.source},
+            #{r.model},#{r.arch},#{r.firmware},#{r.policyVersion},#{r.fingerprint},#{r.actor},#{r.createdAt},'RUNNING','正在校验文件、目标、依赖与隔离运行结果'
+        WHERE (SELECT id FROM spk_trusted_imports WHERE artifact_id=#{r.artifactId} ORDER BY seq DESC LIMIT 1) IS #{previous}
+          AND NOT EXISTS (SELECT 1 FROM spk_trusted_imports WHERE status='RUNNING' AND created_at > #{cutoff})
+          AND EXISTS (SELECT 1 FROM spk_artifacts WHERE id=#{r.artifactId} AND sha256=#{r.sha256} AND state IN ('DRAFT','APPROVED','UNLISTED','WITHDRAWN'))
+          AND (SELECT max(version) FROM spk_source_policies)=#{r.policyVersion}
+    </insert>
+    <sql id="latest">
+        seq = (SELECT max(n.seq) FROM spk_trusted_imports n WHERE n.artifact_id=spk_trusted_imports.artifact_id)
+    </sql>
+    <update id="finish">
+        UPDATE spk_trusted_imports SET status=#{r.status}, message=#{r.message}, checks_json=#{r.checksJson}, scope=#{r.scope}
+        WHERE id=#{r.id} AND status='RUNNING' AND created_at > #{cutoff} AND <include refid="latest"/>
+    </update>
+    <update id="approve">
+        UPDATE spk_trusted_imports SET status='APPROVED', reviewer=#{actor}, reviewed_at=#{now}
+        WHERE id=#{id} AND status='VERIFIED' AND scope IN ('REPLAY','CROSS') AND <include refid="latest"/>
+        AND policy_version=(SELECT max(version) FROM spk_source_policies)
+    </update>
+    <update id="revoke">
+        UPDATE spk_trusted_imports SET status='REVOKED', revoked_by=#{actor}, revoked_at=#{now}
+        WHERE id=#{id} AND status='APPROVED' AND <include refid="latest"/>
+          AND EXISTS (SELECT 1 FROM spk_artifacts a WHERE a.id=spk_trusted_imports.artifact_id AND a.state != 'PUBLISHED')
+    </update>
+</mapper>

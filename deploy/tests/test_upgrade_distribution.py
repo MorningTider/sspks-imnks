@@ -74,6 +74,10 @@ class UpgradeDistributionTest(unittest.TestCase):
                                          "INSERT INTO spk_verification_reports VALUES('RUNNING',strftime('%s','now')*1000);"))
         self.assertEqual(0, preflight("UPDATE spk_verification_reports SET created_at=0;"))
 
+        self.assertNotEqual(0, preflight("CREATE TABLE spk_trusted_imports(status,created_at);"
+                                         "INSERT INTO spk_trusted_imports VALUES('RUNNING',strftime('%s','now')*1000);"))
+        self.assertEqual(0, preflight("UPDATE spk_trusted_imports SET created_at=0;"))
+
     def run_macos(self, failure=None):
         # 真实校验和目录切换，只替换管理系统服务和访问本机 HTTP 的操作。
         release = self.stage("stage-macos.sh")

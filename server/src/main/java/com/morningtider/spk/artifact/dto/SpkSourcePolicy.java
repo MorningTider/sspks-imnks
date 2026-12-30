@@ -9,7 +9,8 @@ public record SpkSourcePolicy(Long version,
     Boolean allowManualUpload,
     Boolean requireWorkflowBuild,
     List<Rule> rules,
-    Boolean allowManualDraftUpload) {
+    Boolean allowManualDraftUpload,
+    Boolean allowTrustedImports) {
     /**
      * 老策略缺少草稿开关。仅在限定流水线构建时保留显式开启的例外。
      */
@@ -17,6 +18,8 @@ public record SpkSourcePolicy(Long version,
         allowManualDraftUpload =
             Boolean.TRUE.equals(requireWorkflowBuild) &&
             Boolean.TRUE.equals(allowManualDraftUpload);
+        allowTrustedImports =
+            allowManualDraftUpload && Boolean.TRUE.equals(allowTrustedImports);
     }
 
     /**
@@ -31,7 +34,12 @@ public record SpkSourcePolicy(Long version,
         Boolean allowManualUpload,
         Boolean requireWorkflowBuild,
         List<Rule> rules) {
-        this(version, allowManualUpload, requireWorkflowBuild, rules, false);
+        this(version,
+            allowManualUpload,
+            requireWorkflowBuild,
+            rules,
+            false,
+            false);
     }
 
     /**

@@ -299,7 +299,52 @@ ORDER BY c.claimed_at;
 
 1. `storePrepared` 按套件 ID、版本和架构查重。[来源服务](../../server/src/main/java/com/morningtider/spk/artifact/service/impl/SpkSourceServiceImpl.java)只在 `requireWorkflowBuild` 和 `allowManualDraftUpload` 同时开启时受理直传例外。必须是未受套件 ID 规则保护的新草稿，首次来源和触发方式均为 `MANUAL`，且没有关联项目、运行和任务。随目录上传的触发方式为 `LOCAL_UPLOAD`，手动启动流水线组包的来源为 `BUILD`，两者都沿用各自的来源检查。
 2. 来源服务在入库事务内记录首次来源并返回 `Intake.RESTRICTED_DRAFT`。存储服务移动文件后仍校验文件内容，跳过自动签发。已有同版同架构的记录不能使用这项例外。重复提交仍核对首次来源，失败时回滚本次入库，保留原记录。
-3. 补签、验收、审批、发布和回退按原规则复核来源。缺少首次凭据的历史上传标记、后续成功任务和重复提交都不能代替流水线构建凭据。需要发布时，通过允许的流水线构建新版本，沿用原验收和审批流程。
+3. 补签、验收、审批、发布和回退按当前策略复核来源。上传标记、后续成功任务和重复提交都不能代替流水线构建凭据。保留原文件时可按下文申请制品级授权。需要流水线构建凭据时仍须从允许的项目构建新版本。
+
+### 可信导入的授权与复核
+
+[操作手册](../platform/trusted-import.md)说明怎样核对独立摘要、选择有效目标和处理失败。实现里有两套分开的状态。[可信导入申请](../../server/src/main/java/com/morningtider/spk/artifact/service/impl/TrustedImportServiceImpl.java)的 `APPROVED` 只给一份制品授予来源资格。安装包仍按 `spk_artifacts.state` 接受签名、审批、发布与下架检查。两者不会相互推进。
+
+```mermaid
+sequenceDiagram
+    actor Admin as 管理员
+    participant API as 可信导入服务
+    participant DB as SQLite
+    participant Local as 平台隔离验收工具
+    Admin->>API: 选择制品，提交来源、独立摘要、设备目标
+    API->>DB: 核对来源策略和设备清单，原子登记 RUNNING
+    API-->>Admin: 返回当前申请，后续按制品 ID 刷新
+    API->>API: 复核存储文件、INFO、目标和运行依赖
+    API->>Local: 传入本地文件、摘要、强制验收策略和受信参数
+    Local-->>API: 返回报告范围、状态与检查结果
+    alt 报告完整通过且复查通过
+        API->>DB: 仅更新未过期的最新申请为 VERIFIED
+        Admin->>API: 确认批准，提交申请 ID
+        API->>API: 重新检查文件、目标、依赖及策略
+        API->>DB: 条件更新为 APPROVED，记录审核人
+    else 预检、工具或复查失败
+        API->>DB: 保留 FAILED、原因及已有检查项
+    end
+```
+
+[管理接口](../../server/src/main/java/com/morningtider/spk/artifact/controller/TrustedImportController.java)共用前缀 `/api/admin/packages/{id}/trusted-import`，其中 `id` 是制品 ID。仅允许管理员访问，写请求还需 CSRF 令牌。
+
+| 请求 | 输入与服务端约束 |
+| --- | --- |
+| `GET` | 返回 `enabled`、`eligible`、`reason`、`targets`、`current` 及最多 20 条 `history`。历史含当前申请，由新到旧排列 |
+| `POST /verify` | 提交 `source`、`sha256`、`model`、`arch`、`firmware`、`confirmed=true`。来源地址最多 1024 字符，仅作出处记录。HTTP 200 表示已受理，轮询读取结果 |
+| `POST /approve` | 仅接受最新 `VERIFIED` 记录的 `reviewId` 和 `confirmed=true`。复核失败时保留原记录，客户端不能提交替代报告 |
+| `POST /revoke` | 提交最新已授权申请的 `reviewId` 和 `confirmed=true`。制品处于 `PUBLISHED` 时拒绝撤销。撤销后保留核验和审核信息 |
+
+**谁可以申请。** 来源策略须同时启用 `requireWorkflowBuild`、`allowManualDraftUpload` 和 `allowTrustedImports`。逐包授权不能覆盖套件 ID 白名单。首次申请只接受手动上传的 `DRAFT`。无首次凭据的旧包须有 `manual_upload` 标记，且没有成功构建任务关联。已有申请的制品还可在 `APPROVED`、`UNLISTED`、`WITHDRAWN` 状态重新核验。上一条申请须已失败、已撤销或已失效。
+
+**哪些证据要复核。** 申请绑定制品 ID、套件 ID、版本、制品架构、SHA-256、目标三元组、来源策略版本及隔离验收策略指纹。执行前、报告通过后和授权时，`verifyUnsignedFile` 只在服务端复核文件并提供快照，`DsmCompatibility.matches` 和 `evaluateVerified` 对照当前有效目标检查兼容性与依赖。这样可以在补签之前完成核验，同时保留下载和设备验收的验签要求。
+
+**如何判断通过。** [验收服务](../../server/src/main/java/com/morningtider/spk/verification/service/impl/VerificationServiceImpl.java)使用 `mode=REQUIRED`、`ai=false`，策略和已批准的受管参数快照一起计算指纹。未配置受管参数时快照为 `null`。工具的可执行路径和临时工作目录由服务端控制。工具须校验报告与文件身份、退出码和运行检查一致。可信导入只接受非空、逐项通过的 `PASSED` 报告，范围限 `REPLAY` 或 `CROSS`。验收结果写入申请，不写流水线报告。
+
+**何时失效。** [申请记录](../../server/src/main/resources/mapper/artifact/TrustedImportMapper.xml)用 `seq` 确定最新申请，写入时检查上一条申请 ID、策略版本和在途名额。平台一次受理一份可信导入，与项目手动验收共享两个工具并发名额。等待工具时不占用 SQLite 事务。运行超过 20 分钟，迟到的回执不能写回。读取时将超时任务、凭据不符的已核验或已授权记录、目标已不在有效清单中的待审核记录显示为 `STALE`。审批需要新鲜的目标快照，已完成的来源授权不靠设备心跳续期。
+
+**哪些操作可使用授权。** `requireOriginAllowed` 在没有关联运行时检查最新授权、制品身份、规则指纹和当前来源策略。重新保存策略即使值相同也会递增版本，旧授权失效。流水线和重复入库仍复核首次来源。撤销只改变申请状态，不改变文件、首次来源、现有签名或制品状态。
 
 ## 故障边界与恢复依据
 
@@ -316,6 +361,7 @@ ORDER BY c.claimed_at;
 ## 核心回归场景
 
 - 在 `server` 运行 `mvn -Dtest=SpkSourcePolicyTest,SpkSigningTest test`，核对旧配置、管理员直传、重复入库、套件白名单、签名和发布限制。在 `web` 运行 `node --test tests/spkSources.test.mjs tests/signing.test.mjs`，核对上传选项、策略保存和补签条件。
+- 在 `server` 运行 `mvn -Dtest=TrustedImportTest,VerificationToolTest test`。前者用临时 SQLite、真实 SPK 和模拟验收服务验证权限、重放、超时、策略失效和撤销，后者用临时 Python 程序检查隔离工具交互和报告校验。在 `web` 运行 `node --test tests/trustedImport.test.mjs` 核对请求契约。这些测试不证明某个实际套件已经通过容器或 DSM 实机验收。
 - [发布集成测试](../../server/src/test/java/com/morningtider/spk/repository/DsmPublishingFlowTest.java)覆盖 SQLite 并发读写、暂存期间租约到期、任务关联失败回滚和校验后文件变化。
 - [保留策略测试](../../server/src/test/java/com/morningtider/spk/repository/RepositoryRetentionTest.java)覆盖过期清理预览、并发领取、引用变更和失败重试。
 - [目录测试](../../server/src/test/java/com/morningtider/spk/repository/DsmRepositoryTest.java)覆盖按 DSM 版本、机型与架构筛选，以及新版本不兼容时保留旧版本。

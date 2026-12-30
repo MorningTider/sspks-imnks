@@ -151,6 +151,34 @@ public class VerificationServiceImpl implements VerificationService {
         }
     }
 
+    private ObjectNode importPolicy() {
+        return mapper
+            .createObjectNode()
+            .put("mode", "REQUIRED")
+            .put("ai", false);
+    }
+
+    @Override
+    public String importPolicyFingerprint() {
+        return tool.policyFingerprint(importPolicy());
+    }
+
+    @Override
+    public Findings verifyImport(Target target) {
+        if (target == null ||
+            target.artifactId() == null ||
+            target.artifactId().isBlank()) {
+            throw new VerificationException(VerificationErrorCode.ARTIFACT);
+        }
+        // 与项目的手动验收共享并发额度。禁止使用预览或无本地工具时的未覆盖放行逻辑。
+        if (!manual.tryAcquire()) throw new VerificationException(VerificationErrorCode.BUSY);
+        try {
+            return tool.invoke(importPolicy(), target, false);
+        } finally {
+            manual.release();
+        }
+    }
+
     @Override
     public Report verify(String project, String runId, Target target) {
         Policy config = policy(project);

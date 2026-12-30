@@ -236,6 +236,7 @@ class SpkSourcePolicyTest {
                 false,
                 true,
                 current.rules(),
+                false,
                 false),
             "admin");
         // 测试用例整体运行在事务内，使用保存点单独回滚第二次入库。

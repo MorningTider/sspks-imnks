@@ -64,6 +64,13 @@ public interface SpkSourceService {
     void requireAllowed(SpkArtifactDto artifact, String runId);
 
     /**
+     * 自动发布及上游复用只认原始入库凭据。调用方另行校验文件和签名。
+     *
+     * @param artifact 需要自动处理的安装包
+     */
+    void requireOriginal(SpkArtifactDto artifact);
+
+    /**
      * 仅在签发前核实首次入库来源，不能用于放行下载、审批或设备操作。
      *
      * @param artifact 待签发制品

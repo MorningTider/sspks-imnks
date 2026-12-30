@@ -1,19 +1,23 @@
 package com.morningtider.spk.verification.service.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.artifact.service.TrustedBindingService;
+import com.morningtider.spk.verification.dto.VerificationDto.Findings;
 import com.morningtider.spk.verification.dto.VerificationDto.Target;
+import com.morningtider.spk.verification.exception.VerificationErrorCode;
 import com.morningtider.spk.verification.exception.VerificationException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
@@ -142,6 +146,83 @@ class VerificationToolTest {
             List.of(new ManagedAcceptance.Rule("example",
                     revision,
                     mapper.createObjectNode())));
+    }
+
+    private VerificationServiceImpl importService() {
+        VerificationServiceImpl service = new VerificationServiceImpl();
+        ReflectionTestUtils.setField(service, "mapper", mapper);
+        ReflectionTestUtils.setField(service, "tool", upgrade);
+        return service;
+    }
+
+    @Test
+    void importEvidenceDependsOnPolicyAndApprovedBindingSnapshot() {
+        VerificationServiceImpl service = importService();
+        String original = service.importPolicyFingerprint();
+        assertTrue(original.matches("[0-9a-f]{64}"));
+        assertEquals(original, service.importPolicyFingerprint());
+        assertNotEquals(original,
+            upgrade.policyFingerprint(mapper.createObjectNode()));
+        Mockito.when(bindings.snapshot()).thenReturn(approval(2));
+        String bound = service.importPolicyFingerprint();
+        assertNotEquals(original, bound);
+        assertEquals(bound, service.importPolicyFingerprint());
+        Mockito.when(bindings.snapshot()).thenReturn(approval(3));
+        assertNotEquals(bound, service.importPolicyFingerprint());
+    }
+
+    @Test
+    void importsRequireRuntimeAndPreserveNonPassingReports() throws IOException {
+        VerificationServiceImpl service = importService();
+        Files.writeString(script, WRITER);
+        Findings replay = service.verifyImport(verified);
+        assertEquals("REPLAY", replay.scope());
+        assertEquals("PASSED", replay.status());
+        assertEquals(mapper.readTree("{\"mode\":\"REQUIRED\",\"ai\":false}"),
+            replay.plan());
+        Target other = new Target(verified.file(),
+            "another-id",
+            verified.sha256(),
+            "another",
+            "2.1-2");
+        assertThrows(VerificationException.class, () ->
+            service.verifyImport(other));
+        modifiedReport("report.update(packageId='another',version='2.1-2',scope='CROSS',previousVersion='2.0-1')");
+        assertEquals("CROSS", service.verifyImport(other).scope());
+        modifiedReport("report.update(status='UNCOVERED')\nreport['checks'][4]['status']='UNCOVERED'");
+        assertEquals("UNCOVERED", service.verifyImport(verified).status());
+        Files.writeString(script,
+            WRITER +
+                """
+                report['status']='FAILED'
+                report['checks'][1]['status']='FAILED'
+                report['diagnostics']=['startup failed']
+                output.write_text(json.dumps(report))
+                raise SystemExit(2)
+                """);
+        Findings failure = service.verifyImport(verified);
+        assertEquals("FAILED", failure.status());
+        assertEquals(List.of("startup failed"), failure.diagnostics());
+        assertCleaned();
+    }
+
+    @Test
+    void importsShareManualSlotsAndReleaseThemOnToolErrors() {
+        VerificationServiceImpl service = importService();
+        Semaphore slots = (Semaphore) ReflectionTestUtils.getField(service,
+            "manual");
+        assertTrue(slots.tryAcquire(2));
+        VerificationException busy = assertThrows(VerificationException.class,
+            () -> service.verifyImport(verified));
+        assertEquals(VerificationErrorCode.BUSY.getCode(), busy.getErrorCode());
+        slots.release(2);
+        VerificationException missing = assertThrows(VerificationException.class,
+            () -> service.verifyImport(verified));
+        assertEquals(VerificationErrorCode.TOOL.getCode(),
+            missing.getErrorCode());
+        assertEquals(2, slots.availablePermits());
+        assertThrows(VerificationException.class, () ->
+            service.verifyImport(null));
     }
 
     @Test

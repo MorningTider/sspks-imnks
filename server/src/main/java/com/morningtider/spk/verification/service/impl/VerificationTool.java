@@ -1,5 +1,6 @@
 package com.morningtider.spk.verification.service.impl;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.dto.ManagedAcceptance;
@@ -16,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -81,6 +83,16 @@ class VerificationTool {
 
     void validate(JsonNode policy) {
         invoke(policy, null, false);
+    }
+
+    String policyFingerprint(JsonNode policy) {
+        // 尚无受管规则时，快照以 JSON null 参与摘要，仍然绑定验收策略。
+        try {
+            return DigestUtils.sha256Hex(mapper.writeValueAsBytes(Arrays.asList(policy, bindings.snapshot())));
+        } catch (JsonProcessingException error) {
+            throw new VerificationException(VerificationErrorCode.POLICY,
+                error);
+        }
     }
 
     // 修订来自实际传给工具的快照，不能在报告落库时重新读取当前版本。
