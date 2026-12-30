@@ -21,6 +21,7 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.service.ProjectEnvironmentService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
+import com.morningtider.spk.build.support.BuildEnvironmentEvidence;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import jakarta.annotation.Resource;
@@ -115,7 +116,8 @@ public class ProjectEnvironmentServiceImpl
             steps,
             bases,
             preparation.contains(": dynamic or unpinned base, no digest inferred."),
-            packageOnly);
+            packageOnly,
+            BuildEnvironmentEvidence.events(preparation, log));
     }
 
     private UpstreamAnalysisDto analysis(BuildTaskDo task) {

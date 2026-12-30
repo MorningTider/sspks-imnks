@@ -5,7 +5,9 @@ import { requestErrorCode } from "../api/request";
 import {
     archiveUpstreamResource,
     deleteUpstreamResource,
+    refreshUpstreamResource,
     saveUpstreamResource,
+    tracksRelease,
     upstreamResourceTypes,
     type UpstreamResource,
     type UpstreamResourceLocation,
@@ -26,6 +28,7 @@ const refresh = ref(0);
 const editor = ref(false);
 const saving = ref(false);
 const changing = ref(false);
+const checkingId = ref("");
 const artifactReady = ref(false);
 const editError = ref("");
 const notice = ref("");
@@ -43,10 +46,13 @@ const gitType = computed(
 const httpsType = computed(
     () => type.value === "ARCHIVE" || type.value === "DIRECT",
 );
+const tracking = computed(
+    () => type.value === "RELEASE" && location.value.trackLatest === true,
+);
 const needsDigest = computed(
     () =>
         httpsType.value ||
-        type.value === "RELEASE" ||
+        (type.value === "RELEASE" && !tracking.value) ||
         type.value === "STORED_ARCHIVE",
 );
 const artifactId = computed({
@@ -107,6 +113,7 @@ function addResource() {
 
 function resetType() {
     artifactReady.value = false;
+    editError.value = "";
     location.value = {};
     gitProjectId.value = "";
     if (gitType.value) void loadGitProjects();
@@ -122,6 +129,11 @@ function autofillGitProject() {
         location.value.suffix = project.releaseAssetSuffix ?? "";
 }
 
+function staleResource(failure: unknown) {
+    const code = requestErrorCode(failure);
+    return code === "0030072" || code === "0030073";
+}
+
 async function save() {
     if (!canSave.value) return;
     saving.value = true;
@@ -129,18 +141,52 @@ async function save() {
     error.value = "";
     notice.value = "";
     try {
-        await saveUpstreamResource(
+        const result = await saveUpstreamResource(
             { name: name.value, type: type.value, location: location.value },
             current.value,
         );
-        notice.value = "资源修订已保存。";
+        if (!result) throw new Error("未收到保存结果，请查询资源列表。");
+        notice.value = tracksRelease(result)
+            ? `已保存「${result.name}」，当前标签为 ${result.location.tag}。`
+            : "资源修订已保存。";
         editor.value = false;
         refresh.value++;
     } catch (failure) {
         editError.value =
             failure instanceof Error ? failure.message : "保存上游资源失败";
+        if (staleResource(failure)) {
+            refresh.value++;
+            editError.value += "。请保留需要的输入，关闭弹窗后重新选择资源。";
+        }
     } finally {
         saving.value = false;
+    }
+}
+
+async function checkNow(resource: UpstreamResource) {
+    if (changing.value || resource.archived || !tracksRelease(resource)) return;
+    changing.value = true;
+    checkingId.value = resource.id;
+    notice.value = "";
+    error.value = "";
+    try {
+        const result = await refreshUpstreamResource(resource);
+        if (!result) throw new Error("未收到检查结果，请查询资源列表。");
+        if (result.tracking?.error) {
+            error.value = `「${result.name}」检查失败，已保留原修订。${result.tracking.error}`;
+        } else {
+            notice.value =
+                result.revisionId === resource.revisionId
+                    ? `「${resource.name}」没有新版本。`
+                    : `「${resource.name}」已更新至 ${result.location.tag}（第 ${result.revision} 版）。`;
+        }
+    } catch (failure) {
+        error.value =
+            failure instanceof Error ? failure.message : "检查上游版本失败";
+    } finally {
+        checkingId.value = "";
+        changing.value = false;
+        refresh.value++;
     }
 }
 
@@ -164,7 +210,10 @@ async function changeResource(
             title: action + "上游资源",
             message: deleting
                 ? `将永久删除「${resource.name}」及其所有修订，无法恢复。不会删除安装包或归档文件。仍被引用的资源无法删除。`
-                : `归档「${resource.name}」后，节点选择器将隐藏此资源。已保存的流程仍可运行此前绑定的修订。`,
+                : `归档「${resource.name}」后，节点选择器将隐藏此资源。` +
+                  (tracksRelease(resource)
+                      ? "自动检查将停止，跟随此资源的节点将沿用最后通过核验的版本。"
+                      : "已保存的流程仍可运行此前绑定的修订。"),
             confirmLabel: action + "资源",
         });
         if (!confirmed) return;
@@ -179,8 +228,7 @@ async function changeResource(
             failure instanceof Error
                 ? failure.message
                 : action + "上游资源失败";
-        const code = requestErrorCode(failure);
-        if (code === "0030072" || code === "0030073") refresh.value++;
+        if (staleResource(failure)) refresh.value++;
     } finally {
         changing.value = false;
     }
@@ -227,7 +275,9 @@ function openProjectSection(section: string, projectId: string) {
         <UpstreamResourceTable
             :refresh="refresh"
             :changing="changing"
+            :checking-id="checkingId"
             @edit="edit"
+            @check="checkNow"
             @archive="archive"
             @remove="remove"
         />
@@ -238,7 +288,12 @@ function openProjectSection(section: string, projectId: string) {
         :title="current ? '编辑上游资源' : '新建上游资源'"
         :busy="saving"
     >
-        <form class="form-stack" @submit.prevent="save">
+        <form
+            class="form-stack"
+            :aria-busy="saving"
+            :inert="saving"
+            @submit.prevent="save"
+        >
             <label>
                 资源名称
                 <input v-model.trim="name" required maxlength="120" />
@@ -300,7 +355,30 @@ function openProjectSection(section: string, projectId: string) {
                 />
             </label>
             <template v-if="type === 'RELEASE'">
-                <label>
+                <label class="track-release">
+                    <input type="checkbox" v-model="location.trackLatest" />
+                    自动跟踪最新正式 Release
+                </label>
+                <template v-if="tracking">
+                    <small class="tracking-help">
+                        保存时下载并核验匹配的
+                        SPK，之后每小时检查一次。核验失败或同一标签下的附件被替换时，保留上次通过核验的修订。
+                        <span v-if="current && tracksRelease(current)"
+                            >当前标签为 {{ current.location.tag }}。</span
+                        >
+                    </small>
+                    <label>
+                        标签前缀（可选）
+                        <input
+                            v-model.trim="location.tagPrefix"
+                            maxlength="80"
+                            pattern="[A-Za-z0-9_.\-]{0,80}"
+                            title="仅限英文字母、数字、下划线、点和短横线"
+                            placeholder="例如 server- 可匹配 server-1.2.3"
+                        />
+                    </label>
+                </template>
+                <label v-else>
                     发行标签
                     <input
                         v-model.trim="location.tag"
@@ -309,13 +387,18 @@ function openProjectSection(section: string, projectId: string) {
                     />
                 </label>
                 <label>
-                    附件文件名后缀
+                    {{ tracking ? "SPK 附件匹配规则" : "附件文件名后缀" }}
                     <input
                         v-model.trim="location.suffix"
                         required
                         maxlength="128"
                         placeholder="例如 -x86_64.spk"
                     />
+                    <small v-if="tracking">
+                        填写文件名后缀或带
+                        <code>{version}</code> 的完整文件名。须唯一匹配一个提供
+                        SHA-256 摘要的 SPK。
+                    </small>
                 </label>
             </template>
             <label v-if="httpsType">
@@ -347,11 +430,25 @@ function openProjectSection(section: string, projectId: string) {
                 :disabled="saving"
                 @ready="artifactReady = $event"
             />
-            <small v-if="current"
+            <small v-if="current && tracksRelease(current)">
+                改为固定标签会停止跟踪。修改仓库、标签前缀或附件匹配规则后，需在流水线中重新绑定才能继续跟随。
+            </small>
+            <small v-else-if="tracking">
+                已固定修订的节点保持不变。如需使用新修订，请在流水线的资源节点勾选跟随。
+            </small>
+            <small v-else-if="current"
                 >保存会创建新修订。已绑定的节点可以在选择器中切换修订。</small
             >
             <p v-if="editError" class="error" role="alert">{{ editError }}</p>
-            <button type="submit" :disabled="!canSave">保存资源</button>
+            <button type="submit" :disabled="!canSave">
+                {{
+                    saving
+                        ? tracking
+                            ? "正在下载并核验…"
+                            : "正在保存…"
+                        : "保存资源"
+                }}
+            </button>
         </form>
     </AdminFormDialog>
 </template>
@@ -367,5 +464,16 @@ function openProjectSection(section: string, projectId: string) {
     background: #e1f3ef;
     color: #16554f;
     border-color: #68a6a1;
+}
+.form-stack > .track-release {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.tracking-help {
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    color: #4d6269;
+    margin-top: -8px;
 }
 </style>

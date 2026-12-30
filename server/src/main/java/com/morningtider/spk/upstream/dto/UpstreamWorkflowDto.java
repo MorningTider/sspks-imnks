@@ -361,7 +361,16 @@ public record UpstreamWorkflowDto(boolean scheduled,
         String revisionId,
         Integer revision,
         String name,
-        String sha256) {}
+        String sha256,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean followLatest) {
+        public ResourcePin(String id,
+            String revisionId,
+            Integer revision,
+            String name,
+            String sha256) {
+            this(id, revisionId, revision, name, sha256, null);
+        }
+    }
 
     /** 生成 SPK 时使用的更新日志来源。未设置的节点按本次上游版本生成，不调用 AI。 */
     public enum ChangelogMode {

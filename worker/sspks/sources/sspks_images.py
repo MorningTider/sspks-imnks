@@ -107,7 +107,125 @@ class BoundedTarReader:
         return self.source.seek(offset, origin)
 
 
-def docker_load_archive(snapshot, output, image, deadline):
+def _oci_snapshot(image, primary, config_bytes, member, metadata):
+    """Some engines identify an image by its OCI manifest, not its configuration."""
+    manifest_types = {"application/vnd.oci.image.manifest.v1+json",
+                      "application/vnd.docker.distribution.manifest.v2+json"}
+    config_types = {"application/vnd.oci.image.config.v1+json", "application/vnd.docker.container.image.v1+json"}
+    layer_types = {"application/vnd.oci.image.layer.v1.tar", "application/vnd.oci.image.layer.v1.tar+gzip",
+                   "application/vnd.docker.image.rootfs.diff.tar", "application/vnd.docker.image.rootfs.diff.tar.gzip"}
+
+    def digest(blob):
+        return "sha256:" + hashlib.sha256(blob).hexdigest()
+
+    def path(value):
+        if not isinstance(value, str) or not re.fullmatch("sha256:[a-f0-9]{64}", value):
+            raise ValueError("Invalid OCI digest")
+        return "blobs/sha256/" + value[7:]
+
+    def descriptor(info, types):
+        if (not isinstance(info, dict) or info.get("mediaType") not in types or "urls" in info or "data" in info
+                or type(info.get("size")) is not int or member(path(info["digest"])).size != info["size"]):
+            raise ValueError("Invalid OCI descriptor")
+        return info["digest"]
+
+    try:
+        manifest = metadata(path(image))
+    except KeyError as error:
+        raise ValueError("Docker image configuration digest mismatch") from error
+    if digest(manifest) != image:
+        raise ValueError("Invalid OCI manifest digest")
+    obj = json.loads(manifest)
+    if not isinstance(obj, dict):
+        raise ValueError("Invalid pinned OCI document")
+    root_type = obj.get("mediaType")
+    verified = {path(image): manifest}
+
+    def nested(entry, types):
+        key = descriptor(entry, types)
+        data = metadata(path(key))
+        if digest(data) != key:
+            raise ValueError("Corrupt OCI index child")
+        verified[path(key)] = data
+        return data
+
+    def child(entry):
+        result = json.loads(nested(entry, manifest_types))
+        if (not isinstance(result, dict) or result.get("schemaVersion") != 2 or "subject" in result
+                or result.get("mediaType") != entry["mediaType"]):
+            raise ValueError("Invalid OCI index child")
+        return result
+
+    if root_type == "application/vnd.oci.image.index.v1+json":
+        # Buildx pins the complete index when provenance or an SBOM is attached. Retain its exact bytes,
+        # a single runnable platform and only checked attestations that explicitly reference that platform.
+        entries = obj.get("manifests")
+        if (obj.get("schemaVersion") != 2 or "subject" in obj or not isinstance(entries, list)
+                or not 1 <= len(entries) <= 64 or not all(isinstance(e, dict) for e in entries)):
+            raise ValueError("Invalid pinned OCI index")
+        platform = worker_target_platform().split("/")[1]
+        # The registry pins an index for all architectures. containerd may only have pulled
+        # the selected platform. Preserve the index digest, never fetch foreign descriptors.
+        runnable, attestations, seen = {}, [], set()
+        for entry in entries:
+            dd = entry.get("digest")
+            path(dd)
+            variant = entry.get("platform")
+            annotations = entry.get("annotations", {})
+            if (dd in seen or not isinstance(variant, dict) or not isinstance(annotations, dict)
+                    or entry.get("mediaType") not in manifest_types or "urls" in entry or "data" in entry
+                    or type(entry.get("size")) is not int or not 0 < entry["size"] <= 4 * 1024**2):
+                raise ValueError("Invalid OCI index descriptor")
+            seen.add(dd)
+            if variant == {"os": "unknown", "architecture": "unknown"}:
+                if annotations.get("vnd.docker.reference.type") != "attestation-manifest":
+                    raise ValueError("Unknown OCI attachment")
+                attestations.append(entry)
+            elif (variant.get("os") == "linux" and re.fullmatch(r"[a-z0-9_]+", variant.get("architecture", ""))
+                  and "vnd.docker.reference.type" not in annotations):
+                runnable[dd] = entry
+            else:
+                raise ValueError("Invalid OCI platform")
+        targets = [e for e in runnable.values() if e["platform"]["architecture"] == platform]
+        if len(targets) != 1:
+            raise ValueError("Expected exactly one runnable platform")
+        target = targets[0]
+        obj = child(target)
+        for entry in attestations:
+            binding = entry["annotations"].get("vnd.docker.reference.digest")
+            if binding not in runnable:
+                raise ValueError("OCI attestation is not bound to a platform")
+            if binding != target["digest"]:
+                continue
+            if len(runnable) > 1:
+                try:
+                    member(path(entry["digest"]))
+                except KeyError:
+                    # A sparse export omits unattached blobs. Present proofs must always verify.
+                    continue
+            proof = child(entry)
+            info = json.loads(nested(proof["config"], config_types))
+            if (not isinstance(info, dict) or info.get("os") != "unknown" or info.get("architecture") != "unknown"
+                    or not isinstance(proof.get("layers"), list) or not 1 <= len(proof["layers"]) <= 8):
+                raise ValueError("Invalid OCI attestation config")
+            for layer in proof["layers"]:
+                nested(layer, {"application/vnd.in-toto+json"})
+    if (not isinstance(obj, dict) or obj.get("schemaVersion") != 2 or obj.get("mediaType") not in manifest_types
+            or "subject" in obj or not isinstance(obj.get("layers"), list) or len(obj["layers"]) > 128):
+        raise ValueError("Expected a single pinned OCI image")
+    config_id = descriptor(obj["config"], config_types)
+    layers = [descriptor(layer, layer_types) for layer in obj["layers"]]
+    if (config_id != digest(config_bytes) or primary["Config"] != path(config_id)
+            or primary["Layers"] != [path(item) for item in layers]):
+        raise ValueError("Docker and OCI archive references disagree")
+    # Never restore names from the submitted index, including containerd ref annotations.
+    index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+             "manifests": [{"mediaType": root_type, "digest": image, "size": len(manifest)}]}
+    return {"index.json": json.dumps(index).encode(), "oci-layout": b'{"imageLayoutVersion":"1.0.0"}',
+            **verified}, layers
+
+
+def docker_load_archive(snapshot, output, image, deadline, *, verify_only=False):
     """Rebuild a one-image Docker archive, removing all submitted repository tags."""
     with tarfile.open(fileobj=BoundedTarReader(snapshot), mode="r:") as source:
         members = {}
@@ -139,8 +257,9 @@ def docker_load_archive(snapshot, output, image, deadline):
             raise ValueError("Expected one image in Docker archive")
         primary = manifest[0]
         config_bytes = metadata(primary["Config"])
-        if hashlib.sha256(config_bytes).hexdigest() != image.removeprefix("sha256:"):
-            raise ValueError("Docker image configuration digest mismatch")
+        oci, compressed = {}, []
+        if "sha256:" + hashlib.sha256(config_bytes).hexdigest() != image:
+            oci, compressed = _oci_snapshot(image, primary, config_bytes, member, metadata)
         config = json.loads(config_bytes)
         if config.get("os") != "linux" or config.get("architecture") != worker_target_platform().split("/")[1]:
             return "WRONG_PLATFORM"
@@ -152,11 +271,20 @@ def docker_load_archive(snapshot, output, image, deadline):
         entries = [member(path) for path in layers]
         free = shutil.disk_usage(output.parent).free - minimum_workspace_bytes()
         archive_size = sum(entry.size for entry in entries)
-        remaining = free - archive_size
+        remaining = (32 * 1024**3 if verify_only else free - archive_size)
         if remaining < 0:
             return "ARCHIVE_SPACE"
 
-        for entry, expected in zip(entries, digests):
+        for position, (entry, expected) in enumerate(zip(entries, digests)):
+            if oci:
+                checksum = hashlib.sha256()
+                with source.extractfile(entry) as raw:
+                    while block := raw.read(1024 * 1024):
+                        if time.monotonic() >= deadline:
+                            return "PULL_TIMEOUT"
+                        checksum.update(block)
+                if "sha256:" + checksum.hexdigest() != compressed[position]:
+                    raise ValueError("OCI layer blob digest mismatch")
             checksum = hashlib.sha256()
             with source.extractfile(entry) as raw:
                 reader = gzip.GzipFile(fileobj=raw) if raw.peek(2).startswith(b"\x1f\x8b") else raw
@@ -171,15 +299,20 @@ def docker_load_archive(snapshot, output, image, deadline):
             if "sha256:" + checksum.hexdigest() != expected:
                 raise ValueError("Docker image layer digest mismatch")
 
-        names = [f"layers/{index}/layer.tar" for index in range(len(entries))]
+        if verify_only:
+            return None
+        names = layers if oci else [f"layers/{index}/layer.tar" for index in range(len(entries))]
+        config_name = primary["Config"] if oci else "config.json"
         with tarfile.open(output, "w") as safe_archive:
             def add(name, content):
                 item = tarfile.TarInfo(name)
                 item.size = len(content)
                 safe_archive.addfile(item, io.BytesIO(content))
 
-            add("config.json", config_bytes)
-            for name, entry in zip(names, entries):
+            for filename, data in oci.items():
+                add(filename, data)
+            add(config_name, config_bytes)
+            for name, entry in dict(zip(names, entries)).items():
                 if time.monotonic() >= deadline:
                     return "PULL_TIMEOUT"
                 item = tarfile.TarInfo(name)
@@ -187,16 +320,18 @@ def docker_load_archive(snapshot, output, image, deadline):
                 with source.extractfile(entry) as content:
                     safe_archive.addfile(item, content)
             add("manifest.json", json.dumps([{
-                "Config": "config.json", "RepoTags": None, "Layers": names,
+                "Config": config_name, "RepoTags": None, "Layers": names,
             }]).encode())
     return None
 
 
-def import_offline_image(image, workspace):
-    root = offline_image_root()
+def import_offline_image(image, workspace, *, root=None, deadline=None, environment=None):
+    if root is None:
+        root = offline_image_root()
     if root is None or workspace is None:
         return {"failure": "ARCHIVE_MISSING"}
-    deadline = time.monotonic() + 240
+    if deadline is None:
+        deadline = time.monotonic() + 240
     path = root / (image.removeprefix("sha256:") + ".tar")
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -212,21 +347,21 @@ def import_offline_image(image, workspace):
             failure = docker_load_archive(source, prepared, image, deadline)
         if failure is not None:
             return {"failure": failure}
-    except (OSError, TypeError, ValueError, KeyError, EOFError, tarfile.TarError, zlib.error):
+    except (OSError, TypeError, ValueError, KeyError, AttributeError, EOFError, tarfile.TarError, zlib.error):
         return {"failure": "ARCHIVE_INVALID"}
     try:
-        inspected = inspect_cached_image(image)
+        inspected = inspect_cached_image(image, environment=environment)
         if inspected is None:
             timeout = deadline - time.monotonic()
             if timeout <= 0:
                 return {"failure": "PULL_TIMEOUT"}
             loaded = subprocess.run(
                 ["docker", "image", "load", "--quiet", "--input", str(prepared)],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, env=environment,
             )
             if loaded.returncode != 0:
                 return {"failure": "LOAD_FAILED"}
-            inspected = inspect_cached_image(image)
+            inspected = inspect_cached_image(image, environment=environment)
         if inspected is None or inspected[1] != image:
             return {"failure": "VERIFY_FAILED"}
         if inspected[2] != worker_target_platform():

@@ -158,9 +158,20 @@
         SET approved_by = #{actor}
         WHERE project_id = #{projectId} AND id = #{id} AND approved_by IS NULL
     </update>
+    <!-- 状态由修订绑定决定。变体和嵌套调用中的修订也可能仍在使用。 -->
+    <sql id="toolchainStatus">
+        CASE WHEN p.id IS NULL THEN 'PROJECT_DELETED'
+             WHEN EXISTS (SELECT 1 FROM upstream_workflows w, json_tree(w.steps_json) j
+                          WHERE j.atom=r.id AND j.key IN ('value','revision','revisionId','pipelineRevisionId'))
+               OR EXISTS (SELECT 1 FROM spk_build_automation a
+                          WHERE a.pipeline_revision_id=r.id AND a.enabled=1) THEN 'CURRENT'
+             WHEN NOT EXISTS (SELECT 1 FROM upstream_workflows w WHERE w.project_id=r.project_id)
+                THEN 'WORKFLOW_DELETED'
+             ELSE 'HISTORY' END
+    </sql>
     <select id="recentToolchains" resultType="com.morningtider.spk.build.toolchain.ToolchainCatalog$Pin">
         SELECT tc.revision_id,tc.position,s.name,s.image,tc.template,tc.toolchain_lock AS lock,
-               r.project_id,p.name AS project_name,s.work_directory
+               r.project_id,p.name AS project_name,s.work_directory,<include refid="toolchainStatus"/> AS status
         FROM spk_build_stage_toolchains tc JOIN spk_build_pipeline_stages s
           ON tc.revision_id=s.revision_id AND tc.position=s.position
         JOIN spk_build_pipeline_revisions r ON r.id=tc.revision_id

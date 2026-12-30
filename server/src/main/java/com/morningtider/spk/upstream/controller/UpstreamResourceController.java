@@ -58,6 +58,19 @@ public class UpstreamResourceController {
                     request.location())));
     }
 
+    /**
+     * 手动检查正式版 SPK，沿用原有的取件、校验和修订冲突规则。
+     *
+     * @param id 资源标识
+     * @param revision 当前修订标识
+     * @return 通过检查的资源
+     */
+    @PostMapping("/{id}/refresh")
+    public Result<UpstreamResourceVo> refresh(@PathVariable String id,
+        @RequestParam String revision) {
+        return ResultUtils.success(UpstreamResourceVo.from(resources.refresh(id, revision)));
+    }
+
     /** 从新增绑定的候选中移除资源，保留历史修订。 */
     @PostMapping("/{id}/archive")
     public Result<Void> archive(@PathVariable String id,

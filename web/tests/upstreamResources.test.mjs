@@ -54,10 +54,194 @@ function api(t, reply) {
         if (method !== "GET")
             assert.equal(options.headers.get("X-CSRF"), "test");
         calls.push({ url, method });
-        return reply(url, method);
+        return reply(url, method, options.body);
     });
     return calls;
 }
+
+const release = {
+    ...resource,
+    name: "工具包",
+    type: "RELEASE",
+    location: {
+        repository: "https://github.com/example/tool",
+        suffix: "-amd64.spk",
+        tag: "v1.2.0",
+        sha256: "b".repeat(64),
+    },
+};
+const tracked = {
+    ...release,
+    location: {
+        ...release.location,
+        trackLatest: true,
+        tagPrefix: "v",
+        packageId: "sample-tool",
+        packageVersion: "1.2.0-1",
+    },
+    tracking: { checkedAt: 1700000000000, error: null },
+};
+
+test("Release 默认固定，启用跟踪只提交匹配条件，切回固定不提交前缀", async (t) => {
+    const bodies = [];
+    api(t, (_url, _method, body) => {
+        bodies.push(JSON.parse(body));
+        return Response.json({ data: bodies.length === 1 ? tracked : release });
+    });
+    const { state, render } = await mount("pages/UpstreamResourcesPage");
+    state.edit(release);
+    const fixed = await render();
+    assert.match(fixed, /发行标签/);
+    assert.match(fixed, /文件 SHA-256/);
+    assert.doesNotMatch(fixed, /标签前缀/);
+    state.location.value.trackLatest = true;
+    state.location.value.tagPrefix = "v";
+    const automatic = await render();
+    assert.match(automatic, /每小时/);
+    assert.match(automatic, /标签前缀/);
+    assert.doesNotMatch(automatic, /发行标签|文件 SHA-256/);
+    await state.save();
+    assert.deepEqual(bodies[0].location, {
+        repository: release.location.repository,
+        suffix: release.location.suffix,
+        trackLatest: true,
+        tagPrefix: "v",
+    });
+    assert.equal(bodies[0].previousRevisionId, release.revisionId);
+    state.edit(tracked);
+    assert.match(await render(), /v1\.2/);
+    state.location.value.trackLatest = false;
+    await state.save();
+    assert.deepEqual(bodies[1].location, release.location);
+    state.edit(resource);
+    assert.doesNotMatch(await render(), /自动跟踪|标签前缀/);
+});
+
+test("新建跟踪资源可省略标签前缀，匹配失败后保留表单供调整", async (t) => {
+    const draft = {
+        repository: "https://git.example.org/team/agent",
+        suffix: "-arm64.spk",
+        trackLatest: true,
+    };
+    const submissions = [];
+    api(t, (_url, method, body) => {
+        if (method === "GET") return Response.json({ data: [] });
+        submissions.push(JSON.parse(body));
+        return Response.json({ msg: "无法唯一匹配附件" }, { status: 400 });
+    });
+    const { state } = await mount("pages/UpstreamResourcesPage");
+    state.addResource();
+    state.type.value = "RELEASE";
+    state.resetType();
+    state.name.value = "后台服务";
+    state.location.value = { ...draft };
+    await state.save();
+    assert.deepEqual(submissions, [
+        {
+            name: "后台服务",
+            type: "RELEASE",
+            location: { ...draft, tagPrefix: null },
+        },
+    ]);
+    assert.equal(state.editor.value, true);
+    assert.equal(state.saving.value, false);
+    assert.match(state.editError.value, /无法唯一匹配/);
+    assert.equal(state.location.value.suffix, draft.suffix);
+});
+
+test("跟踪成功、失败和归档状态可区分，选择器不发起检查", async () => {
+    const table = "components/UpstreamResourceTable";
+    const library = await mount(table);
+    library.state.items.value = [
+        tracked,
+        { ...release, id: "fixed" },
+        { ...tracked, id: "archived", archived: true },
+        {
+            ...tracked,
+            id: "other",
+            location: {
+                ...tracked.location,
+                repository: "https://git.example.org/group/other",
+                suffix: "-arm64.spk",
+                tagPrefix: null,
+                tag: "2.3.1",
+            },
+            tracking: {
+                checkedAt: tracked.tracking.checkedAt,
+                error: "附件已替换",
+            },
+        },
+    ];
+    const html = await library.render();
+    assert.match(html, /2023-11-15 06:13:20/);
+    assert.match(html, /附件已替换/);
+    assert.match(html, /sample-tool\s+1\.2\.0-1/);
+    assert.match(html, /2\.3\.1/);
+    assert.match(html, /固定标签/);
+    assert.equal(html.match(/立即检查/g)?.length, 2);
+    const picker = await mount(table, { picker: true });
+    picker.state.items.value = [tracked];
+    const selection = await picker.render();
+    assert.match(selection, /自动跟踪/);
+    assert.doesNotMatch(selection, /立即检查/);
+});
+
+test("手动检查携带修订且阻止重复提交，区分新版本、无变化、失败与冲突", async (t) => {
+    const next = {
+        ...tracked,
+        revision: 3,
+        revisionId: "rev+3",
+        location: {
+            ...tracked.location,
+            tag: "v1.3.0",
+            packageVersion: "1.3.0-1",
+        },
+    };
+    const replies = [
+        Response.json({ data: next }),
+        Response.json({ data: next }),
+        Response.json({ data: { ...next, tracking: { error: "核验失败" } } }),
+        Response.json(
+            { errorCode: "0030072", msg: "资源已更新" },
+            { status: 409 },
+        ),
+    ];
+    const calls = api(t, () => replies.shift());
+    const { state } = await mount("pages/UpstreamResourcesPage");
+    await Promise.all([state.checkNow(tracked), state.checkNow(tracked)]);
+    assert.deepEqual(calls, [
+        { method: "POST", url: path + "/source%2B1/refresh?revision=rev%2B2" },
+    ]);
+    assert.match(state.notice.value, /v1\.3/);
+    await state.checkNow(next);
+    assert.match(state.notice.value, /没有新版本/);
+    await state.checkNow(next);
+    assert.match(state.error.value, /核验失败/);
+    assert.equal(state.notice.value, "");
+    await state.checkNow(next);
+    assert.match(state.error.value, /资源已更新/);
+    assert.equal(calls.length, 4);
+    assert.equal(state.refresh.value, 4);
+    assert.equal(state.changing.value, false);
+});
+
+test("跟踪条件保存冲突时保留输入，重新读取列表，不会悄悄重试", async (t) => {
+    const calls = api(t, () =>
+        Response.json(
+            { errorCode: "0030072", msg: "资源已更新" },
+            { status: 409 },
+        ),
+    );
+    const { state } = await mount("pages/UpstreamResourcesPage");
+    state.edit(tracked);
+    state.location.value.tagPrefix = "r-";
+    await state.save();
+    assert.equal(state.editor.value, true);
+    assert.equal(state.location.value.tagPrefix, "r-");
+    assert.match(state.editError.value, /资源已更新/);
+    assert.equal(state.refresh.value, 1);
+    assert.equal(calls.length, 1);
+});
 
 test("资源库允许删除普通和已归档资源，流水线选择器仅能选择", async () => {
     const table = "components/UpstreamResourceTable";

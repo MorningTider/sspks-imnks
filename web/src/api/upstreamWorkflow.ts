@@ -394,6 +394,7 @@ export interface WorkflowStep {
             revision: number;
             name: string;
             sha256?: string | null;
+            followLatest?: boolean | null;
         } | null;
         useCatalogDownloadToken?: boolean;
         dependencies?: WorkflowDependency[];

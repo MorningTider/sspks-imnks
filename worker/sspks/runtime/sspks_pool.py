@@ -17,6 +17,7 @@ import tempfile
 import time
 
 from sspks.runtime.sspks_core import INSTALL_DIR
+from sspks.runtime.sspks_inventory import payload as inventory_payload
 from sspks.runtime.sspks_monitor import host_id
 from sspks.runtime.sspks_reclamation import Reclaimer, INSTANCE
 from sspks.sources.sspks_resources import private_directory
@@ -346,6 +347,11 @@ class ManagedPool:
         metrics = self.cleanup.metrics()
         metrics["failed"] = sorted(self.failed)
         fields.append("metrics=" + json.dumps(metrics, separators=(",", ":")))
+        inventory, receipt = self.cleanup.observation()
+        if inventory:
+            fields.append("dockerInventory=" + inventory_payload(inventory))
+        if receipt:
+            fields.append("dockerReclaimResult=" + json.dumps(receipt, separators=(",", ":")))
         result = request(self.password, "/pool", fields, timeout=5, name=self.name)
         names = result.get("enabled") if isinstance(result, dict) else None
         if (not isinstance(names, list) or len(names) > 16
@@ -365,6 +371,7 @@ class ManagedPool:
             os.environ.update(policy)
             self.next_maintenance = 0
         self.failed.clear()
+        self.cleanup.acknowledge(receipt, result.get("dockerReclaim"))
         self.retire(set(names))
         if values.get("state") != "READY":
             return

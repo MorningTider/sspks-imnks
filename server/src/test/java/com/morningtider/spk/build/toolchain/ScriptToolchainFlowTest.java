@@ -9,12 +9,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.morningtider.spk.artifact.component.UpgradeDeclarations;
 import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.scheduling.BuildExecutor;
 import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
+import com.morningtider.spk.build.service.BuildEnvironmentService;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
@@ -69,6 +71,9 @@ class ScriptToolchainFlowTest {
 
     @Resource
     private BuildTaskService tasks;
+
+    @Resource
+    private BuildEnvironmentService environments;
 
     @Resource
     private ToolchainCatalog tools;
@@ -173,6 +178,65 @@ class ScriptToolchainFlowTest {
             true,
             true,
             WorkerLease.LOCAL_ACCOUNT);
+    }
+
+    @Test
+    void workerReceivesTheAuthorizedSnapshotEvenWhenPolicyChangesWhileQueued() {
+        BuildPipelineDto revision = save(stage("buildkit-shell", "buildkit", LOCK, IMAGE, 120, null, null));
+        BuildEnvironmentPlan approved = environments.save("p",
+            new BuildEnvironmentPlan(0,
+                true,
+                IMAGE,
+                List.of("sha256:" + SHA),
+                true),
+            "admin");
+        enqueue(revision, Map.of(BuildClaimDto.APPLICATION_BUILD, SHA));
+        environments.save("p",
+            new BuildEnvironmentPlan(approved.revision(),
+                false,
+                "",
+                List.of(),
+                false),
+            "admin");
+        assertFalse(environments.read("p").enabled());
+        BuildClaimDto claimed = claim(20);
+        assertEquals(approved, environments.forTask(claimed.task().id()));
+        assertEquals(approved, claimed.environmentPlan());
+        assertEquals(IMAGE, claimed.task().image());
+        assertEquals(IMAGE, claimed.pipeline().stages().getFirst().image());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void matchingAuthorizationIsRequiredAtEnqueueTime(boolean differentBase) {
+        BuildPipelineDto revision = save(stage("shell",
+                "script",
+                "linux/amd64;bash=5.2",
+                IMAGE,
+                90,
+                null,
+                null));
+        if (differentBase) {
+            environments.save("p",
+                new BuildEnvironmentPlan(0,
+                    true,
+                    "sha256:" + "d".repeat(64),
+                    List.of("sha256:" + SHA),
+                    false),
+                "admin");
+        }
+        enqueue(revision, Map.of(BuildClaimDto.APPLICATION_BUILD, SHA));
+        environments.save("p",
+            new BuildEnvironmentPlan(environments.read("p").revision(),
+                true,
+                IMAGE,
+                List.of("sha256:" + SHA),
+                true),
+            "admin");
+        BuildClaimDto claimed = claim(19);
+        assertNull(environments.forTask(claimed.task().id()));
+        assertNull(claimed.environmentPlan());
+        assertEquals(IMAGE, claimed.pipeline().stages().getFirst().image());
     }
 
     @Test

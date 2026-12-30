@@ -82,7 +82,12 @@ def request(password, route, fields=(), timeout=90, *, name=None, instance_passw
         f"{origin}/api/worker/builds{route}",
     ]
     for field in fields:
-        command.extend(("--form-string" if field.startswith(("resources=", "metrics=", "processSample="))
+        # A full compressed inventory may exceed the OS argument limit. Only base64 can enter curl's config.
+        if route == "/pool" and re.fullmatch(r"dockerInventory=gzip:[A-Za-z0-9+/]+=*", field):
+            config += f'form-string = "{field}"\n'
+            continue
+        command.extend(("--form-string" if field.startswith(("resources=", "metrics=", "processSample=",
+                                                            "dockerInventory=", "dockerReclaimResult="))
                         else "--form", field))
     response = subprocess.run(
         command,

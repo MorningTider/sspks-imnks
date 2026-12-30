@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.WorkerPoolDto;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Policy;
@@ -27,7 +28,9 @@ public record WorkerPoolVo(String pool,
     /** 供主机对齐的目标清单，销毁的身份不会复用。 */
     public record Plan(List<String> enabled,
         int cacheLimitMiB,
-        int cacheRetentionDays) {}
+        int cacheRetentionDays,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        BuildImageLifecycleVo.Command dockerReclaim) {}
 
     /** 不含凭证的变更摘要。 */
     public record Change(long at, String action, String detail) {}

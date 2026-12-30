@@ -107,7 +107,8 @@ public class ToolchainCatalog {
         String lock,
         String projectId,
         String projectName,
-        String workDirectory) {}
+        String workDirectory,
+        String status) {}
 
     /** 管理员查看的可用目录。 */
     public record Overview(List<String> templates,

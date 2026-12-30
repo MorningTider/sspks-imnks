@@ -1,4 +1,5 @@
 """Managed pools create real ephemeral processes, independent of the fixed pool."""
+from contextlib import ExitStack
 import json
 import fcntl
 from sspks.runtime import sspks_reclamation as reclamation
@@ -31,8 +32,10 @@ class ManagedPoolTest(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.directory = self.root / "account"
         pool.init_manager(self.directory, "test-mac")
-        self.enterContext(patch.object(tempfile, "gettempdir", return_value=str(self.root)))
-        self.enterContext(patch.dict(os.environ, {
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(tempfile, "gettempdir", return_value=str(self.root)))
+        stack.enter_context(patch.dict(os.environ, {
             "SPK_WORKER_POOL_MODE": "managed", "SPK_POOL_MANAGERS": "private-manager",
             "SPK_WORKER_REGISTRATIONS": "private-workers", "SPK_WORKER_PASSWORD": "private-password",
             "SPK_WORKER_POOL": str(self.directory), "TMPDIR": str(self.root),
@@ -42,7 +45,7 @@ class ManagedPoolTest(unittest.TestCase):
         self.addCleanup(pool.stop_children, self.manager.children)
         self.enabled = []
         self.provision = {}
-        self.enterContext(patch.object(pool, "request", side_effect=self.control))
+        stack.enter_context(patch.object(pool, "request", side_effect=self.control))
 
     def control(self, password, route, fields, *, name, timeout, instance_password=None):
         self.assertEqual(name, "test-mac")
@@ -92,6 +95,22 @@ class ManagedPoolTest(unittest.TestCase):
         self.assertNotIn(manager, command)
         self.assertEqual(send.call_args.kwargs["input"],
                          f'user = "test-mac:{manager}"\nform-string = "password={instance}"\n')
+
+    def test_docker_inventory_is_optional_and_receipts_survive_a_failed_heartbeat(self):
+        sample = {"sampledAt": 1, "containers": [], "images": [], "cacheBytes": None, "status": "UNAVAILABLE"}
+        receipt = {"imageId": "sha256:" + "a"*64, "state": "BLOCKED", "id": "f"*36}
+        with patch.object(self.manager.cleanup, "observation", return_value=(sample, receipt)), \
+                patch.object(self.manager.cleanup, "acknowledge") as ack, \
+                patch.object(pool, "request", side_effect=[TimeoutError(), {"enabled": []}]) as send:
+            with self.assertRaises(TimeoutError):
+                self.reconcile([])
+            ack.assert_not_called()
+            self.reconcile([])
+            ack.assert_called_once_with(receipt, None)
+            for args in send.call_args_list:
+                fields = dict(f.split("=", 1) for f in args.args[2])
+                self.assertEqual(json.loads(fields["dockerInventory"]), sample)
+                self.assertEqual(json.loads(fields["dockerReclaimResult"]), receipt)
 
     def test_malformed_or_offline_manager_never_launches_fallback_members(self):
         with patch.object(pool, "spawn") as start:

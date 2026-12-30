@@ -373,12 +373,16 @@ class ScriptClientTest(unittest.TestCase):
                 task["commitSha"] = subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
                 with patch.object(worker, "fetch_pinned_source") as fetch, patch.object(
                         sspks_steps, "inspect_cached_image", return_value=(True, self.image, "linux/amd64")
-                ) as inspect, patch.object(sspks_steps, "stage_dependency_directory", return_value=root / "inputs"
+                ) as inspect, patch("sspks.build.sspks_environment.inspect_cached_image", return_value=inspect.return_value
+                ) as checked, patch("sspks.build.sspks_environment.probe", return_value=tools
+                ) as probe, patch.object(sspks_steps, "stage_dependency_directory", return_value=root / "inputs"
                 ) as mount, patch.object(sspks_steps, "run_build_command", side_effect=container), patch(
                         "sspks.build.sspks_toolchain.prepare_image") as pull, patch("sspks.build.sspks_toolchain.stage_auto_dependencies") as deps:
                     archive, _ = worker.build(task, root, events.append, 0, pipeline, application_only=True)
                 self.assertEqual(fetch.call_args.kwargs["require_git_checkout"], schema == 20)
                 inspect.assert_called_once()
+                checked.assert_called_once()
+                probe.assert_called_once()
                 self.assertEqual(mount.call_count, int(schema == 19))
                 pull.assert_not_called()
                 deps.assert_not_called()
@@ -891,13 +895,14 @@ case "$1" in
   esac;;
   inspect) case "$*" in
     *".Image"*) if [[ $MODE == mismatch ]]; then echo "$DIFFERENT"; else echo "$PIN"; fi;;
+    *".OOMKilled"*) echo "exited true";;
     *) echo 'false 0';;
   esac;;
   start)
     if [[ "$2" == backend && $MODE == builder-error ]]; then exit 8; fi
     if [[ "$2" == --attach && $MODE == fail ]]; then exit 9; fi
     if [[ "$2" == --attach && $MODE == slow ]]; then exec sleep 8; fi;;
-  rm) ;;
+  stop|rm) ;;
   *) exit 42;;
 esac
 """,
@@ -911,6 +916,7 @@ esac
                    SPK_WORKER_IMAGE_EVIDENCE=str(root / "image"), SPK_WORKER_BUILD_SECONDS="2",
                    SPK_WORKER_STAGE_EXECUTOR="buildkit-shell" if builder else "shell",
                    SPK_BUILDKIT_IMAGE=digest, SPK_CONTAINER_PIDS="81",
+                   SPK_WORKER_CONTAINER_SCOPE="c"*24, SPK_WORKER_PROJECT_ID="a"*36, SPK_WORKER_TASK_ID="b"*36,
                    SPK_WORKER_EMPTY_SOURCE="0" if builder else "1")
         if resources:
             env["SPK_WORKER_RESOURCES"] = str(resources)
@@ -970,7 +976,11 @@ esac
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
                 ran, events = self.invoke(Path(folder), mode)
                 self.assertEqual(ran.returncode == 0, mode == "ok", ran.stderr)
-                self.assertIn("rm -f client", events)
+                self.assertIn("rm -v client", events)
+                self.assertIn("com.morningtider.sspks.project=" + "a"*36, events)
+                self.assertIn("com.morningtider.sspks.task=" + "b"*36, events)
+                self.assertIn("com.morningtider.sspks.role=step", events)
+                self.assertNotIn("rm -f", events)
                 self.assertIn("--pids-limit 81", events)
                 self.assertNotIn("git", events)
                 self.assertEqual("start --attach" in events, mode != "mismatch")
@@ -978,14 +988,18 @@ esac
                     self.assertEqual(ran.returncode, 43)
                 if mode == "slow":
                     self.assertIn("exceeded", ran.stderr)
+                if mode == "fail":
+                    self.assertIn("excess memory use", ran.stderr)
 
     def test_builder_and_client_have_separate_cleanup(self):
         for mode in ("builder-error", "fail", "slow", "ok"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as folder:
                 ran, events = self.invoke(Path(folder), mode, True)
                 self.assertEqual(ran.returncode == 0, mode == "ok", ran.stderr)
-                self.assertIn("rm -fv backend", events)
-                self.assertEqual("rm -f client" in events, mode != "builder-error")
+                self.assertIn("rm -v backend", events)
+                self.assertIn("com.morningtider.sspks.role=builder", events)
+                self.assertEqual("rm -v client" in events, mode != "builder-error")
+                self.assertNotIn("rm -f", events)
 
     def test_missing_local_image_does_not_start_user_command_or_pull(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1222,7 +1236,7 @@ class RepositorySpkValidationTest(unittest.TestCase):
             "id": "validation",
             "repository": "https://github.com/example/spk",
             "commitSha": "a" * 40,
-            "image": "example/spk:fixture",
+            "image": "example/spk@sha256:" + "c" * 64,
         }
         cases.update({
             "docker dependency": valid,
@@ -1261,12 +1275,14 @@ class RepositorySpkValidationTest(unittest.TestCase):
                     Path(command[5]).write_text("b" * 64)
 
                 with patch.object(subprocess, "run"), patch.object(
-                    worker, "run_build_command", complete_build
+                    sspks_steps, "inspect_cached_image", return_value=(True, "sha256:" + "d" * 64, "linux/amd64")
+                ) as inspect, patch.object(worker, "run_build_command", complete_build
                 ), patch.object(sspks_sources, "run_build_command", complete_build):
                     artifact, result = worker.execute_attempt(
                         workspace, task, None, None, lambda: None, 0,
                         native_package_required=case != "permitted docker project",
                     )
+                self.assertEqual(inspect.call_args.args, (task["image"],))
                 stages = [step.split(":")[0] for step in result["phaseTrace"]]
                 if case in {"valid", "valid xz", "permitted docker project", "native PKG_DEPS"}:
                     self.assertEqual(artifact, workspace / "package.spk")

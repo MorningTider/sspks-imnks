@@ -11,6 +11,7 @@ import {
     requiresSourceConfirmation,
     resourceLabels,
     resourceModes,
+    resourcePin,
 } from "../utils/workflowResources";
 import WorkflowCatalogFields from "./WorkflowCatalogFields.vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
@@ -131,13 +132,7 @@ function selectResource(resource: UpstreamResource) {
         ...step.value.settings,
         confirmed:
             pinned.value?.revisionId === resource.revisionId && confirmed.value,
-        resource: {
-            id: resource.id,
-            revisionId: resource.revisionId,
-            revision: resource.revision,
-            name: resource.name,
-            sha256: resource.location.sha256 ?? null,
-        },
+        resource: resourcePin(resource),
     };
     step.value.values = null;
     picker.value = false;
@@ -165,7 +160,24 @@ function unlinkResource() {
     <AdminFormDialog v-model="picker" title="选择上游资源" wide>
         <UpstreamResourceTable picker @select="selectResource" />
     </AdminFormDialog>
-    <p v-if="pinned">{{ pinned.name }} · 第 {{ pinned.revision }} 版</p>
+    <template v-if="pinned">
+        <p>
+            {{ pinned.name }} · {{ pinned.followLatest ? "起始" : "固定" }}修订
+            {{ pinned.revision }}
+        </p>
+        <template
+            v-if="step.value === 'RELEASE' && pinned.followLatest != null"
+        >
+            <label class="schedule-switch">
+                <input v-model="pinned.followLatest" type="checkbox" />
+                跟随资源库中已核验的新版本
+            </label>
+            <small v-if="pinned.followLatest">
+                新运行使用同一来源最近一次核验通过的修订，重试沿用原版本。修改仓库或匹配规则后需重新选择资源。
+            </small>
+            <small v-else>即使资源库有更新，新运行仍使用上面选定的修订。</small>
+        </template>
+    </template>
     <label v-else>
         来源类型
         <select aria-label="来源类型" :value="step.value" @change="changeMode">

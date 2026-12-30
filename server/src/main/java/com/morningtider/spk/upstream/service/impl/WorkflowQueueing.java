@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueInput;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
@@ -11,6 +14,7 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
+import com.morningtider.spk.upstream.service.UpstreamResourceService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
 import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.EntrySnapshot;
 import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
@@ -18,8 +22,11 @@ import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
@@ -43,6 +50,65 @@ class WorkflowQueueing {
 
     @Resource
     private WorkflowSnapshots flowSnapshots;
+
+    @Resource
+    private UpstreamResourceService reusableResources;
+
+    private record Inputs(String steps, Map<String, String> parameters) {}
+
+    // 已编译步骤按依赖排序，沿用运行时的入口可达规则。未选中的分支不查资源库。
+    private Set<String> following(List<Step> steps,
+        UpstreamWorkflowEntryDto entry) {
+        Set<String> selected = new HashSet<>();
+        boolean scoped = entry != null && !entry.roots().isEmpty();
+        if (scoped) selected.addAll(entry.roots());
+        Set<String> following = new HashSet<>();
+        for (Step step : steps) {
+            if (scoped &&
+                !selected.contains(step.id()) &&
+                step.after().stream().noneMatch(selected::contains)) continue;
+            selected.add(step.id());
+            if (step.kind() == Kind.RESOURCE &&
+                step.settings() != null &&
+                step.settings().resource() != null &&
+                Boolean.TRUE.equals(step.settings().resource().followLatest())) {
+                following.add(step.id());
+            }
+        }
+        return following;
+    }
+
+    boolean followsResource(UpstreamWorkflowDo workflow,
+        UpstreamWorkflowEntryDto entry) {
+        return !following(flowSnapshots.readSteps(workflow.getStepsJson()),
+            entry).isEmpty();
+    }
+
+    // 仅在顶层新运行入队时固定输入。执行、补试和子流程都读取该次运行的快照。
+    private Inputs resolveInputs(UpstreamWorkflowDo workflow,
+        UpstreamWorkflowEntryDto entry) {
+        List<Step> steps = flowSnapshots.readSteps(workflow.getStepsJson());
+        Set<String> selected = following(steps, entry);
+        if (selected.isEmpty()) return new Inputs(workflow.getStepsJson(),
+            null);
+        Map<String, String> parameters = new TreeMap<>();
+        List<Step> fixed = steps
+            .stream()
+            .map(step -> {
+                if (!selected.contains(step.id())) return step;
+                Step resolved = reusableResources.resolveFollowing(step);
+                // 节点标识不含点号。只比较实际取件参数与文件摘要，资源改名不会触发下载。
+                for (ValueInput input : resolved.values().inputs()) {
+                    parameters.put(step.id() + "." + input.name(),
+                        input.literal().asText());
+                }
+                parameters.put(step.id() + ".sha256",
+                    resolved.settings().resource().sha256());
+                return resolved;
+            })
+            .toList();
+        return new Inputs(flowSnapshots.write(fixed), parameters);
+    }
 
     UpstreamWorkflowRunDo enqueue(UpstreamWorkflowDo workflow,
         UpstreamCheckDto checked,
@@ -71,6 +137,15 @@ class WorkflowQueueing {
         String trigger,
         Map<String, JsonNode> parameters) {
         UpstreamCandidateDto candidate = checked.candidate();
+        if (executionId != null) {
+            UpstreamWorkflowRunDo prior = runs.selectById(executionId);
+            if (prior != null) return new EnqueuedRun(prior, false, false);
+        }
+        Inputs inputs = resolveInputs(workflow, entry);
+        String resourceInputs =
+            inputs.parameters() == null
+                ? null
+                : flowSnapshots.write(inputs.parameters());
         // 先按仓库和入口查已处理版本，避免仅编辑流程就重复适配工具链和下载源码。
         if (executionId == null &&
             "CRON".equals(trigger) &&
@@ -82,21 +157,24 @@ class WorkflowQueueing {
                     checked.repository(),
                     candidate.ref(),
                     tag ? null : candidate.commitSha(),
-                    candidate.source());
-                if (previous != null) {
-                    return new EnqueuedRun(runs.selectById(previous),
-                        false,
-                        tag);
-                }
+                    candidate.source(),
+                    resourceInputs);
+                if (previous != null) return new EnqueuedRun(runs.selectById(previous),
+                    false,
+                    tag);
             }
         }
         UpstreamCandidateDto pinned = pin(candidate);
         String candidateJson = flowSnapshots.write(pinned);
+        String identity =
+            resourceInputs == null
+                ? candidateJson
+                : candidateJson + "\n" + resourceInputs;
         String id =
             executionId == null
                 ? candidateRunId(workflow.getProjectId(),
                       workflow.getRevision(),
-                      candidateJson,
+                      identity,
                       entry)
                 : executionId;
         // 仅变更触发的定时任务继承迁移前的运行记录。新输入仍以当前修订入队。
@@ -108,7 +186,8 @@ class WorkflowQueueing {
                 workflow.getRevision(),
                 entry == null ? null : entry.id(),
                 checked.repository(),
-                candidateJson);
+                candidateJson,
+                resourceInputs);
             if (manual != null) return new EnqueuedRun(runs.selectById(manual),
                 false,
                 false);
@@ -116,7 +195,7 @@ class WorkflowQueueing {
                 workflow.getRevision())) {
                 UpstreamWorkflowRunDo run = runs.selectById(candidateRunId(workflow.getProjectId(),
                         prior,
-                        candidateJson,
+                        identity,
                         entry));
                 if (run != null) return new EnqueuedRun(run, false, false);
             }
@@ -128,7 +207,7 @@ class WorkflowQueueing {
         run.setId(id);
         run.setProjectId(workflow.getProjectId());
         run.setRevision(workflow.getRevision());
-        String steps = workflow.getStepsJson();
+        String steps = inputs.steps();
         if ((steps.contains("BUILD_APPLICATION") ||
                 steps.contains("BUILD_SPK")) &&
             runs.selectById(id) == null) {
@@ -148,11 +227,16 @@ class WorkflowQueueing {
                     parameters,
                     null,
                     entry == null
-                        ? new EntrySnapshot(null, List.of(), null, trigger)
+                        ? new EntrySnapshot(null,
+                              List.of(),
+                              null,
+                              trigger,
+                              inputs.parameters())
                         : new EntrySnapshot(entry.name(),
                               entry.roots(),
                               entry.id(),
-                              trigger),
+                              trigger,
+                              inputs.parameters()),
                     notifications.configuration(workflow.getProjectId()),
                     workflows.creator(workflow.getProjectId()))));
         run.setState("QUEUED");

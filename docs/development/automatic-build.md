@@ -10,7 +10,8 @@
 2. 需要单独验证某个要求时，到「构建配置 → 构建环境 → 工具目录」选择模板和架构。输入与项目声明相同的版本范围，点击「预览匹配」。核对来源、实际工具版本、镜像摘要和缓存核验时间。预览不会生成修订或启动构建。若受网络限制，按[版本目录的检测与切换](../operations/network.md#二核验并切换版本目录)定位。
 3. 在「环境预设」维护可复用的执行器、目标平台、固定镜像、工具清单与资源额度。在「镜像缓存」「依赖归档」「资源与存储」分别检查实际文件和容量。预设中的工具版本应来自对应镜像。目录查询成功后，目标 Worker 仍需取得镜像和依赖。
 4. 到「构建配置 → 构建环境 → 项目构建环境」选择项目和具体任务，按工作目录对照提交声明、步骤锁与 Worker 执行记录。点击「刷新」读取新结果。单独组包的任务复用已生成的应用归档，编译环境应查原应用的构建任务。
-5. 在「工具目录」展开「流水线版本锁定记录」，可按项目、目录、来源、步骤、平台、工具或镜像筛选最近 50 条工具锁。每行对应某个修订中的步骤。点击项目旁的「查看任务」可筛选该项目的构建任务，再对照修订号选择对应任务。仅子目录显示路径，窄屏按步骤分卡显示。新增项目无需先在此登记。仅预览或单纯指定镜像不会生成记录。
+5. 在「工具目录」展开「流水线版本锁定记录」，按执行镜像查看最近 50 条锁。按引用状态筛选后，还可以搜索项目、目录、步骤、平台、工具或摘要。每行对应一个修订中的步骤。项目仍存在时可以点击「查看任务」，再按修订号选择任务。仅预览或手动指定镜像不会生成锁。
+6. 在「Docker 资源」核对[主机采样、项目容器和镜像保护原因](../operations/worker.md#查看与回收-docker-资源)。需要为项目指定可替换的脚本执行镜像时，先阅读[镜像恢复与项目环境适配](../operations/worker.md#镜像恢复与项目环境适配)。
 
 ### Python 资源的目标平台与 ABI
 
@@ -203,11 +204,60 @@ sequenceDiagram
 
 | 核验位置 | 依据 | 发生冲突时 |
 | --- | --- | --- |
-| 脚本执行环境 | 使用本地已审批镜像，探测 Bash、命令中使用的 Git 与 Python，以及 BuildKit 步骤的 Docker 和 Buildx。 | 每次运行在执行脚本前复核。镜像缺失、架构错误或工具不匹配时停止。 |
+| 脚本执行环境 | 使用本地已审批镜像，探测 Bash、命令中使用的 Git 与 Python，以及 BuildKit 步骤的 Docker 和 Buildx。 | 每次运行在执行脚本前复核。先核验原始镜像，工具不满足时仅允许按冻结的项目授权适配。未通过核验时停止。 |
 | 构建容器 | 读取固定提交中的 Dockerfile、脚本同目录的 Dockerfile 和内嵌的 FROM，识别字面量 ARG、镜像摘要和多阶段别名。 | 单一明确的 Node.js 或 Python 镜像版本与工作目录清单的简单数字范围无交集时停止。复杂范围、多版本、动态引用交给已审批构建脚本处理。 |
 | DSM 运行环境 | 根据 SPK 的 INFO、目标机型及实际可见目录核验套件及传递依赖。 | 找不到匹配项时阻止发布。构建容器的 Node.js 或 Python 版本不能证明设备上的运行依赖可用。 |
 
 在「项目构建环境」可查看客户端版本和基础镜像声明，完整上下文见「准备并核验工具链」日志。镜像标签是声明值，实际编译器版本以容器的构建日志为准。复用上游发行包的步骤会核验文件和归档，无需额外选择编译器。自定义脚本自行管理下载和安装过程，平台不会自动改写既有脚本的安装命令或替换上游固定的镜像。
+
+### 预检与项目环境授权
+
+[项目环境授权](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildEnvironmentServiceImpl.java)用于有客户端工具锁的 `script` 和 `buildkit` 步骤。它与接入时选择公共工具链、自动复核并派生配方修订分别执行。管理员通过 `GET /api/admin/toolchains/projects/{projectId}/environment` 读取配置，`PUT` 带原 `revision` 保存完整授权。旧项目从修订 0、关闭状态开始。非法配置、并发冲突和项目不存在分别返回 `0040141`、`0040142`、`0040143`。冲突时须先读取新修订。页面操作见[项目环境适配](../operations/worker.md#工具缺失或版本不符时)。
+
+| 字段 | 授权范围 |
+| --- | --- |
+| `enabled`、`baseImage`、`candidates` | 启用时指定一个原始镜像 ID 和 1 至 32 个有序、互异的候选 ID。均为 `sha256:` 加 64 位小写十六进制字符，原始 ID 不得重复列入候选。 |
+| `catalog.sources` | 可选的候选 ID 到仓库摘要引用的映射，例如 `registry.example.com/team/runner@sha256:<清单摘要>`。仓库必须在允许列表中。执行机按清单摘要拉取，再核对本地 ID 和架构。 |
+| `catalog.requirements` | 最多 32 项。可用 `{"node":">=24 <25","lib:openssl":">=3","tool:protoc":"*"}`。按相同原始 ID 命中的每一步都要满足。工具名、版本表达式仅作数据。 |
+| `catalog.allowUpgrade` | 仅当附加要求或识别出的清单要求排除已锁版本，才允许本次用更高的实测版本替换相应工具锁。禁止降级。Bash、Git、Docker、Buildx 保留原锁。 |
+| `generate` | 没有单一兼容候选时允许基于当前镜像组合工具。它与允许升级、允许远程下载分别授权。 |
+
+未带 `catalog` 的旧配置仍使用原候选列表，不增加版本要求、升级或首次下载授权。新任务入队时仅为存在适用客户端步骤的项目冻结计划，授权修订参与任务去重。`spk_task_environment_plans` 为 HTTP Worker 和 Java 本地调度提供同一快照。已创建的任务重试仍读原计划。单独组包不创建计划，回放不下发适配授权。派发时若服务端已关闭公共工具链或任一候选来源失去仓库授权，清空整份 `sources`，保留候选 ID、工具要求和升级开关。
+
+#### 从工具要求到执行证据
+
+1. [镜像检查](../../worker/sspks/build/sspks_steps.py)先确认原始固定输入。缺失时只能[恢复同一身份](../../worker/sspks/sources/sspks_image_recovery.py)。本地 ID 依次核对备份和离线归档，均缺失才按已经准备的来源重新拉取。镜像架构或身份不符时停止。备份失败不影响已核验的本地镜像。
+2. [Worker 预检](../../worker/sspks/build/sspks_environment.py)核对原锁及[附加要求](../../worker/sspks/build/sspks_catalog.py)。普通 Shell 步骤还会从固定源码[提取直接调用的工具和清单约束](../../worker/sspks/build/sspks_requirements.py)。每步最多检查 12 个可定位的目录，支持字面量相对路径的 `cd`。动态命令、被调用脚本内部和 Dockerfile 构建阶段不能据此推断。BuildKit 仅适配客户端。
+3. 原始环境满足要求时保留它。否则按顺序检查候选 ID，缺失时先尝试同 ID 恢复，另有 `catalog.sources` 授权才可首次按摘要下载。Worker 还会检查本机公共工具链开关、允许的仓库和目标架构。可识别的临时 Docker 错误和仓库超时在同一截止时间内按 `maxAttempts`、`backoff` 有限重试，默认总共 3 次尝试。校验失败不能以重试放宽约束。
+4. 单一候选通过隔离试构建后选用 `DIRECT`。否则仅在允许组合且提供的工具覆盖全部缺口时尝试 `COMPOSED`，再次核对镜像、完整要求和合成样例。无法满足时停止，项目脚本不会作为探测或重试命令。允许升级时本次执行的步骤副本记录新的实测锁，原审批修订与公共镜像保持原样。
+5. 有授权的任务回传产物时，服务端通过[执行证据](../../server/src/main/java/com/morningtider/spk/build/support/BuildEnvironmentEvidence.java)逐步核对实测 ID、产物步骤及 `prepare-toolchain` 中的选择记录。替代来源越界、缺证、重复选择或 ID 不符时拒绝结果。`GET /api/admin/toolchains/tasks/{taskId}` 的 `environmentEvents` 只提取固定格式诊断，包括恢复、实测差异、升级和选择记录，去重后最多 64 条。日志截断时对照同一次执行的完整记录。
+
+#### 清单、版本及组合边界
+
+| 脚本中的直接调用 | 预检读取的部分声明 |
+| --- | --- |
+| Node.js、npm、npx、pnpm、Yarn、Bun、Deno | `package.json` 的 `engines` 和适用的 `packageManager`、`.nvmrc` 等版本文件 |
+| Python、Go、Rust 或 Cargo | `pyproject.toml` 的 `requires-python` 或 Poetry 声明、`go.mod` 的 `go` 和 `toolchain`、`Cargo.toml` 的 `rust-version` 及数字版 Rust 工具链文件 |
+| JDK、Maven、Gradle、.NET、PHP、CMake | `pom.xml`、Gradle 的字面量工具版本、`global.json`、`composer.json`、`CMakeLists.txt` |
+| GCC、Clang、Zig、Ruby、Perl、Lua、Swift、Dart 等 | 探测对应程序，可识别时读取同目录的 `.tool-versions` 或专用版本文件。也可在授权中追加要求。 |
+
+[版本匹配](../../worker/sspks/build/sspks_versions.py)采用一至四段数字版本。`3.12` 匹配该版本系列，`==3.12.0` 指定具体数值，逗号或空格表示同时满足，`||` 表示可选分支。每个独立来源的约束都须满足。`*` 仍要求探测到数字版本。无法解析的区间不能授权切换。`python` 对应 `python3`，`python_cmd` 对应 `python`。额外的 `lib:名称` 通过 `pkg-config --modversion` 读取，`tool:名称` 仅允许可执行文件的 `--version`，不接受自定义探测脚本。
+
+[工具组合程序](../../worker/sspks/build/sspks_trial.py)在未启动的临时容器之间复制目录。Node.js 和 Python 使用各自来源镜像的 `/usr/local`，Go 用 `/usr/local/go`，JDK 用 `/opt/java/openjdk`，.NET 用 `/usr/share/dotnet`。其他编译器或系统库可由包含 `/opt/sspks-kit` 的可信候选提供，来源镜像本身也须能探测到对应工具。可迁移工具包将命令放入 `bin`，头文件放入 `include`，运行库放入 `lib` 或 `lib64`，`.pc` 文件放入 `lib/pkgconfig`、`lib64/pkgconfig` 或 `share/pkgconfig`。Worker 在目标镜像的 `/opt/sspks-tools` 下分别存放，配置搜索路径并登记创建任务。不同 ABI、不可迁移的绝对路径或缺少运行库仍可能导致失败。
+
+探测和试构建容器断网、禁用拉取、只读根文件系统，不挂载项目源码。按工具运行 Worker 自带的合成样例，如 Java、Go、Rust 和 C/C++ 的最小编译，以及 Python 语法编译。仅有版本探测的扩展命令和系统库不自动生成专用样例。真实依赖安装、项目完整构建和设备验收仍需分别验证。
+
+### 版本锁和 Docker 资源
+
+`GET /api/admin/toolchains` 的 `locks[].status` 由[配方映射](../../server/src/main/resources/mapper/build/BuildPipelineMapper.xml)计算。项目已删除时标为 `PROJECT_DELETED`。现有编排或已启用自动化仍引用时标为 `CURRENT`。项目不再有对应编排时标为 `WORKFLOW_DELETED`，其他旧修订标为 `HISTORY`。旧响应缺少状态时工作台显示「状态未提供」。镜像分组仅用于展示，不能按该列表的条数判断资源是否空闲。
+
+管理员通过 `GET /api/admin/build-images/lifecycle` 读取全库引用和受管主机最近一次采样。[引用查询](../../server/src/main/resources/mapper/build/BuildImageLifecycleMapper.xml)同时检查历史修订、任务快照、执行证据、预设、模板、审批输入及项目环境授权。[主机采集](../../worker/sspks/runtime/sspks_inventory.py)按池和实例确认容器归属，按本地使用记录核对镜像。Docker 每批查询 64 个容器或镜像，所有批次完成后一次上报。超过 48 KiB 的快照用 gzip 和 Base64 传输，原始数据超过 8 MiB 或编码后超过 1 MiB 时只报 `PARTIAL`。采集异常标为 `UNAVAILABLE`。任一登记主机缺测、采样或心跳超过两分钟、数据不完整都会阻止回收。平台重启后等待新的采样，不能沿用重启前的主机状态。
+
+项目的 `containerDetails` 只包含完整采样中归属明确的容器，返回容器和镜像 ID、角色、状态及可选任务 ID。空数组表示没有容器，`null` 表示缺测。项目的 `cacheHits`、`cacheMisses` 来自[构建日志指标](../../server/src/main/java/com/morningtider/spk/build/dto/BuildLogMetrics.java)，按任务最后一次有记录的日志预览汇总 BuildKit 步骤。没有可统计步骤时返回 `null`。采样失效时仍能查看历史日志统计。镜像大小和备份大小按本机容器或使用记录中的项目归属累计，同一台主机的一份镜像对每个相关项目各计一次。BuildKit 后台镜像即使空闲也保留登记并受保护。占用总和不能作为预计可回收量。
+
+管理员确认后，`POST /api/admin/build-images/lifecycle/reclaim` 只接受预览中的单个 `image`、`actualImageId` 和 `preparedAt`。受管试构建镜像须按本地完整 ID 指定，并核对最后使用时间。[回收服务](../../server/src/main/java/com/morningtider/spk/build/service/impl/BuildImageLifecycleServiceImpl.java)在入队和派发时分别复核归属和引用。预览失效或重新出现占用时，拒绝提交或标记受阻。归属主机还会复核工作区锁、使用记录、标签、备份、容器和短期授权，再按 ID 非强制删除，保留父层。
+
+`QUEUED`、`DISPATCHED` 分别表示排队和已派发。每次有效上报最多从该池、该主机的队首派发一个目标，派发授权有效 10 秒。仅当前主机匹配的指令回执能确认 `SUCCEEDED`、`BLOCKED` 或 `FAILED`。上报失败时复用同一回执，重复回执不能重新执行删除。排队或派发状态超过 5 分钟未获确认则显示 `EXPIRED`，此时实际结果未知，需要重新核对主机。
 
 ### 迁移与回退
 
@@ -244,8 +294,14 @@ sequenceDiagram
 ```sh
 mvn -f server/pom.xml -Dtest=ToolDeclarationsTest,BuildLocationTest,AnalysisTemplatesTest,ToolchainCatalogTest,ToolchainCacheTest,ToolchainDirectoryTest,RegistryIndexTest,PublicMirrorSocketsTest,AutomaticToolchainFlowTest,WorkflowToolchainMigrationTest,ScriptToolchainFlowTest,NetworkRoutesTest test
 (cd worker && python3 -B -m unittest tests.test_network_routes tests.test_toolchain tests.test_script_tools)
+mvn -f server/pom.xml -Dtest=BuildEnvironmentTest,BuildImageLifecycleTest test
+(cd worker && python3 -B -m unittest tests.test_environment_adaptation tests.test_environment_requirements tests.test_trusted_catalog tests.test_image_recovery tests.test_oci_recovery tests.test_docker_inventory)
 (cd web && npm run typecheck && npm test)
 python3 -B tools/docs/check-links.py
 ```
+
+另有一个可选的本机 Docker 检查。在隔离测试机准备可信的 `public.ecr.aws/docker/library/python:3.12-slim-bookworm` 后，在仓库根目录运行 `(cd worker && SPK_TEST_ENVIRONMENT_DOCKER=1 python3 -B -m unittest tests.test_environment_docker)`。用例从本机镜像生成两份各缺一种工具的临时环境，验证无授权停止、有授权组合、断网试编译、备份与同 ID 恢复。测试进程将时钟模拟推进八天，验证受管回收与重复请求保护。只清理自己创建并核验过的临时镜像，不拉取外部镜像。
+
+按[浏览器检查说明](../../web/README.md)准备 Playwright 和 Chromium 后，从仓库根目录运行 `(cd web && node tests/browser/build-environment.mjs)`。用离线模拟响应检查镜像分组、键盘和触屏筛选、回收取消与确认、项目授权、刷新保留草稿及窄屏布局。主机恢复和实际删除另按[发行检查](../releases/README.md#项目环境与镜像回收)在隔离环境验证。
 
 这些检查不能证明指定出口能访问真实站点。上线前应另外验证目标平台的在线预览、强制检测、空缓存拉取、重复构建和断网复用。使用隔离项目，分别记录目录响应、实际下载、构建产物与发布检查结果。历史样本和覆盖边界见[离线回归记录](../archive/automatic-regression.md)和[原始失败输入复测](../archive/automatic-regression.md#原始失败输入复测)。

@@ -7,6 +7,7 @@ import {
 } from "../api/toolchainResolution";
 import { buildStates, phaseLabel } from "../utils/buildDisplay";
 import { formatDateTime } from "../utils/dateTime";
+import ProjectEnvironmentPolicy from "./ProjectEnvironmentPolicy.vue";
 import {
     lockSource,
     runtimeLabel,
@@ -17,6 +18,9 @@ import {
 const props = defineProps<{ initialProject?: string }>();
 const project = ref(props.initialProject ?? "");
 const history = ref<BuildHistory>();
+const policyProject = computed(() =>
+    history.value?.projects.find((item) => item.id === project.value),
+);
 const selectedId = ref("");
 const selected = computed(() =>
     history.value?.items.find((task) => task.id === selectedId.value),
@@ -185,6 +189,15 @@ onMounted(() => load());
                 下一页
             </button>
         </div>
+        <ProjectEnvironmentPolicy
+            v-if="policyProject"
+            :key="policyProject.id"
+            :project-id="policyProject.id"
+            :project-name="policyProject.name"
+        />
+        <p v-else-if="!project" class="muted">
+            选择具体项目后，可以配置该项目的环境适配授权。
+        </p>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-else-if="!loading && !selected" role="status">
             暂无构建任务。可在「上游资源」自动接入项目，或在「工具目录」预览匹配。
@@ -219,6 +232,17 @@ onMounted(() => load());
                 >
                 <span v-else>暂无执行记录</span>
             </div>
+            <article v-if="detail.environmentEvents?.length">
+                <h3>环境预检与适配记录</h3>
+                <ol>
+                    <li
+                        v-for="(event, index) in detail.environmentEvents"
+                        :key="index"
+                    >
+                        {{ event }}
+                    </li>
+                </ol>
+            </article>
             <p v-if="detail.packageOnly">
                 本任务直接使用已有应用产物生成套件。请在原应用构建任务中查看编译环境。
             </p>
@@ -363,6 +387,11 @@ article {
     border: 1px solid #cedfe1;
     border-radius: 10px;
     padding: 16px;
+}
+ol {
+    margin: 0;
+    padding-left: 1.4rem;
+    line-height: 1.65;
 }
 header,
 .context,

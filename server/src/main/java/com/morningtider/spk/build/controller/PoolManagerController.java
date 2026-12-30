@@ -7,6 +7,7 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
 import com.morningtider.spk.build.dto.WorkerPoolDto;
 import com.morningtider.spk.build.dto.WorkerPoolDto.Report;
 import com.morningtider.spk.build.dto.WorkerPoolMetrics;
+import com.morningtider.spk.build.service.BuildImageLifecycleService;
 import com.morningtider.spk.build.service.WorkerPoolService;
 import com.morningtider.spk.build.vo.WorkerPoolVo.Plan;
 import com.morningtider.spk.common.util.ResultUtils;
@@ -26,6 +27,9 @@ public class PoolManagerController {
     @Resource
     private WorkerPoolService pools;
 
+    @Resource
+    private BuildImageLifecycleService lifecycle;
+
     /** 空主机也会定期上报资源，返回平台决定的目标清单。 */
     @PostMapping
     public Result<Plan> reconcile(@RequestParam String hostId,
@@ -44,6 +48,8 @@ public class PoolManagerController {
         @RequestParam boolean offlineImages,
         @RequestParam(defaultValue = "false") boolean pythonWheels,
         @RequestParam(required = false) String metrics,
+        @RequestParam(required = false) String dockerInventory,
+        @RequestParam(required = false) String dockerReclaimResult,
         Principal principal) {
         Check check = new Check(state,
             freeBytes,
@@ -71,7 +77,11 @@ public class PoolManagerController {
                 WorkerPoolMetrics.parse(metrics)));
         return ResultUtils.success(new Plan(plan.enabled(),
                 plan.cacheLimitMiB(),
-                plan.cacheRetentionDays()));
+                plan.cacheRetentionDays(),
+                lifecycle.report(principal.getName(),
+                    hostId,
+                    dockerInventory,
+                    dockerReclaimResult)));
     }
 
     /** 只能为当前主机已获准启动的身份注册，不回传明文或摘要。 */

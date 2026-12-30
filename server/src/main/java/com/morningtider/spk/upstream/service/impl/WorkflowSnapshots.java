@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.service.impl;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -13,6 +14,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
+import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
@@ -91,7 +93,9 @@ class WorkflowSnapshots {
     record EntrySnapshot(String name,
         List<String> roots,
         String id,
-        String trigger) {}
+        String trigger,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Map<String, String> resourceInputs) {}
 
     record SourceSnapshot(UpstreamCandidateDto candidate,
         String repository,
@@ -124,6 +128,16 @@ class WorkflowSnapshots {
 
     List<Step> readSteps(String json) {
         return UpstreamWorkflowGraph.withDependencies(read(json, new TypeReference<List<Step>>() {}));
+    }
+
+    Step savedStep(String projectId, String stepId) {
+        UpstreamWorkflowDo workflow = workflows.selectById(projectId);
+        if (workflow == null || stepId == null) return null;
+        return readSteps(workflow.getStepsJson())
+            .stream()
+            .filter(step -> stepId.equals(step.id()))
+            .findFirst()
+            .orElse(null);
     }
 
     String write(Object input) {

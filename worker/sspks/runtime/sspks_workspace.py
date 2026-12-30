@@ -111,7 +111,14 @@ def remove_scoped_containers(scope):
     if any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in containers):
         raise RuntimeError("Docker returned an invalid container identifier")
     for container in containers:
-        subprocess.run(["docker", "rm", "-fv", container],
+        inspected = subprocess.run(
+            ["docker", "container", "inspect", "--format",
+             '{{index .Config.Labels "' + CONTAINER_SCOPE_LABEL + '"}} {{.State.Status}}', container],
+            capture_output=True, text=True, timeout=5, check=True,
+        ).stdout.strip()
+        if inspected not in {f"{scope} {state}" for state in ("exited", "created", "dead")}:
+            raise RuntimeError("Unverified or active Worker container; preserving its workspace")
+        subprocess.run(["docker", "rm", "-v", container],
                        stdout=subprocess.DEVNULL, timeout=15, check=True)
     return len(containers)
 
@@ -271,7 +278,7 @@ def in_worker_workspace(run, report):
                 error.check["docker"] = {"status": "UNAVAILABLE"}
             report(error.check)
             raise
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             failure = PreflightFailure("WORKSPACE_UNAVAILABLE", "Unable to prepare or clean the worker workspace")
             report(failure.check)
             raise failure from error

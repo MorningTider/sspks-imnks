@@ -1,7 +1,9 @@
 package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.component.BuildImageArchiveStore;
+import com.morningtider.spk.build.service.BuildImageLifecycleService;
 import com.morningtider.spk.build.service.BuildImageService;
+import com.morningtider.spk.build.vo.BuildImageLifecycleVo;
 import com.morningtider.spk.build.vo.BuildImageVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
@@ -9,6 +11,7 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.InputStream;
+import java.security.Principal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -28,6 +31,22 @@ public class BuildImageController {
 
     @Resource
     private BuildImageArchiveStore archives;
+
+    @Resource
+    private BuildImageLifecycleService lifecycle;
+
+    /** 只读汇总当前、历史与运行中的镜像引用及各主机最新采样。 */
+    @GetMapping("/lifecycle")
+    public Result<BuildImageLifecycleVo> lifecycle() {
+        return ResultUtils.success(lifecycle.overview());
+    }
+
+    /** 确认回收单个过期且无引用的受管试构建镜像。 */
+    @PostMapping("/lifecycle/reclaim")
+    public Result<BuildImageLifecycleVo.Reply> reclaim(@RequestBody BuildImageLifecycleVo.Request request,
+        Principal principal) {
+        return ResultUtils.success(lifecycle.reclaim(request, principal.getName()));
+    }
 
     /**
      * 读取允许使用的仓库及最近的缓存任务。

@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper">
+    <select id="references" resultType="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper$Use">
+        WITH refs(image,project_id,reason,locks,current_locks) AS (
+            SELECT s.image,r.project_id,'构建步骤或历史修订',count(tc.revision_id),
+                   sum(CASE WHEN tc.revision_id IS NOT NULL AND
+                   <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.toolchainStatus"/>
+                   ='CURRENT' THEN 1 ELSE 0 END)
+            FROM spk_build_pipeline_stages s
+            JOIN spk_build_pipeline_revisions r ON r.id=s.revision_id
+            LEFT JOIN upstream_projects p ON p.id=r.project_id
+            LEFT JOIN spk_build_stage_toolchains tc ON tc.revision_id=s.revision_id AND tc.position=s.position
+            GROUP BY s.image,r.project_id
+            UNION ALL SELECT DISTINCT image,project_id,'构建配方',0,0 FROM spk_build_pipeline_revisions
+            UNION ALL SELECT DISTINCT image,NULL,'节点模板',0,0 FROM upstream_workflow_node_templates
+            UNION ALL SELECT DISTINCT image,NULL,'工具目录缓存',0,0 FROM spk_toolchain_cache
+            UNION ALL SELECT base_image,project_id,'项目环境授权',0,0 FROM spk_project_environment_policies WHERE enabled=1
+            UNION ALL SELECT j.atom,e.project_id,'项目候选环境',0,0 FROM spk_project_environment_policies e,
+                json_tree(e.candidates_json) j WHERE e.enabled=1 AND j.type='text' AND j.atom LIKE '%sha256:%'
+            UNION ALL SELECT DISTINCT j.atom,w.project_id,'流水线编排',0,0 FROM upstream_workflows w,
+                json_tree(w.steps_json) j WHERE j.type='text' AND j.key='image'
+        )
+        SELECT refs.image,refs.project_id,p.name AS project_name,refs.reason,refs.locks,refs.current_locks
+        FROM refs LEFT JOIN upstream_projects p ON p.id=refs.project_id WHERE refs.image LIKE '%sha256:%'
+    </select>
+    <select id="tasks" resultType="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper$Task">
+        WITH links(task_id,image,observed) AS (
+            SELECT id,image,0 FROM spk_build_tasks
+            UNION SELECT t.id,s.image,0 FROM spk_build_tasks t
+                JOIN spk_build_pipeline_stages s ON s.revision_id=t.pipeline_revision_id
+            UNION SELECT task_id,image,0 FROM spk_build_scripts
+            UNION SELECT task_id,image_id,1 FROM spk_build_image_evidence
+            UNION SELECT plan.task_id,j.atom,0 FROM spk_task_environment_plans plan,json_tree(plan.plan_json) j
+                WHERE j.type='text' AND j.atom LIKE '%sha256:%'
+        )
+        SELECT t.id,t.project_id,p.name AS project_name,l.image,
+            t.state IN ('QUEUED','RUNNING','CANCELLING') AS active,l.observed
+        FROM links l JOIN spk_build_tasks t ON t.id=l.task_id
+        LEFT JOIN upstream_projects p ON p.id=t.project_id
+    </select>
+    <select id="projectCaches" resultType="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper$ProjectCache">
+        SELECT t.project_id,sum(m.hits) AS hits,sum(m.total - m.hits) AS misses
+        FROM spk_build_log_metrics m JOIN spk_build_tasks t ON t.id=m.task_id
+        WHERE m.total &gt; 0 GROUP BY t.project_id
+    </select>
+    <select id="prepared" resultType="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper$Prepared">
+        SELECT image,actual_image_id,state,updated_at FROM spk_build_image_preparations
+    </select>
+    <!-- 只在受管、过期且其他条件均满足时才按完整摘要复核内嵌引用。 -->
+    <select id="referencesTo" resultType="string">
+        WITH inputs(reason,body) AS (
+            SELECT '当前编排',steps_json FROM upstream_workflows
+            UNION ALL SELECT '运行快照',steps_json FROM upstream_workflow_runs
+            UNION ALL SELECT '运行快照',candidate_json FROM upstream_workflow_runs
+            UNION ALL SELECT '运行现场',nodes_json FROM upstream_workflow_runtime
+            UNION ALL SELECT '流程模板',content FROM spk_portable_templates
+            UNION ALL SELECT '导入草稿',workflow_json FROM spk_portable_drafts
+            UNION ALL SELECT '成员草稿',content FROM spk_member_drafts
+            UNION ALL SELECT '环境预设',settings FROM platform_automation_settings
+            UNION ALL SELECT '历史环境预设',settings FROM platform_policy_revisions
+            UNION ALL SELECT '节点模板',command FROM upstream_workflow_node_templates
+            UNION ALL SELECT '构建步骤',command FROM spk_build_pipeline_stages
+            UNION ALL SELECT '脚本任务',command FROM spk_build_scripts
+            UNION ALL SELECT '脚本快照',plan_json FROM spk_task_environment_plans
+            UNION ALL SELECT '实际执行记录',image_id FROM spk_build_image_evidence
+            UNION ALL SELECT '验收模板',policy_json FROM spk_verification_templates
+            UNION ALL SELECT '验收策略',policy_json FROM spk_verification_policies
+            UNION ALL SELECT '历史验收策略',policy_json FROM spk_verification_policy_history
+            UNION ALL SELECT '验收任务',policy_json FROM spk_acceptance_tasks
+            UNION ALL SELECT '仓库分析报告',report_json FROM upstream_analysis_reports
+            UNION ALL SELECT '修复草稿',changes FROM spk_ai_recipe_repairs
+        )
+        SELECT DISTINCT reason FROM inputs WHERE instr(lower(body),substr(#{imageId},8))&gt;0
+    </select>
+    <select id="busy" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM upstream_workflow_runs WHERE state IN ('QUEUED','RUNNING','WAITING'))
+            OR EXISTS(SELECT 1 FROM spk_build_tasks WHERE state IN ('QUEUED','RUNNING','CANCELLING'))
+            OR EXISTS(SELECT 1 FROM spk_build_image_preparations WHERE state IN ('QUEUED','RUNNING'))
+    </select>
+    <select id="latest" resultType="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper$Action">
+        SELECT id,pool,host_id,image_id,last_used_at,state,updated_at FROM spk_image_reclaims
+        WHERE rowid IN (SELECT max(rowid) FROM spk_image_reclaims GROUP BY image_id)
+    </select>
+    <select id="pending" resultType="com.morningtider.spk.build.mapper.BuildImageLifecycleMapper$Action">
+        SELECT id,pool,host_id,image_id,last_used_at,state,updated_at FROM spk_image_reclaims
+        WHERE pool=#{pool} AND host_id=#{host} AND state='QUEUED' ORDER BY requested_at,id LIMIT 1
+    </select>
+    <update id="expire">
+        UPDATE spk_image_reclaims SET state='EXPIRED'
+        WHERE state IN ('QUEUED','DISPATCHED') AND updated_at &lt; #{before}
+    </update>
+    <insert id="queue">
+        INSERT INTO spk_image_reclaims(id,pool,host_id,image_id,last_used_at,actor,requested_at,state,updated_at)
+        VALUES(#{action.id},#{action.pool},#{action.hostId},#{action.imageId},#{action.lastUsedAt},
+            #{actor},#{action.updatedAt},'QUEUED',#{action.updatedAt})
+    </insert>
+    <update id="transition">
+        UPDATE spk_image_reclaims SET state=#{next},updated_at=#{now}
+        WHERE id=#{id} AND pool=#{pool} AND host_id=#{host} AND image_id=#{image} AND state=#{expected}
+    </update>
+</mapper>

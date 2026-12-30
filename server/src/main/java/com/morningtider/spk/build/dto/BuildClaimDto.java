@@ -28,7 +28,8 @@ public record BuildClaimDto(BuildTaskDto task,
     ResourceFetchSettings resourceFetchSettings,
     ExecutionBudget executionBudget,
     ManagedAcceptance managedAcceptance,
-    DependencySources dependencySources) {
+    DependencySources dependencySources,
+    BuildEnvironmentPlan environmentPlan) {
     public static final String SOURCE_ARCHIVE_INPUT = "sourceArchive";
     public static final String APPLICATION_BUILD = "@application-build";
     public static final String APPLICATION_INPUT = "@application-input";

@@ -15,13 +15,16 @@ export type UpstreamResourceLocation = Partial<
         | "repository"
         | "commit"
         | "tag"
+        | "tagPrefix"
+        | "packageId"
+        | "packageVersion"
         | "suffix"
         | "url"
         | "sha256"
         | "artifactId",
         string | null
     >
->;
+> & { trackLatest?: boolean | null };
 
 export interface UpstreamResource {
     id: string;
@@ -32,6 +35,7 @@ export interface UpstreamResource {
     location: UpstreamResourceLocation;
     archived: boolean;
     updatedAt: number;
+    tracking?: { checkedAt: number | null; error: string | null } | null;
 }
 
 interface ResourcePage {
@@ -48,6 +52,26 @@ interface ResourceDraft {
 }
 
 const path = "/api/admin/upstream/resources";
+
+export function tracksRelease(resource: UpstreamResource) {
+    return (
+        resource.type === "RELEASE" && resource.location.trackLatest === true
+    );
+}
+
+// 自动跟踪时由服务端解析标签、摘要和套件信息，切换模式时只发送当前输入。
+function resourceInput({ type, location }: ResourceDraft) {
+    if (type !== "RELEASE") return location;
+    const { repository, suffix, tagPrefix, tag, sha256 } = location;
+    return location.trackLatest
+        ? {
+              repository,
+              suffix,
+              trackLatest: true,
+              tagPrefix: tagPrefix || null,
+          }
+        : { repository, suffix, tag, sha256 };
+}
 
 export function listUpstreamResources(
     page: number,
@@ -77,9 +101,18 @@ export function saveUpstreamResource(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
             ...draft,
+            location: resourceInput(draft),
             previousRevisionId: current?.revisionId,
         }),
     });
+}
+
+export function refreshUpstreamResource(resource: UpstreamResource) {
+    const query = new URLSearchParams({ revision: resource.revisionId });
+    return request<UpstreamResource>(
+        path + "/" + encodeURIComponent(resource.id) + "/refresh?" + query,
+        { method: "POST" },
+    );
 }
 
 export function archiveUpstreamResource(resource: UpstreamResource) {

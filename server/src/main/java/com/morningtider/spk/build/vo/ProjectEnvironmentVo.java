@@ -19,7 +19,8 @@ public record ProjectEnvironmentVo(String taskId,
     List<Step> steps,
     List<String> bases,
     boolean dynamicBase,
-    boolean packageOnly) {
+    boolean packageOnly,
+    List<String> environmentEvents) {
     /**
      * 将只读查询结果转换为管理台响应，保留缺测标记。
      *
@@ -38,6 +39,7 @@ public record ProjectEnvironmentVo(String taskId,
             value.steps(),
             value.bases(),
             value.dynamicBase(),
-            value.packageOnly());
+            value.packageOnly(),
+            value.environmentEvents());
     }
 }

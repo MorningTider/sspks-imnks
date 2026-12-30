@@ -32,6 +32,8 @@ import com.morningtider.spk.upstream.service.UpstreamAssetImportService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamResourceService;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
+import com.morningtider.spk.upstream.service.impl.ResourceReleaseCache.Cached;
+import com.morningtider.spk.upstream.service.impl.ResourceReleaseCache.Key;
 import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
 import jakarta.annotation.Resource;
 import java.io.IOException;
@@ -77,6 +79,9 @@ class WorkflowResources {
     private UpstreamAssetImportService imports;
 
     @Resource
+    private ResourceReleaseCache releaseCache;
+
+    @Resource
     private UpstreamWorkflowSpkSources spkSources;
 
     @Resource
@@ -102,7 +107,10 @@ class WorkflowResources {
         if (step == null || step.kind() != Kind.RESOURCE || step.value() == null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_SPK_SOURCE_INVALID);
         }
-        step = reusableResources.pin(step, step);
+        if (step.settings() != null && step.settings().resource() != null) {
+            Step previous = flowSnapshots.savedStep(projectId, step.id());
+            step = reusableResources.resolveFollowing(reusableResources.pin(step, previous));
+        }
         try {
             Map<String, JsonNode> inputs =
                 step.values() == null
@@ -298,9 +306,28 @@ class WorkflowResources {
         return versions.releaseByTag(repository, tag);
     }
 
-    private SpkArtifactDto releaseArtifact(UpstreamWorkflowRunDo run,
+    SpkArtifactDto releaseArtifact(UpstreamWorkflowRunDo run,
         Step step,
         Map<String, JsonNode> inputs) throws Exception {
+        // 动态资源的固定选择和跟随选择在入队时均已绑定修订。旧运行不会重新解析最新标签。
+        Key key = null;
+        if ("RELEASE".equals(step.value()) &&
+            step.settings() != null &&
+            step.settings().resource() != null &&
+            step.settings().resource().followLatest() != null) {
+            key = new Key(previewInput(inputs, "repository"),
+                previewInput(inputs, "tag"),
+                previewInput(inputs, "suffix"),
+                step.settings().resource().sha256());
+            Cached cached = releaseCache.read(key);
+            if (cached != null) {
+                return imports.storeDetectedAsset(run.getProjectId(),
+                    run.getId(),
+                    cached.release(),
+                    cached.asset(),
+                    cached.file());
+            }
+        }
         UpstreamCandidateDto release = "PROJECT_RELEASE".equals(step.value())
             ? flowSnapshots.candidate(run)
             : releaseByTag(flowSnapshots.project(run.getProjectId()),
@@ -313,6 +340,8 @@ class WorkflowResources {
             if (!imports.matchesAsset(asset, file)) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_ASSET_INTEGRITY);
             }
+            // 升级前没有副本的历史快照仅按原标签和原摘要回填。
+            if (key != null) releaseCache.save(key, release, asset, file);
             return imports.storeDetectedAsset(run.getProjectId(),
                 run.getId(),
                 release,

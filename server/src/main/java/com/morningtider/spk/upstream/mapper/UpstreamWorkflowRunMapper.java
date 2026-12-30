@@ -59,13 +59,15 @@ public interface UpstreamWorkflowRunMapper
      * @param entryId 触发入口
      * @param repository 固定仓库
      * @param candidate 规范化的版本、提交及附件
+     * @param resourceInputs 按节点和字段排序的跟随资源取件参数，未跟随时为空
      * @return 匹配的运行标识
      */
     String matchingManualRun(@Param("projectId") String projectId,
         @Param("revision") String revision,
         @Param("entryId") String entryId,
         @Param("repository") String repository,
-        @Param("candidate") String candidate);
+        @Param("candidate") String candidate,
+        @Param("resourceInputs") String resourceInputs);
 
     /**
      * 判断同仓库同入口是否已有更新的有效运行或同输入的后续操作，防止自动恢复旧版本。
@@ -84,6 +86,7 @@ public interface UpstreamWorkflowRunMapper
      * @param ref 上游引用
      * @param commit 固定提交，仅跟踪标签时为空
      * @param source 版本来源
+     * @param resourceInputs 按节点和字段排序的跟随资源取件参数，未跟随时为空
      * @return 已有运行标识，无匹配时为空
      */
     public String existingVersionRun(@Param("projectId") String projectId,
@@ -91,7 +94,8 @@ public interface UpstreamWorkflowRunMapper
         @Param("repository") String repository,
         @Param("ref") String ref,
         @Param("commit") String commit,
-        @Param("source") String source);
+        @Param("source") String source,
+        @Param("resourceInputs") String resourceInputs);
 
     /** 查询流水线的最近顶层运行。 */
     List<UpstreamWorkflowRunDo> recent(@Param("projectId") String projectId);

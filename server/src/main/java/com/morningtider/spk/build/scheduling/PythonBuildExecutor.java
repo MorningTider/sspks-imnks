@@ -11,6 +11,7 @@ import com.morningtider.spk.build.dto.BuildEnvironmentDto.Check;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.ProcessSample;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.Resources;
 import com.morningtider.spk.build.dto.BuildEnvironmentDto.State;
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildImageDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
@@ -379,7 +380,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                             checked(claim.resourceFetchSettings()),
                             claim.executionBudget(),
                             claim.managedAcceptance(),
-                            claim.dependencySources()));
+                            claim.dependencySources(),
+                            claim.environmentPlan()));
                 }
                 if (!helper.waitFor(claim.executionBudget().buildSeconds() + 300L,
                         TimeUnit.SECONDS)) {
@@ -568,7 +570,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         ResourceFetchSettings resourceFetchSettings,
         ExecutionBudget executionBudget,
         ManagedAcceptance managedAcceptance,
-        DependencySources dependencySources) {}
+        DependencySources dependencySources,
+        BuildEnvironmentPlan environmentPlan) {}
 
     private record ToolReport(String recipeSha256,
         String failureStage,

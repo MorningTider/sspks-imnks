@@ -454,16 +454,10 @@ class WorkflowScheduling {
                 null);
             return;
         }
-        String execution =
-            entry != null
-                ? Boolean.TRUE.equals(entry.newVersionOnly()) &&
-                  !UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
-                    ? null
-                    : flowSnapshots.runId(projectId,
-                          "cron:" + entry.id() + ":" + scheduledAt)
-                : UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source())
-                  ? flowSnapshots.runId(projectId, "schedule:" + scheduledAt)
-                  : null;
+        String execution = executionId(workflow,
+            entry,
+            scheduledAt,
+            UpstreamCandidateDto.WORKSPACE.equals(check.candidate().source()));
         EnqueuedRun queued = flowQueueing.enqueueRun(workflow,
             check,
             execution,
@@ -502,6 +496,22 @@ class WorkflowScheduling {
                 run.getId()) != 1) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_RETRY_STATE);
         }
+    }
+
+    String executionId(UpstreamWorkflowDo workflow,
+        UpstreamWorkflowEntryDto entry,
+        long scheduledAt,
+        boolean workspace) {
+        String projectId = workflow.getProjectId();
+        if (entry == null) {
+            return workspace
+                ? flowSnapshots.runId(projectId, "schedule:" + scheduledAt)
+                : null;
+        }
+        if (Boolean.TRUE.equals(entry.newVersionOnly()) &&
+            (!workspace || flowQueueing.followsResource(workflow, entry))) return null;
+        return flowSnapshots.runId(projectId,
+            "cron:" + entry.id() + ":" + scheduledAt);
     }
 
     private String retryFailedSchedule(UpstreamWorkflowRunDo run,

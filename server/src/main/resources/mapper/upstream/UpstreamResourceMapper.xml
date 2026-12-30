@@ -13,9 +13,32 @@
                 OR instr(lower(resource.location_json), lower(#{keyword})) &gt; 0)
         </if>
     </sql>
+    <sql id="withChecks">
+        SELECT resource.*, checks.series_id, checks.checked_at, checks.error AS check_error
+        FROM spk_upstream_resource_revisions resource
+        LEFT JOIN spk_upstream_resource_checks checks ON checks.revision_id = resource.id
+    </sql>
+    <select id="due" resultType="com.morningtider.spk.upstream.entity.UpstreamResourceDo">
+        <include refid="withChecks"/>
+        WHERE checks.checked_at &lt;= #{before} AND resource.archived = 0
+          AND NOT EXISTS (SELECT 1 FROM spk_upstream_resource_revisions newer
+              WHERE newer.resource_id = resource.resource_id AND newer.revision &gt; resource.revision)
+        ORDER BY checks.checked_at, resource.id LIMIT 20
+    </select>
+    <select id="followed" resultType="com.morningtider.spk.upstream.entity.UpstreamResourceDo">
+        <include refid="withChecks"/>
+        WHERE resource.resource_id = #{id} AND resource.archived = 0
+          AND checks.series_id = (SELECT series_id FROM spk_upstream_resource_checks WHERE revision_id = #{revision})
+        ORDER BY resource.revision DESC LIMIT 1
+    </select>
+    <insert id="recordCheck">
+        INSERT INTO spk_upstream_resource_checks (revision_id, series_id, checked_at, error)
+        VALUES (#{revision}, #{series}, #{checked}, #{error})
+        ON CONFLICT(revision_id) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error
+    </insert>
     <select id="latest" resultType="com.morningtider.spk.upstream.entity.UpstreamResourceDo">
-        SELECT * FROM spk_upstream_resource_revisions
-        WHERE resource_id = #{id} ORDER BY revision DESC LIMIT 1
+        <include refid="withChecks"/>
+        WHERE resource.resource_id = #{id} ORDER BY resource.revision DESC LIMIT 1
     </select>
     <delete id="deleteIfUnused">
         DELETE FROM spk_upstream_resource_revisions
@@ -42,7 +65,7 @@
         <include refid="currentFilter"/>
     </select>
     <select id="current" resultType="com.morningtider.spk.upstream.entity.UpstreamResourceDo">
-        SELECT resource.* FROM spk_upstream_resource_revisions resource
+        <include refid="withChecks"/>
         <include refid="currentFilter"/>
         ORDER BY resource.updated_at DESC, resource.resource_id ASC LIMIT #{limit} OFFSET #{offset}
     </select>

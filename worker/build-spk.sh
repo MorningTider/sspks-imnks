@@ -79,10 +79,12 @@ builder=
 attached=
 cleanup() {
     if [[ -n "$container" ]]; then
-        docker rm -f "$container" >/dev/null 2>&1 || true
+        docker stop --time 5 "$container" >/dev/null 2>&1 || true
+        docker rm -v "$container" >/dev/null 2>&1 || true
     fi
     if [[ -n "$builder" ]]; then
-        docker rm -fv "$builder" >/dev/null 2>&1 || true
+        docker stop --time 5 "$builder" >/dev/null 2>&1 || true
+        docker rm -v "$builder" >/dev/null 2>&1 || true
     fi
     if [[ -n "$attached" ]]; then
         kill "$attached" 2>/dev/null || true

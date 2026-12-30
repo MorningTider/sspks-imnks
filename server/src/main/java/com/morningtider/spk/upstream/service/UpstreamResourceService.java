@@ -23,6 +23,30 @@ public interface UpstreamResourceService {
         Type type,
         Location location);
 
+    /**
+     * 立即检查自动跟踪资源并返回核验后的当前修订。
+     *
+     * @param id 资源标识
+     * @param revision 页面读取的修订标识
+     * @return 已验证的资源
+     */
+    UpstreamResourceDto refresh(String id, String revision);
+
+    /**
+     * 顺序检查已到期的正式发行资源，单项失败不影响其余资源。
+     *
+     * @param now 当前 Unix 毫秒
+     */
+    void checkDue(long now);
+
+    /**
+     * 在创建运行快照时锁定同一跟踪配置下最新的有效修订。
+     *
+     * @param step 流程定义中的节点
+     * @return 固定了运行输入的节点
+     */
+    Step resolveFollowing(Step step);
+
     /** 将当前修订归档，保留旧流程已经绑定的配置。 */
     void archive(String id, String previous);
 

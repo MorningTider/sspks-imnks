@@ -141,7 +141,8 @@ class WorkflowQueries {
     }
 
     private record PreviousSource(String revision,
-        UpstreamCandidateDto candidate) {}
+        UpstreamCandidateDto candidate,
+        Map<String, String> resourceInputs) {}
 
     /** 比较同一入口最近保留的运行快照，避免被中间的定时空检查覆盖。 */
     private String triggerReason(UpstreamWorkflowRunDo run,
@@ -149,6 +150,12 @@ class WorkflowQueries {
         PreviousSource previous) {
         if (source.entry() == null || !"CRON".equals(source.entry().trigger())) return null;
         UpstreamCandidateDto current = source.candidate();
+        if (source.entry().resourceInputs() != null &&
+            previous != null &&
+            !Objects.equals(source.entry().resourceInputs(),
+                previous.resourceInputs())) {
+            return "跟随资源修订变化";
+        }
         if (UpstreamCandidateDto.WORKSPACE.equals(current.source())) return "周期运行";
         if (previous == null) return "首次记录";
         UpstreamCandidateDto prior = previous.candidate();

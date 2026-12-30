@@ -18,7 +18,8 @@ public record ProjectEnvironmentDto(String taskId,
     List<Step> steps,
     List<String> bases,
     boolean dynamicBase,
-    boolean packageOnly) {
+    boolean packageOnly,
+    List<String> environmentEvents) {
     /**
      * 同一提交下的工作目录及清单声明。
      */

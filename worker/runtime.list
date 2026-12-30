@@ -19,16 +19,21 @@ sspks/assets/default-package-icon-256.png
 sspks/assets/default-package-icon-64.png
 sspks/build/__init__.py
 sspks/build/sspks_auto_dependencies.py
+sspks/build/sspks_catalog.py
 sspks/build/sspks_containers.sh
 sspks/build/sspks_dependencies.py
 sspks/build/sspks_dependency_routes.py
+sspks/build/sspks_environment.py
 sspks/build/sspks_inputs.sh
 sspks/build/sspks_maven.py
 sspks/build/sspks_outputs.sh
+sspks/build/sspks_requirements.py
 sspks/build/sspks_script_tools.py
 sspks/build/sspks_steps.py
 sspks/build/sspks_toolchain.py
 sspks/build/sspks_tools.sh
+sspks/build/sspks_trial.py
+sspks/build/sspks_versions.py
 sspks/config/__init__.py
 sspks/config/acceptance-extensions.json
 sspks/config/architectures.json
@@ -46,6 +51,7 @@ sspks/packaging/sspks_package.py
 sspks/packaging/sspks_recipe.py
 sspks/runtime/__init__.py
 sspks/runtime/sspks_core.py
+sspks/runtime/sspks_inventory.py
 sspks/runtime/sspks_monitor.py
 sspks/runtime/sspks_pool.py
 sspks/runtime/sspks_reclamation.py
@@ -58,6 +64,7 @@ sspks/sources/sspks_downloads.py
 sspks/sources/sspks_git_acquire.py
 sspks/sources/sspks_git_batches.py
 sspks/sources/sspks_git_cache.py
+sspks/sources/sspks_image_recovery.py
 sspks/sources/sspks_images.py
 sspks/sources/sspks_resources.py
 sspks/sources/sspks_sources.py

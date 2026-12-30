@@ -79,6 +79,7 @@ import WorkflowNotificationFields from "../components/WorkflowNotificationFields
 import {
     configurableOutputs,
     detectsGit,
+    followsResource,
     pythonResourceDefaults,
 } from "../utils/workflowResources";
 import {
@@ -3637,6 +3638,7 @@ usePolling(
                         :key="scheduleEditorKey + selectedEntry.id"
                         :model-value="selectedEntry"
                         :roots="entryRoots"
+                        :steps="configuration?.steps"
                         :workspace="independent"
                         :project-id="projectId"
                         :disabled="busy"
@@ -3666,6 +3668,14 @@ usePolling(
                         >
                         <small
                             v-if="
+                                configuration.scheduled &&
+                                !independent &&
+                                followsResource(configuration.steps)
+                            "
+                            >定时检查时，跟随的资源有已核验的新版本，即使项目的提交或标签没变，也会触发一次运行。</small
+                        >
+                        <small
+                            v-else-if="
                                 configuration.scheduled &&
                                 !independent &&
                                 !taggedSource
@@ -3703,7 +3713,7 @@ usePolling(
                         <small
                             >{{
                                 configuration.tagOnly
-                                    ? "定时先检查版本。跳过同一入口已成功或正在构建的标签，包括同名标签指向的新提交。手动运行可重新构建。"
+                                    ? "跟随的资源未变化时，跳过同一入口已成功或正在构建的标签，包括同名标签指向的新提交。手动运行可重新构建。"
                                     : "定时跟踪同名标签的提交和附件变动。发生变化后重新构建，建议启用 SPK 修订号递增。"
                             }}
                         </small>

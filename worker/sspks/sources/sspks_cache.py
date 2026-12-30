@@ -164,7 +164,15 @@ def _entries(root, kinds):
                 continue  # Successful publish or foreground eviction during the scan.
 
 
-def _sweep(root, budget, retention, kinds=("git", "downloads", "auto-dependencies", "layers"), count=None):
+_KINDS = ("git", "downloads", "auto-dependencies", "layers")
+
+
+def usage_bytes():
+    """Report only owned, recognizable cache content covered by the eviction policy."""
+    return sum(item[3] for item in _entries(resource_cache_root(), _KINDS))
+
+
+def _sweep(root, budget, retention, kinds=_KINDS, count=None):
     """Evict abandoned staging entries, expired data and least-recently-used items across types."""
     entries = sorted(_entries(root, kinds), key=lambda entry: (not entry[4], entry[0]))
     remaining = sum(item[3] for item in entries)

@@ -75,6 +75,15 @@ prepare_limits() {
             exit 2
         fi
         worker_labels=(--label "com.morningtider.sspks.worker=$SPK_WORKER_CONTAINER_SCOPE")
+        local project=${SPK_WORKER_PROJECT_ID:-} task=${SPK_WORKER_TASK_ID:-}
+        if [[ -n $project ]]; then
+            [[ $project =~ ^[0-9a-f-]{36}$ ]] || exit 2
+            worker_labels+=(--label "com.morningtider.sspks.project=$project")
+        fi
+        if [[ -n $task ]]; then
+            [[ $task =~ ^[0-9a-f-]{36}$ ]] || exit 2
+            worker_labels+=(--label "com.morningtider.sspks.task=$task")
+        fi
     fi
 
     network=none
@@ -167,6 +176,7 @@ start_builder() {
     if [[ -z ${SPK_STEP_MEMORY_MIB:-} ]]; then client_memory="${SPK_BUILDKIT_CLIENT_MEMORY_GIB:-1}g"; fi
     snapshotter=${SPK_BUILDKIT_SNAPSHOTTER:-native}
     builder=$(checked_create --pull never --platform "$target_platform" --user 1000:1000 \
+        --label com.morningtider.sspks.role=builder \
         ${worker_labels[@]+"${worker_labels[@]}"} ${proxy_options[@]+"${proxy_options[@]}"} \
         ${builder_mounts[@]+"${builder_mounts[@]}"} \
         --network "${SPK_BUILDKIT_NETWORK:-none}" --memory "$memory" --memory-swap "$memory" \
@@ -205,6 +215,7 @@ create_step_container() {
                            --env "SPK_RELEASE_ASSETS=/sspks-release-assets.json")
     fi
     container=$(checked_create \
+        --label com.morningtider.sspks.role=step \
         ${worker_labels[@]+"${worker_labels[@]}"} \
         --pull never \
         --env "SPK_WORKER_TARGET_PLATFORM=$target_platform" \
@@ -267,6 +278,12 @@ run_step_container() {
     attached=
     result=$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$container")
     if [[ "$result" != 'false 0' || $attach_status -ne 0 ]]; then
+        local state
+        state=$(docker inspect --format '{{.State.Status}} {{.State.OOMKilled}}' "$container" 2>/dev/null) || state=
+        case "$state" in
+            *" true") echo "Docker reports that the build container was killed for excess memory use." >&2 ;;
+            "paused false"|"dead false"|"restarting false") echo "Unexpected build container state: ${state%% *}." >&2 ;;
+        esac
         echo "Build container failed: $result (docker start: $attach_status)." >&2
         exit 1
     fi

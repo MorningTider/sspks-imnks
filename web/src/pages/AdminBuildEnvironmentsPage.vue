@@ -7,6 +7,7 @@ import {
     routeLabel,
     resolveToolchain,
     type ToolchainOverview,
+    type ToolchainPin,
     type ToolchainPlatform,
     type ToolchainResolution,
 } from "../api/toolchainResolution";
@@ -21,6 +22,7 @@ import { requestErrorCode } from "../api/request";
 import ProjectEnvironmentPanel from "../components/ProjectEnvironmentPanel.vue";
 import AutomationSettingsPanel from "../components/AutomationSettingsPanel.vue";
 import BuildImagesPanel from "../components/BuildImagesPanel.vue";
+import DockerResourcesPanel from "../components/DockerResourcesPanel.vue";
 import DependencySourcesPanel from "../components/DependencySourcesPanel.vue";
 import LanguageRulesPanel from "../components/LanguageRulesPanel.vue";
 import BuildDependencyArchivesPanel from "../components/BuildDependencyArchivesPanel.vue";
@@ -46,6 +48,7 @@ const panels = [
     { id: "projects", label: "项目构建环境" },
     { id: "presets", label: "环境预设" },
     { id: "images", label: "镜像缓存" },
+    { id: "docker", label: "Docker 资源" },
     { id: "languageRules", label: "语言与工具规则" },
     { id: "dependencySources", label: "依赖源" },
     { id: "dependencies", label: "依赖归档" },
@@ -70,6 +73,13 @@ const template = ref("");
 const platform = ref<ToolchainPlatform>("linux/amd64");
 const constraints = ref<Record<string, string>>({});
 const text = ref("");
+const lockLabels = {
+    CURRENT: "当前引用",
+    HISTORY: "历史修订",
+    PROJECT_DELETED: "项目已删除",
+    WORKFLOW_DELETED: "流水线已删除",
+};
+const lockStatus = ref<ToolchainPin["status"] | "">("");
 const error = ref("");
 const previewError = ref("");
 const loading = ref(false);
@@ -98,19 +108,38 @@ const result = ref<ToolchainResolution>();
 const tools = computed(() => templateTools(template.value));
 const locks = computed(() => {
     const keyword = text.value.trim().toLowerCase();
-    return (overview.value?.locks ?? []).filter((entry) =>
-        [
-            entry.revisionId,
-            entry.projectName ?? "",
-            entry.workDirectory ?? "",
-            entry.name,
-            entry.image,
-            entry.template,
-            toolchainLabel(entry.template),
-            lockSource(entry.template),
-            entry.lock,
-        ].some((value) => value.toLowerCase().includes(keyword)),
+    return (overview.value?.locks ?? []).filter(
+        (entry) =>
+            (!lockStatus.value || entry.status === lockStatus.value) &&
+            [
+                entry.revisionId,
+                entry.projectId ?? "",
+                entry.projectName ?? "",
+                entry.workDirectory ?? "",
+                entry.name,
+                entry.image,
+                entry.template,
+                toolchainLabel(entry.template),
+                lockSource(entry.template),
+                entry.lock,
+            ].some((value) => value.toLowerCase().includes(keyword)),
     );
+});
+
+const lockGroups = computed(() => {
+    const grouped = new Map<string, ToolchainPin[]>();
+    for (const entry of locks.value) {
+        const entries = grouped.get(entry.image);
+        if (entries) entries.push(entry);
+        else grouped.set(entry.image, [entry]);
+    }
+    return Array.from(grouped, ([image, entries]) => ({
+        image,
+        entries,
+        projects: new Set(
+            entries.map((entry) => entry.projectId).filter(Boolean),
+        ).size,
+    }));
 });
 
 watch(
@@ -243,6 +272,10 @@ onMounted(load);
     <ProjectEnvironmentPanel
         v-if="activePanel === 'projects'"
         :initial-project="initialProject"
+    />
+    <DockerResourcesPanel
+        v-if="activePanel === 'docker'"
+        @project="openProject"
     />
     <KeepAlive>
         <AutomationSettingsPanel
@@ -491,7 +524,10 @@ onMounted(load);
     />
     <section class="card catalog" v-if="activePanel === 'catalog' && overview">
         <details class="lock-history">
-            <summary>流水线版本锁定记录 · {{ locks.length }}</summary>
+            <summary>
+                流水线版本锁定记录 · {{ locks.length }} 条锁 ·
+                {{ lockGroups.length }} 个执行镜像
+            </summary>
             <header class="bar">
                 <button
                     type="button"
@@ -500,7 +536,17 @@ onMounted(load);
                 >
                     按构建任务查看
                 </button>
-                <div class="links">
+                <div class="links lock-filter">
+                    <select aria-label="版本锁状态" v-model="lockStatus">
+                        <option value="">全部状态</option>
+                        <option
+                            v-for="(label, value) in lockLabels"
+                            :key="value"
+                            :value="value"
+                        >
+                            {{ label }}
+                        </option>
+                    </select>
                     <input
                         v-model="text"
                         type="search"
@@ -518,14 +564,14 @@ onMounted(load);
                 </div>
             </header>
             <p class="muted">
-                这里展示最近 50
-                条已保存的步骤锁。多个项目可以复用同一执行环境，BuildKit
-                只锁定客户端工具。提交声明和 Worker
+                最近 50
+                条步骤锁按执行镜像分组。历史记录可供追溯，镜像能否回收请查看「Docker
+                资源」。BuildKit 只锁定客户端工具。提交声明和 Worker
                 实测值请查看「项目构建环境」。
             </p>
             <p v-if="!locks.length" role="status">
                 {{
-                    text.trim()
+                    text.trim() || lockStatus
                         ? "没有匹配的版本锁。"
                         : "暂无记录。保存自动匹配的工具链或迁移已核验的脚本后，可在此查看版本锁。仅预览和手动指定镜像不会生成记录。"
                 }}
@@ -537,17 +583,29 @@ onMounted(load);
                             <th scope="col">项目 / 步骤 / 修订</th>
                             <th scope="col">来源 / 环境</th>
                             <th scope="col">锁定工具</th>
-                            <th scope="col">执行镜像</th>
+                            <th scope="col">引用状态</th>
                         </tr>
                     </thead>
-                    <tbody>
+                    <tbody v-for="group in lockGroups" :key="group.image">
+                        <tr class="lock-image">
+                            <th scope="rowgroup" colspan="4">
+                                执行镜像 · {{ group.entries.length }} 条锁
+                                <span v-if="group.projects">
+                                    · {{ group.projects }} 个项目</span
+                                >
+                                <code>{{ group.image }}</code>
+                            </th>
+                        </tr>
                         <tr
-                            v-for="entry in locks"
+                            v-for="entry in group.entries"
                             :key="entry.revisionId + '/' + entry.position"
                         >
                             <th scope="row">
                                 <div
-                                    v-if="entry.projectId"
+                                    v-if="
+                                        entry.projectId &&
+                                        entry.status !== 'PROJECT_DELETED'
+                                    "
                                     class="lock-project"
                                 >
                                     <strong>{{
@@ -562,6 +620,16 @@ onMounted(load);
                                         查看任务
                                     </button>
                                 </div>
+                                <strong
+                                    v-else-if="
+                                        entry.status === 'PROJECT_DELETED'
+                                    "
+                                    class="former-project"
+                                    :title="entry.projectId"
+                                >
+                                    {{ entry.projectName || "原项目" }} ·
+                                    {{ entry.projectId?.slice(0, 8) }}
+                                </strong>
                                 {{ entry.name }}
                                 <small
                                     v-if="
@@ -595,8 +663,17 @@ onMounted(load);
                                     >
                                 </div>
                             </td>
-                            <td data-label="执行镜像">
-                                <code>{{ entry.image }}</code>
+                            <td data-label="引用状态">
+                                <span
+                                    :class="{
+                                        current: entry.status === 'CURRENT',
+                                    }"
+                                    >{{
+                                        entry.status
+                                            ? lockLabels[entry.status]
+                                            : "状态未提供"
+                                    }}</span
+                                >
                             </td>
                         </tr>
                     </tbody>
@@ -654,6 +731,9 @@ onMounted(load);
     min-width: 0;
     flex: 0 1 24rem;
 }
+.links.lock-filter {
+    flex-basis: 34rem;
+}
 .links input {
     flex: 1 1 12rem;
     max-width: 100%;
@@ -702,6 +782,24 @@ fieldset select {
 }
 .recent thead th:nth-child(2) {
     width: 20%;
+}
+.recent thead th:last-child {
+    width: 15%;
+}
+.recent .lock-image th {
+    background: #f3f8f8;
+    color: #22595b;
+}
+.lock-image code,
+.former-project {
+    display: block;
+    font-weight: 500;
+    margin-block: 4px;
+    white-space: normal;
+}
+.recent .current {
+    color: #08766e;
+    font-weight: 600;
 }
 .recent thead {
     position: sticky;
@@ -761,8 +859,12 @@ fieldset select {
         border-radius: 8px;
         padding: 12px;
     }
-    .recent tr + tr {
+    .recent tr + tr,
+    .recent tbody + tbody {
         margin-top: 12px;
+    }
+    .recent .lock-image {
+        background: #f3f8f8;
     }
     .recent :is(th, td) {
         padding: 0;

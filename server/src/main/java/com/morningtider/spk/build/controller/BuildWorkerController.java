@@ -313,7 +313,8 @@ public class BuildWorkerController {
                       claim.resourceFetchSettings(),
                       claim.executionBudget(),
                       claim.managedAcceptance(),
-                      claim.dependencySources()));
+                      claim.dependencySources(),
+                      claim.environmentPlan()));
     }
 
     /**

@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 final class ReleaseSpkSelector {
 
     private static final String VARIABLE = "{version}";
-    private static final Pattern VERSION = Pattern.compile("([0-9]+(?:[.][0-9]+)+)$");
+    private static final Pattern VERSION = Pattern.compile("([0-9]+(?:[.][0-9]+)+(?:-r?[0-9]+)?)$");
     private static final Pattern NAME = Pattern.compile("[a-z0-9._-]*(?:[{]version[}][a-z0-9._-]*)?[.]spk");
 
     private ReleaseSpkSelector() {}
@@ -51,15 +51,20 @@ final class ReleaseSpkSelector {
                 .toList();
         }
         if (release.ref() == null) return List.of();
-        Matcher version = VERSION.matcher(release.ref());
+        Matcher version = VERSION.matcher(GitVersions.withoutMetadata(release.ref()));
         if (!valid(normalized) || !version.find()) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_TAG_VERSION);
         }
         String expected = normalized.replace(VARIABLE, version.group(1));
+        // 上游标签可能为 -rN，附件使用 DSM 的 -N。两种写法同时出现时拒绝歧义。
+        String dsm = normalized.replace(VARIABLE,
+            version.group(1).replace("-r", "-"));
         List<UpstreamAssetDto> selected = release
             .assets()
             .stream()
-            .filter(asset -> expected.equalsIgnoreCase(asset.name()))
+            .filter(asset ->
+                    expected.equalsIgnoreCase(asset.name()) ||
+                    dsm.equalsIgnoreCase(asset.name()))
             .toList();
         // 上游可能先发布标签，稍后才上传附件。缺包或有歧义时不推进检测基线。
         requireUnique(selected);

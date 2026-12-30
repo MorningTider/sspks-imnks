@@ -33,6 +33,7 @@ from sspks.runtime.sspks_core import (
 from sspks.build import sspks_auto_dependencies as dependencies
 from sspks.build.sspks_toolchain import prepare_inputs
 from sspks.sources.sspks_downloads import stage_downloads
+from sspks.sources import sspks_image_recovery as recovery
 from sspks.build.sspks_dependencies import (
     dependency_log,
     stage_dependency_directory,
@@ -50,22 +51,40 @@ def set_build_timeout(environment, deadline):
     environment["SPK_WORKER_BUILD_SECONDS"] = str(remaining)
 
 
-def check_pipeline_images(images, environment, workspace, log_stage):
-    """Reject a missing stage image before any pipeline command runs."""
+def check_pipeline_images(images, environment, workspace, log_stage, *, deadline=None):
+    """Repair absent approved inputs, then verify all pins before the first step."""
+    from sspks.runtime.sspks_inventory import record_image
+
+    deadline = min(deadline or float("inf"), time.monotonic() + 240)
+    preparation = workspace / "prepare-toolchain.log"
+
+    def log(message):
+        # Automatic toolchains already opened this stage. The protocol reserves check-image for failures.
+        if not preparation.exists():
+            log_stage("prepare-toolchain")
+        dependency_log(preparation, "Environment recovery: " + message)
+
     for image in dict.fromkeys(images):
+        require_active_attempt()
         try:
             inspected = inspect_cached_image(image, environment=environment, timeout=10)
+            if not inspected and recovery.recover(image, environment, workspace, deadline, log):
+                inspected = inspect_cached_image(image, environment=environment, timeout=10)
         except subprocess.TimeoutExpired:
             reason = "Docker image inspection timed out"
         else:
             if inspected and inspected[2] == worker_target_platform() and (
                     not image.startswith("sha256:") or inspected[1] == image):
+                if environment.get("SPK_WORKER_TASK_ID"):
+                    record_image(inspected[1], image, environment)
+                    if not environment.get("SPK_WORKER_REPLAY"):
+                        recovery.backup(image, environment, deadline, log)
                 continue
             reason = f"the pinned {worker_target_platform()} image configuration could not be verified locally"
         log_stage("check-image")
-        diagnostic = f"Pinned image {image}: {reason}.\n"
-        (workspace / "check-image.log").write_text(diagnostic, encoding="utf-8")
-        record_build_output(diagnostic.encode())
+        identity = image.rpartition("@")[-1]
+        label = identity if recovery.IMAGE_ID.fullmatch(identity) else "(invalid digest)"
+        dependency_log(workspace / "check-image.log", f"Environment recovery: Pinned image {label}: {reason}.")
         raise subprocess.CalledProcessError(43, ["docker", "image", "inspect", image])
 
 
@@ -316,6 +335,9 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
     mounts = [argument for key, path in inputs.items() for argument in (key, str(path))]
     cache = prepare_layer_cache(step, workspace, stage_environment, index)
     try:
+        if step.get("executor") == "buildkit-shell":
+            from sspks.runtime.sspks_inventory import record_builder_use
+            record_builder_use(stage_environment)
         set_build_timeout(stage_environment, deadline)
         run_build_command(
             [str(INSTALL_DIR / "build-spk.sh"), str(workspace), commit, image_reference(step["image"], stage_environment), str(archive_path),

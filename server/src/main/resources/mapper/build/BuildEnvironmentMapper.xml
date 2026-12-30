@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.build.mapper.BuildEnvironmentMapper">
+    <select id="exists" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM upstream_projects WHERE id=#{project})
+    </select>
+    <select id="read" resultType="string">
+        SELECT json_object('revision',revision,'enabled',json(CASE enabled WHEN 1 THEN 'true' ELSE 'false' END),
+            'baseImage',base_image,'candidates',json(COALESCE(json_extract(candidates_json,'$.ids'),candidates_json)),
+            'catalog',json(json_extract(candidates_json,'$.catalog')),
+            'generate',json(CASE generate WHEN 1 THEN 'true' ELSE 'false' END))
+        FROM spk_project_environment_policies WHERE project_id=#{project}
+    </select>
+    <insert id="save">
+        INSERT INTO spk_project_environment_policies
+            (project_id,revision,enabled,base_image,candidates_json,generate,actor,updated_at)
+        SELECT #{project},#{plan.revision}+1,#{plan.enabled},#{plan.baseImage},#{candidates},#{plan.generate},#{actor},#{now}
+        WHERE #{plan.revision}=0 OR EXISTS (SELECT 1 FROM spk_project_environment_policies WHERE project_id=#{project})
+        ON CONFLICT(project_id) DO UPDATE SET revision=excluded.revision,enabled=excluded.enabled,
+            base_image=excluded.base_image,candidates_json=excluded.candidates_json,generate=excluded.generate,
+            actor=excluded.actor,updated_at=excluded.updated_at
+        WHERE spk_project_environment_policies.revision=#{plan.revision}
+    </insert>
+    <insert id="freeze">
+        INSERT INTO spk_task_environment_plans(task_id,plan_json) VALUES(#{task},#{plan})
+    </insert>
+    <select id="forTask" resultType="string">
+        SELECT plan_json FROM spk_task_environment_plans WHERE task_id=#{task}
+    </select>
+</mapper>

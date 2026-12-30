@@ -1,3 +1,4 @@
+import type { UpstreamResource } from "../api/upstreamResources";
 import type {
     WorkflowDependency,
     WorkflowStep,
@@ -233,6 +234,46 @@ export function requiresSourceConfirmation(mode: string) {
         "DIRECT",
         "CATALOG",
     ].includes(mode);
+}
+
+/** 未声明跟踪能力的旧资源继续固定，选中新来源也需要显式启用跟随。 */
+export function resourcePin(resource: UpstreamResource) {
+    return {
+        id: resource.id,
+        revisionId: resource.revisionId,
+        revision: resource.revision,
+        name: resource.name,
+        sha256: resource.location.sha256 ?? null,
+        followLatest:
+            resource.type === "RELEASE" &&
+            resource.location.trackLatest === true
+                ? false
+                : undefined,
+    };
+}
+
+/** 画布在保存前可以乱序，从跟随资源反向查找到入口的可达路径。 */
+export function followsResource(steps: WorkflowStep[], roots?: string[]) {
+    const byId = new Map(steps.map((step) => [step.id, step]));
+    const visited = new Set<string>();
+    const pending = steps
+        .filter(
+            (step) =>
+                step.kind === "RESOURCE" &&
+                step.value === "RELEASE" &&
+                step.settings?.resource?.followLatest,
+        )
+        .map((step) => step.id);
+    // 默认入口执行整张图。编辑中的自定义入口可能还没有选择起点。
+    if (!roots) return pending.length > 0;
+    while (pending.length) {
+        const id = pending.pop()!;
+        if (roots.includes(id)) return true;
+        if (visited.has(id)) continue;
+        visited.add(id);
+        pending.push(...(byId.get(id)?.after ?? []));
+    }
+    return false;
 }
 
 export function detectsGit(step: WorkflowStep) {

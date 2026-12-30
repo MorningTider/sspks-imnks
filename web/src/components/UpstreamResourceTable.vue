@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import {
     listUpstreamResources,
+    tracksRelease,
     upstreamResourceAddress,
     upstreamResourceTypes,
     type UpstreamResource,
@@ -13,10 +14,12 @@ const props = defineProps<{
     picker?: boolean;
     refresh?: number;
     changing?: boolean;
+    checkingId?: string;
 }>();
 const emit = defineEmits<{
     select: [resource: UpstreamResource];
     edit: [resource: UpstreamResource];
+    check: [resource: UpstreamResource];
     archive: [resource: UpstreamResource];
     remove: [resource: UpstreamResource];
 }>();
@@ -132,9 +135,47 @@ watch(
                     <th scope="row">{{ item.name }}</th>
                     <td data-label="类型">
                         {{ upstreamResourceTypes[item.type] }}
+                        <small v-if="tracksRelease(item)" class="tracking-mode">
+                            {{
+                                item.archived
+                                    ? "已停止跟踪"
+                                    : "自动跟踪 · 每小时"
+                            }}
+                        </small>
+                        <small v-else-if="item.type === 'RELEASE'"
+                            >固定标签</small
+                        >
                     </td>
                     <td data-label="取件位置">
                         {{ upstreamResourceAddress(item) }}
+                        <template v-if="tracksRelease(item)">
+                            <small v-if="item.location.packageId">
+                                {{ item.location.packageId }}
+                                {{ item.location.packageVersion }}
+                            </small>
+                            <small>
+                                <template v-if="item.location.tagPrefix">
+                                    前缀 {{ item.location.tagPrefix }} ·
+                                </template>
+                                附件规则 {{ item.location.suffix }}
+                            </small>
+                            <small v-if="checkingId === item.id" role="status"
+                                >正在检查上游版本…</small
+                            >
+                            <small v-else-if="item.tracking?.checkedAt != null">
+                                上次检查
+                                {{ formatDateTime(item.tracking.checkedAt) }}
+                            </small>
+                            <small v-else>暂无检查时间</small>
+                            <small
+                                v-if="item.tracking?.error"
+                                class="tracking-error"
+                            >
+                                上次检查失败，保留原修订。{{
+                                    item.tracking.error
+                                }}
+                            </small>
+                        </template>
                     </td>
                     <td data-label="当前修订">第 {{ item.revision }} 版</td>
                     <td v-if="!picker" data-label="更新时间">
@@ -153,6 +194,19 @@ watch(
                         <div v-else class="table-actions">
                             <span v-if="item.archived">已归档</span>
                             <template v-else>
+                                <button
+                                    v-if="tracksRelease(item)"
+                                    type="button"
+                                    class="secondary"
+                                    :disabled="busy || changing"
+                                    @click="emit('check', item)"
+                                >
+                                    {{
+                                        checkingId === item.id
+                                            ? "检查中…"
+                                            : "立即检查"
+                                    }}
+                                </button>
                                 <button
                                     type="button"
                                     class="secondary"
@@ -196,6 +250,15 @@ watch(
 </template>
 
 <style scoped>
+.tracking-mode {
+    color: var(--admin-accent, #126757);
+}
+.tracking-error {
+    color: #a13932;
+}
+.resource-table small {
+    line-height: 1.45;
+}
 .table-actions {
     align-items: center;
 }
@@ -204,6 +267,8 @@ watch(
         white-space: nowrap;
         width: 1%;
     }
+}
+@container (min-width: 64rem) {
     .table-actions {
         flex-wrap: nowrap;
     }

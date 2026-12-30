@@ -33,6 +33,11 @@
                         AND substr(version, length(#{base}) + 2) NOT GLOB '*[^0-9]*'), 1))
         ON CONFLICT(<include refid="reservationKey"/>) DO NOTHING
     </insert>
+    <sql id="followedResourceInputs">
+        <if test="resourceInputs != null">
+            AND json_extract(r.candidate_json, '$.entry.resourceInputs') = json(#{resourceInputs})
+        </if>
+    </sql>
     <select id="matchingManualRun" resultType="string">
         SELECT r.id FROM upstream_workflow_runs r
         WHERE r.project_id = #{projectId} AND r.revision = #{revision}
@@ -41,6 +46,7 @@
           AND json_extract(r.candidate_json, '$.entry.id') IS #{entryId}
           AND json_extract(r.candidate_json, '$.repository') IS #{repository}
           AND json_extract(r.candidate_json, '$.candidate') = json(#{candidate})
+          <include refid="followedResourceInputs"/>
         ORDER BY CASE WHEN r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED') THEN 0 ELSE 1 END,
                  r.created_at DESC, r.rowid DESC LIMIT 1
     </select>
@@ -73,6 +79,7 @@
               </otherwise>
           </choose>
           AND json_extract(r.candidate_json, '$.candidate.ref') = #{ref}
+          <include refid="followedResourceInputs"/>
           AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id = r.id)
         ORDER BY r.created_at DESC LIMIT 1
     </select>
@@ -138,7 +145,8 @@
     <sql id="sourceComparison">
         (SELECT version FROM spk_artifacts WHERE id = r.artifact_id) AS spk_version,
         CASE WHEN json_extract(r.candidate_json, '$.entry.trigger') = 'CRON' THEN
-            (SELECT json_object('revision', prev.revision, 'candidate', json_extract(prev.candidate_json, '$.candidate'))
+            (SELECT json_object('revision', prev.revision, 'candidate', json_extract(prev.candidate_json, '$.candidate'),
+                         'resourceInputs', json_extract(prev.candidate_json, '$.entry.resourceInputs'))
              FROM upstream_workflow_runs prev
              WHERE prev.project_id = r.project_id AND prev.created_at &lt;= r.created_at
                AND (prev.created_at &lt; r.created_at OR prev.rowid &lt; r.rowid)

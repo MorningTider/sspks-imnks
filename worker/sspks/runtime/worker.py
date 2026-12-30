@@ -71,6 +71,7 @@ from sspks.build.sspks_dependencies import (
     stage_dependency_directory,
 )
 from sspks.build.sspks_toolchain import prepare_script_tools, prepare_tools
+from sspks.build.sspks_environment import preflight as environment_preflight
 from sspks.build.sspks_steps import (
     STEP_EXECUTORS,
     check_pipeline_images,
@@ -109,6 +110,7 @@ from sspks.sources.sspks_images import (
     offline_image_root,
     prepare_image,
 )
+from sspks.sources.sspks_image_recovery import maintain_builder, remember_origin
 
 
 SOURCES = Adapters({
@@ -184,6 +186,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     )
     if task.get("replay"):
         # A reviewed script may be replayed, but the trial must not share layer caches or egress.
+        environment["SPK_WORKER_REPLAY"] = "1"
         environment["SPK_BUILDKIT_NETWORK"] = "none"
         environment.pop("SPK_BUILDKIT_PROXY", None)
     environment.update({
@@ -240,9 +243,13 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         require_git_checkout = pipeline is not None and pipeline.get("schemaVersion") in BUILDKIT_SCHEMAS
         SOURCES.acquire("git", task, workspace, environment, lock_fd, access, require_git_checkout=require_git_checkout)
     environment["SPK_WORKER_CONTAINER_SCOPE"] = workspace.parent.name.removeprefix("sspks-worker-")
+    for field, key in (("projectId", "SPK_WORKER_PROJECT_ID"), ("id", "SPK_WORKER_TASK_ID")):
+        if IDENTIFIER.fullmatch(task.get(field) or ""):
+            environment[key] = task[field]
     environment["SPK_WORKER_IMAGE_EVIDENCE"] = str(workspace / "image-evidence")
     deadline = min(time.monotonic() + build_timeout, attempt_deadline)
     if script is not None:
+        check_pipeline_images([script["image"]], environment, workspace, log_stage, deadline=deadline)
         metadata = workspace / "script-metadata"
         metadata.mkdir()
         step = {
@@ -326,14 +333,15 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage)
         elif automatic:
             prepare_tools(stages, workspace, log_stage, deadline, replay=task.get("replay"))
-        if stages:
-            check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
-                                  environment, workspace, log_stage)
+        check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
+                              environment, workspace, log_stage, deadline=deadline)
         if step_pipeline:
             selected = next((stage for stage in stages if stage["stepKey"] == pipeline["packageStep"]), None)
             if (selected is None or selected["image"] != pipeline["image"]
                     or selected["executor"] != pipeline["template"] or selected["executor"] == TEST_STEP_EXECUTOR):
                 raise ValueError("Packaging step does not match the claimed task")
+            if automatic:
+                stages = environment_preflight(task, stages, workspace, commit, environment, deadline)
             payload, evidence = run_pipeline_steps(
                 stages, pipeline["packageStep"], workspace, commit, metadata, environment,
                 lock_fd, log_stage, deadline,
@@ -360,6 +368,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
     else:
         if task.get("pipelineRevisionId"):
             raise ValueError("Missing pipeline revision for the claimed task")
+        check_pipeline_images([task["image"]], environment, workspace, log_stage, deadline=deadline)
         command.append(str(recipe_digest))
     log_stage("build-spk")
     set_build_timeout(environment, deadline)
@@ -449,10 +458,8 @@ def main(active=None):
 
 def prewarm_image(image, workspace, policy):
     """An independent image lease shares one time budget across registry attempts."""
-    if not policy:
-        return prepare_image(image, workspace)
     deadline = time.monotonic() + 240
-    token = POLICY.set(policy)
+    token = POLICY.set(policy or {})
     outcome = {"failure": "PULL_TIMEOUT"}
 
     def pull():
@@ -463,7 +470,10 @@ def prewarm_image(image, workspace, policy):
         return outcome
 
     try:
-        return retry_transient(pull, deadline, lambda text: print(text, flush=True), TimeoutError)
+        result = retry_transient(pull, deadline, lambda text: print(text, flush=True), TimeoutError)
+        if result.get("actualImageId"):
+            remember_origin(image, result["actualImageId"])
+        return result
     except TimeoutError:
         return outcome
     finally:
@@ -539,6 +549,10 @@ def run_task(password, workspace, lock_fd, active=None):
         return
     if run_image_preparation(password, workspace):
         return
+    if not os.getenv("SPK_CACHE_POOL"):
+        # Fixed HTTP workers have no pool maintenance process. No lease is active here.
+        with suppress(OSError, ValueError, subprocess.SubprocessError):
+            maintain_builder()
     schema = worker_schema_version()
     extensions, contracts = installed_hashes()
     capabilities = [f"dependencySourcesSha256={dependency_routes.catalog_hash()}", "httpsGit=true", "heartbeat=true", "managedAcceptance=true",

@@ -25,6 +25,7 @@ import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildClaimTimingDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildLiveOutput;
 import com.morningtider.spk.build.dto.BuildLogMetrics;
@@ -46,10 +47,12 @@ import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
 import com.morningtider.spk.build.scheduling.BuildQueueExpiry;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
+import com.morningtider.spk.build.service.BuildEnvironmentService;
 import com.morningtider.spk.build.service.BuildScriptFileService;
 import com.morningtider.spk.build.service.BuildScriptValuesService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.BuildAttemptLogCodec;
+import com.morningtider.spk.build.support.BuildEnvironmentEvidence;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.build.support.BuildUpgradeRehearsal;
 import com.morningtider.spk.build.support.WorkerLease;
@@ -142,6 +145,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private TrustedBindingService trustedBindings;
+
+    @Resource
+    private BuildEnvironmentService environments;
 
     @Resource
     private DependencySourcesService dependencySources;
@@ -460,8 +466,16 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             revision == null || revision.packageInfo().isBlank()
                 ? Objects.requireNonNullElse(applicationTarget, "linux/amd64")
                 : SpkArchitecture.buildPlatform(architecture(revision));
+        BuildEnvironmentPlan plan = null;
         if (revision != null && revision.packageStep() != null) {
             for (BuildPipelineStageDto stage : pipelineMapper.findStages(revision.id())) {
+                if (!packageOnly &&
+                    ToolchainCatalog.usesClientTools(stage) &&
+                    plan == null) {
+                    BuildEnvironmentPlan approved = environments.read(projectId);
+                    if (approved.enabled() &&
+                        approved.baseImage().equals(stage.image())) plan = approved;
+                }
                 if (!packageOnly &&
                     WorkerRoutePolicy.declaresWheels(stage) &&
                     !platformSettings.operations().toolchainPublicEnabled()) {
@@ -484,6 +498,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         // 保持既有 amd64 标识，避免共享同一应用配方的不同架构复用同一任务。
         if (!"linux/amd64".equals(targetPlatform)) identity +=
             "\nplatform:" + targetPlatform;
+        if (plan != null) identity += "\nenvironment:" + plan.revision();
         BuildTaskDo task = new BuildTaskDo();
         task.setTargetPlatform(targetPlatform);
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
@@ -528,6 +543,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             return existingTask(existing, applicationVersion);
         }
         buildTaskMapper.saveTarget(task.getId(), targetPlatform);
+        if (plan != null) environments.freeze(task.getId(), plan);
         for (BuildReleaseAssetDto asset : assets)
             buildTaskMapper.saveReleaseAsset(task.getId(), asset);
         if (taskInfo != null) {
@@ -907,7 +923,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             fetch,
             budget,
             trustedBindings.claim(task.getId()),
-            sources);
+            sources,
+            task.isReplay() ? null : environments.forTask(task.getId()));
     }
 
     private DependencySources leaseSources(BuildTaskDo task,
@@ -1211,11 +1228,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 !actualImageId.matches("sha256:[0-9a-f]{64}")) ||
             (actualImagePlatform != null &&
                 (actualImageId == null ||
-                    !task.getTargetPlatform().equals(actualImagePlatform))) ||
-            (file != null &&
-                actualImageId != null &&
-                task.getImage().startsWith("sha256:") &&
-                !task.getImage().equals(actualImageId))) {
+                    !task.getTargetPlatform().equals(actualImagePlatform)))) {
             throw new BuildException(BuildErrorCode.BUILD_IMAGE_EVIDENCE_INVALID);
         }
         List<BuildAttemptPhaseDto> phases = parsePhases(phaseTrace,
@@ -1287,6 +1300,29 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 : logCodec.decode(new BuildAttemptLogDto(phases.getFirst().attemptId(),
                           output,
                           false));
+        if (file != null) {
+            BuildEnvironmentPlan plan =
+                replay || task.getPipelineRevisionId() == null
+                    ? null
+                    : environments.forTask(id);
+            if (plan != null) {
+                BuildPipelineDo revision =
+                    pipelineMapper.findTaskExecutionRevision(id);
+                if (revision == null ||
+                    !BuildEnvironmentEvidence.permits(plan,
+                        pipelineMapper.findTaskStages(id),
+                        revision.packageStep(),
+                        detail,
+                        actualImageId,
+                        task.getImage())) {
+                    throw new BuildException(BuildErrorCode.BUILD_IMAGE_EVIDENCE_INVALID);
+                }
+            } else if (actualImageId != null &&
+                task.getImage().startsWith("sha256:") &&
+                !task.getImage().equals(actualImageId)) {
+                throw new BuildException(BuildErrorCode.BUILD_IMAGE_EVIDENCE_INVALID);
+            }
+        }
         BuildLogMetrics metrics = BuildLogMetrics.summarize(detail,
             file == null && !scriptSucceeded,
             failureStage);

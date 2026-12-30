@@ -3,16 +3,21 @@ import PlatformDateTime from "./PlatformDateTime.vue";
 import { computed } from "vue";
 import WorkflowCalendarPicker from "./WorkflowCalendarPicker.vue";
 import { defaultCalendar } from "../utils/workflowCalendar";
-import type { WorkflowEntry } from "../api/upstreamWorkflow";
+import type { WorkflowEntry, WorkflowStep } from "../api/upstreamWorkflow";
+import { followsResource } from "../utils/workflowResources";
 
 const entry = defineModel<WorkflowEntry>({ required: true });
 const props = defineProps<{
     roots: { id: string; title: string }[];
     workspace: boolean;
+    steps?: WorkflowStep[];
     projectId: string;
     disabled: boolean;
 }>();
 const emit = defineEmits<{ remove: []; webhook: [] }>();
+const following = computed(() =>
+    followsResource(props.steps ?? [], entry.value.roots),
+);
 const webhookPath = computed(
     () =>
         location.origin +
@@ -87,17 +92,26 @@ function changeCalendar(calendar?: WorkflowEntry["calendar"]) {
                 fixed
                 @update:model-value="changeCalendar"
             />
-            <label v-if="!workspace"
-                >上游版本
+            <label v-if="!workspace || following">
+                {{ workspace ? "资源版本" : "上游版本" }}
                 <select v-model="entry.newVersionOnly" :disabled="disabled">
-                    <option :value="true">按上游变化触发</option>
+                    <option :value="true">
+                        {{ workspace ? "按资源变化触发" : "按上游变化触发" }}
+                    </option>
                     <option :value="false">每次到点都运行</option>
                 </select>
-                <small>{{
-                    entry.newVersionOnly
-                        ? "先检查版本或分支提交，按流水线检测策略决定是否启动。手动运行可重新构建。"
-                        : "即使上游没有变化也会按时运行，可能重复下载和构建。"
-                }}</small>
+                <small v-if="!entry.newVersionOnly">
+                    即使上游没有变化也会按时运行，可能重复下载和构建。
+                </small>
+                <small v-else-if="workspace">
+                    首次检查会运行，之后检查该入口跟随的资源修订。移除所有跟随绑定后将按时运行。
+                </small>
+                <small v-else-if="following">
+                    上游版本符合触发策略或跟随的资源有新修订时运行。
+                </small>
+                <small v-else>
+                    先检查版本或分支提交，按流水线检测策略决定是否启动。手动运行可重新构建。
+                </small>
             </label>
             <dl
                 v-if="entry.lastCheckedAt || (entry.enabled && entry.nextAt)"

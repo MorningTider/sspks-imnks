@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.entity;
 
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -19,4 +20,13 @@ public class UpstreamResourceDo {
     private String locationJson;
     private boolean archived;
     private long updatedAt;
+
+    @TableField(exist = false)
+    private String seriesId;
+
+    @TableField(exist = false)
+    private Long checkedAt;
+
+    @TableField(exist = false)
+    private String checkError;
 }

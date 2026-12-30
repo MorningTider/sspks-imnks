@@ -12,6 +12,15 @@ import org.springframework.http.HttpStatus;
 @Getter
 @AllArgsConstructor
 public enum BuildErrorCode implements ServiceCode {
+    ENVIRONMENT_INVALID("0040141",
+        HttpStatus.BAD_REQUEST,
+        "请核对原镜像、1 至 32 个不重复的候选镜像 ID、目录来源及工具版本要求"),
+    ENVIRONMENT_CHANGED("0040142",
+        HttpStatus.CONFLICT,
+        "项目环境授权已更新，请重新读取后核对"),
+    ENVIRONMENT_PROJECT_MISSING("0040143",
+        HttpStatus.NOT_FOUND,
+        "找不到要配置的项目"),
     BUILD_OPERATIONS_LIMIT("0040116",
         HttpStatus.BAD_REQUEST,
         "运行参数超出部署限制，请核对公开查询权限和归档大小上限"),
@@ -300,6 +309,9 @@ public enum BuildErrorCode implements ServiceCode {
     BUILD_POOL_STALE("0040092",
         HttpStatus.CONFLICT,
         "主机绑定或实例状态已变化，请重新同步"),
+    BUILD_IMAGE_RECLAIM_BLOCKED("0040118",
+        HttpStatus.CONFLICT,
+        "镜像已受保护、现场采样已变化或回收正在进行，请刷新后核对"),
     BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");

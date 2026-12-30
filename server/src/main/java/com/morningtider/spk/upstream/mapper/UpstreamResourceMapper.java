@@ -9,6 +9,19 @@ import org.apache.ibatis.annotations.Param;
 /** 查询和维护共享资源修订。 */
 @Mapper
 public interface UpstreamResourceMapper extends BaseMapper<UpstreamResourceDo> {
+    /** 查询到期的活动资源，每轮只取一批。 */
+    List<UpstreamResourceDo> due(@Param("before") long before);
+
+    /** 仅跟进此修订所属的连续跟踪序列，不能跨越停用或来源变更。 */
+    UpstreamResourceDo followed(@Param("id") String id,
+        @Param("revision") String revision);
+
+    /** 记录已核验修订的检查时间和安全错误提示。 */
+    void recordCheck(@Param("revision") String revision,
+        @Param("series") String series,
+        @Param("checked") long checked,
+        @Param("error") String error);
+
     /** 读取资源的最新修订。 */
     UpstreamResourceDo latest(@Param("id") String id);
 

@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.vo;
 
 import com.morningtider.spk.artifact.dto.ManagedAcceptance;
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto;
@@ -33,4 +34,5 @@ public record BuildClaimVo(BuildTaskVo task,
     ResourceFetchSettings resourceFetchSettings,
     ExecutionBudget executionBudget,
     ManagedAcceptance managedAcceptance,
-    DependencySources dependencySources) {}
+    DependencySources dependencySources,
+    BuildEnvironmentPlan environmentPlan) {}

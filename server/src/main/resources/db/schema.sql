@@ -75,6 +75,15 @@ CREATE TABLE IF NOT EXISTS spk_upstream_resource_revisions (
     UNIQUE (resource_id, revision)
 );
 
+-- 每次启用或更换来源开始新的跟踪序列。检查状态与不可变的取件参数分开。
+CREATE TABLE IF NOT EXISTS spk_upstream_resource_checks (
+    revision_id TEXT PRIMARY KEY REFERENCES spk_upstream_resource_revisions(id) ON DELETE CASCADE,
+    series_id TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_resource_check_series ON spk_upstream_resource_checks(series_id);
+
 -- 上游项目最近一次成功检测的候选。
 CREATE TABLE IF NOT EXISTS upstream_observations (
     id VARCHAR(36) PRIMARY KEY,
@@ -858,6 +867,11 @@ INSERT INTO spk_schema_comments (table_name, column_name, description) VALUES
     ('spk_upstream_resource_revisions', 'location_json', '资源的地址、版本选择与校验摘要'),
     ('spk_upstream_resource_revisions', 'archived', '是否为归档记录'),
     ('spk_upstream_resource_revisions', 'updated_at', '修订保存时间，Unix 毫秒'),
+    ('spk_upstream_resource_checks', '', '正式发行资源的跟踪序列和检查状态'),
+    ('spk_upstream_resource_checks', 'revision_id', '已验证的资源修订标识'),
+    ('spk_upstream_resource_checks', 'series_id', '同一来源连续跟踪的首次修订标识'),
+    ('spk_upstream_resource_checks', 'checked_at', '最近一次检查的 Unix 毫秒'),
+    ('spk_upstream_resource_checks', 'error', '最近一次失败的安全提示，成功时为空'),
     ('upstream_projects', 'id', '上游项目标识'),
     ('upstream_projects', 'name', '项目显示名称'),
     ('upstream_projects', 'repository', '上游 Git 仓库地址'),
@@ -3210,3 +3224,59 @@ INSERT OR REPLACE INTO spk_schema_comments (table_name, column_name, description
     ('spk_trusted_imports','reviewed_at','批准时间毫秒'),
     ('spk_trusted_imports','revoked_by','撤销管理员'),
     ('spk_trusted_imports','revoked_at','撤销时间毫秒');
+
+-- 单次管理员确认只可由对应主机领取一次，过期或回执丢失均不自动重派。
+CREATE TABLE IF NOT EXISTS spk_image_reclaims (
+    id TEXT PRIMARY KEY,
+    pool TEXT NOT NULL,
+    host_id TEXT NOT NULL,
+    image_id TEXT NOT NULL,
+    last_used_at INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    requested_at INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('QUEUED','DISPATCHED','SUCCEEDED','BLOCKED','FAILED','EXPIRED')),
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_spk_image_reclaims_id ON spk_image_reclaims(image_id, requested_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_spk_image_reclaims_active ON spk_image_reclaims(image_id)
+    WHERE state IN ('QUEUED','DISPATCHED');
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+    ('spk_image_reclaims','','受管试构建镜像单次回收授权与审计'),
+    ('spk_image_reclaims','id','不可复用的操作标识'),
+    ('spk_image_reclaims','pool','执行池'),
+    ('spk_image_reclaims','host_id','绑定的主机摘要'),
+    ('spk_image_reclaims','image_id','仅允许完整的无标签镜像标识'),
+    ('spk_image_reclaims','last_used_at','管理员核对的最后使用时间'),
+    ('spk_image_reclaims','actor','发起管理员'),
+    ('spk_image_reclaims','requested_at','申请时间毫秒'),
+    ('spk_image_reclaims','state','派发或执行结果'),
+    ('spk_image_reclaims','updated_at','最后状态变化时间毫秒');
+
+-- 管理员批准的项目执行环境候选。现有项目默认不开启替换。
+CREATE TABLE IF NOT EXISTS spk_project_environment_policies (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0,1)),
+    base_image TEXT NOT NULL,
+    candidates_json TEXT NOT NULL CHECK(json_valid(candidates_json)),
+    generate INTEGER NOT NULL CHECK(generate IN (0,1)),
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS spk_task_environment_plans (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    plan_json TEXT NOT NULL CHECK(json_valid(plan_json))
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name,column_name,description) VALUES
+    ('spk_project_environment_policies','','项目级固定工具环境授权'),
+    ('spk_project_environment_policies','project_id','授权项目标识'),
+    ('spk_project_environment_policies','revision','授权修订号'),
+    ('spk_project_environment_policies','enabled','是否为新任务启用'),
+    ('spk_project_environment_policies','base_image','允许适配的本地镜像 ID'),
+    ('spk_project_environment_policies','candidates_json','有序候选镜像 ID 数组'),
+    ('spk_project_environment_policies','generate','允许组合本地独立镜像'),
+    ('spk_project_environment_policies','actor','授权管理员'),
+    ('spk_project_environment_policies','updated_at','授权时间毫秒'),
+    ('spk_task_environment_plans','','任务使用的环境授权快照'),
+    ('spk_task_environment_plans','task_id','关联任务'),
+    ('spk_task_environment_plans','plan_json','入队时确认的固定环境授权');

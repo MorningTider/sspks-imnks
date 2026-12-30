@@ -79,6 +79,7 @@ export async function resolveToolchain(
 }
 
 export interface ToolchainPin {
+    status?: "CURRENT" | "HISTORY" | "PROJECT_DELETED" | "WORKFLOW_DELETED";
     projectId?: string;
     projectName?: string;
     workDirectory?: string;
@@ -134,6 +135,7 @@ export interface SourceReport {
 }
 const directory = "/api/admin/toolchains";
 export interface ProjectEnvironment {
+    environmentEvents?: string[];
     taskId: string;
     commitSha: string;
     revisionId: string | null;
@@ -166,6 +168,41 @@ export function readProjectEnvironment(id: string) {
     return request<ProjectEnvironment>(
         directory + "/tasks/" + encodeURIComponent(id),
     );
+}
+
+export interface EnvironmentPolicy {
+    revision: number;
+    enabled: boolean;
+    baseImage: string;
+    candidates: string[];
+    generate: boolean;
+    catalog?: {
+        sources: Record<string, string>;
+        requirements: Record<string, string>;
+        allowUpgrade: boolean;
+    } | null;
+}
+
+function policyPath(projectId: string) {
+    return (
+        directory +
+        "/projects/" +
+        encodeURIComponent(projectId) +
+        "/environment"
+    );
+}
+export function readEnvironmentPolicy(projectId: string) {
+    return request<EnvironmentPolicy>(policyPath(projectId));
+}
+export function saveEnvironmentPolicy(
+    projectId: string,
+    policy: EnvironmentPolicy,
+) {
+    return request<EnvironmentPolicy>(policyPath(projectId), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(policy),
+    });
 }
 
 export function cacheStatus(sync = false) {

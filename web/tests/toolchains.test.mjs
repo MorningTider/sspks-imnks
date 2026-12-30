@@ -22,6 +22,9 @@ const vite = await createServer({
     server: { middlewareMode: true, hmr: false, watch: null, ws: false },
     optimizeDeps: { noDiscovery: true },
 });
+const confirmation = await vite.ssrLoadModule(
+    "/src/utils/adminConfirmation.ts",
+);
 after(() => vite.close());
 async function mount(name, props = {}) {
     const { default: Panel } = await vite.ssrLoadModule(
@@ -913,4 +916,516 @@ test("平台登记工具按目录生成候选，只传递匹配工具的版本�
         assert.equal(result[0].tools[0].tool, name);
         assert.equal(result[0].tools.length, 1);
     }
+});
+
+test("同一执行镜像只展示一次，按当前引用、历史和已删除状态筛选", async (t) => {
+    requests(t, [
+        {
+            ...overview,
+            locks: [
+                "CURRENT",
+                "HISTORY",
+                "PROJECT_DELETED",
+                "WORKFLOW_DELETED",
+            ].map((status, index) => ({
+                ...overview.locks[0],
+                status,
+                name: "步骤" + index,
+                position: index,
+                projectId: "project" + index,
+                projectName: index === 2 ? null : "服务" + index,
+                image: index === 3 ? "sha256:" + "f".repeat(64) : image,
+            })),
+        },
+    ]);
+    const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
+    await state.load();
+    const html = await render();
+    assert.equal(html.split(image).length, 2);
+    assert.match(html, /3 条锁/);
+    assert.match(html, /项目已删除/);
+    assert.match(html, /流水线已删除/);
+    assert.doesNotMatch(html, /查看project2的构建任务/);
+    state.lockStatus.value = "HISTORY";
+    assert.match(await render(), /步骤1/);
+    assert.doesNotMatch(await render(), /步骤[023]/);
+    state.text.value = "服务0";
+    assert.match(await render(), /没有匹配/);
+});
+
+const actualImageId = "sha256:" + "b".repeat(64);
+const previewImage = {
+    image: actualImageId,
+    actualImageId,
+    projects: 1,
+    locks: 0,
+    currentLocks: 0,
+    activeTasks: 0,
+    preparedAt: 1700000000000,
+    protectedBy: [],
+    eligible: true,
+    bytes: 1024 ** 3,
+    backupBytes: 0,
+    state: null,
+};
+const lifecycle = {
+    retentionDays: 3,
+    pools: [
+        {
+            pool: "one",
+            hostId: "h1",
+            sampledAt: 1700000000000,
+            status: "READY",
+            containers: 2,
+            cacheBytes: 0,
+        },
+    ],
+    projects: [
+        {
+            projectId: "p1",
+            projectName: "站点甲",
+            images: [image],
+            observedImages: [actualImageId],
+            tasks: 4,
+            activeTasks: 1,
+            locks: 3,
+            currentLocks: 1,
+            containers: 2,
+            runningContainers: 1,
+            residualContainers: 1,
+            imageBytes: 1024 ** 3,
+            backupBytes: null,
+        },
+        {
+            projectId: "p2",
+            projectName: null,
+            images: [],
+            observedImages: [],
+            tasks: 2,
+            activeTasks: 0,
+            locks: 1,
+            currentLocks: 0,
+            containers: null,
+            runningContainers: null,
+            residualContainers: null,
+            imageBytes: null,
+            backupBytes: null,
+        },
+    ],
+    images: [
+        previewImage,
+        {
+            ...previewImage,
+            image,
+            actualImageId: "sha256:" + "c".repeat(64),
+            eligible: false,
+            protectedBy: ["当前流水线引用"],
+        },
+    ],
+};
+const lifecyclePath = "/api/admin/build-images/lifecycle";
+test("镜像预览分页，能按 BuildKit 保护原因检索后续页，筛选不能绕过回收保护", async (t) => {
+    const images = Array.from({ length: 23 }, (_, i) => ({
+        ...previewImage,
+        image: "sha256:" + String(i).padStart(64, "0"),
+        actualImageId: "sha256:" + String(i).padStart(64, "0"),
+        protectedBy: i === 22 ? ["BuildKit 后台镜像"] : [],
+        eligible: i !== 22,
+    }));
+    const calls = requests(t, [{ ...lifecycle, images }]);
+    const { state, render } = await mount("components/DockerResourcesPanel");
+    await state.refresh();
+    assert.match(await render(), /第 1 \/ 2 页/);
+    assert.equal(state.visibleImages.value.length, 20);
+    state.imagePage.value = 2;
+    assert.match(await render(), /第 2 \/ 2 页/);
+    state.imageQuery.value = "buildkit";
+    await Promise.resolve();
+    assert.equal(state.visibleImages.value.length, 1);
+    assert.ok((await render()).includes(images[22].actualImageId));
+    state.showEligible.value = true;
+    assert.match(await render(), /没有匹配的镜像/);
+    assert.equal(calls.length, 1);
+});
+test("项目容器跟随采样更新，缓存命中和未命中按有记录的任务展示，缺测不当作零", async (t) => {
+    const project = {
+        ...lifecycle.projects[0],
+        cacheHits: 0,
+        cacheMisses: 9,
+        containerDetails: [
+            {
+                id: "a".repeat(64),
+                imageId: actualImageId,
+                role: "step",
+                state: "running",
+                taskId: "task-one",
+            },
+            {
+                id: "b".repeat(64),
+                imageId: "sha256:" + "c".repeat(64),
+                role: "builder",
+                state: "exited",
+                taskId: null,
+            },
+        ],
+    };
+    const calls = requests(t, [
+        { ...lifecycle, projects: [project, lifecycle.projects[1]] },
+        {
+            ...lifecycle,
+            projects: [
+                {
+                    ...project,
+                    containers: null,
+                    runningContainers: null,
+                    residualContainers: null,
+                    containerDetails: null,
+                },
+            ],
+        },
+        {
+            ...lifecycle,
+            projects: [
+                {
+                    ...project,
+                    containers: 0,
+                    runningContainers: 0,
+                    residualContainers: 0,
+                    containerDetails: [],
+                },
+            ],
+        },
+        { ...lifecycle, projects: [] },
+    ]);
+    const { state, render } = await mount("components/DockerResourcesPanel");
+    await state.refresh();
+    const initial = await render();
+    assert.match(initial, /命中 0/);
+    assert.match(initial, /未命中 9/);
+    assert.doesNotMatch(initial, /淘汰 0/);
+    assert.match(initial, /暂无缓存日志/);
+    assert.doesNotMatch(initial, /task-one/);
+    state.inspectContainers("p1");
+    const dialog = await render();
+    assert.match(dialog, /task-one/);
+    assert.match(dialog, /步骤容器/);
+    assert.match(dialog, /运行中/);
+    assert.match(dialog, /BuildKit 后台/);
+    assert.match(dialog, /已退出/);
+    assert.ok(dialog.includes("sha256:" + "c".repeat(64)));
+    await state.refresh();
+    assert.doesNotMatch(await render(), /task-one/);
+    assert.match(await render(), /容器明细缺测/);
+    assert.match(await render(), /未命中 9/);
+    await state.refresh();
+    assert.match(await render(), /本次采样无容器/);
+    await state.refresh();
+    assert.doesNotMatch(await render(), /站点甲/);
+    assert.equal(calls.length, 4);
+});
+
+test("Docker 资源区分缺测、零、过期和残留，仅可确认未被保护的镜像", async (t) => {
+    const calls = requests(t, [
+        lifecycle,
+        { state: "QUEUED", message: "已提交复核" },
+        {
+            ...lifecycle,
+            images: [{ ...previewImage, state: "QUEUED", eligible: false }],
+        },
+        {
+            ...lifecycle,
+            pools: [
+                {
+                    pool: "two",
+                    hostId: "h2",
+                    sampledAt: 1700000000000,
+                    status: "STALE",
+                    containers: null,
+                    cacheBytes: null,
+                },
+            ],
+            images: [
+                {
+                    ...previewImage,
+                    state: "SUCCEEDED",
+                    eligible: false,
+                    protectedBy: ["已回收"],
+                },
+            ],
+        },
+    ]);
+    const { state, render } = await mount("components/DockerResourcesPanel");
+    await state.refresh();
+    const html = await render();
+    assert.match(html, /站点甲/);
+    assert.match(html, /缺测/);
+    assert.match(html, /0 B/);
+    assert.match(html, /GiB/);
+    assert.match(html, /当前流水线引用/);
+    assert.match(html, /残留/);
+    const [candidate, protectedImage] = state.preview.value.images;
+    await state.reclaim(protectedImage);
+    assert.equal(confirmation.pendingConfirmation.value, undefined);
+    const cancel = state.reclaim(candidate);
+    assert.ok(
+        confirmation.pendingConfirmation.value.message.includes(actualImageId),
+    );
+    confirmation.finishAdminConfirmation(false);
+    await cancel;
+    assert.equal(calls.length, 1);
+    const pending = state.reclaim(candidate);
+    await state.reclaim(candidate);
+    await state.refresh();
+    confirmation.finishAdminConfirmation(true);
+    await pending;
+    assert.deepEqual(calls, [
+        [lifecyclePath, "GET", undefined],
+        [
+            lifecyclePath + "/reclaim",
+            "POST",
+            {
+                image: actualImageId,
+                actualImageId,
+                preparedAt: previewImage.preparedAt,
+            },
+        ],
+        [lifecyclePath, "GET", undefined],
+    ]);
+    assert.match(await render(), /已提交复核/);
+    assert.match(await render(), /排队中/);
+    await state.reclaim(candidate);
+    assert.equal(confirmation.pendingConfirmation.value, undefined);
+    await state.refresh();
+    const next = await render();
+    assert.match(next, /已过期/);
+    assert.match(next, /回收成功/);
+    assert.doesNotMatch(next, /已提交复核|排队中/);
+});
+test("回收遇到新引用不重试，预览缺失时禁止复用旧行", async (t) => {
+    const calls = requests(t, [
+        lifecycle,
+        Response.json({ msg: "镜像引用发生变化" }, { status: 409 }),
+        Response.json({ msg: "没有访问权限" }, { status: 403 }),
+    ]);
+    const { state, render } = await mount("components/DockerResourcesPanel");
+    await state.refresh();
+    const candidate = state.preview.value.images[0];
+    const pending = state.reclaim(candidate);
+    confirmation.finishAdminConfirmation(true);
+    await pending;
+    assert.match(await render(), /镜像引用发生变化/);
+    await state.reclaim(candidate);
+    assert.equal(confirmation.pendingConfirmation.value, undefined);
+    await state.refresh();
+    assert.match(await render(), /没有访问权限/);
+    assert.doesNotMatch(await render(), /站点甲/);
+    assert.equal(calls.filter(([, method]) => method === "POST").length, 1);
+});
+
+const baseImage = "sha256:" + "d".repeat(64);
+const environmentPolicy = {
+    revision: 3,
+    enabled: false,
+    baseImage,
+    candidates: [actualImageId],
+    generate: false,
+};
+test("按项目授权本地替代镜像，校验格式、重复和数量，保存携带旧修订并回显最新版本", async (t) => {
+    const target = { ...environmentPolicy, enabled: true, generate: true };
+    const calls = requests(t, [environmentPolicy, { ...target, revision: 4 }]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        { projectId: "p1", projectName: "站点甲" },
+    );
+    await state.load();
+    state.enabled.value = true;
+    state.generate.value = true;
+    for (const text of [
+        "latest",
+        baseImage,
+        actualImageId + "\n" + actualImageId,
+        Array.from(
+            { length: 33 },
+            (_, n) => "sha256:" + n.toString(16).padStart(64, "0"),
+        ).join("\n"),
+    ]) {
+        state.candidates.value = text;
+        await state.save();
+        assert.equal(confirmation.pendingConfirmation.value, undefined);
+        assert.match(await render(), /role="alert"/);
+    }
+    state.candidates.value = " " + actualImageId + "\n";
+    const save = state.save();
+    assert.match(confirmation.pendingConfirmation.value.message, /站点甲/);
+    await state.save();
+    confirmation.finishAdminConfirmation(true);
+    await save;
+    const path = "/api/admin/toolchains/projects/p1/environment";
+    assert.deepEqual(calls, [
+        [path, "GET", undefined],
+        [path, "PUT", target],
+    ]);
+    assert.match(await render(), /修订 4/);
+});
+test("项目候选可导入成功预热且获准的镜像，保留独立来源与升级条件", async (t) => {
+    const path = "/api/admin/toolchains/projects/p1/environment";
+    const added = "sha256:" + "a".repeat(64);
+    const entry = {
+        id: "1",
+        state: "SUCCEEDED",
+        image,
+        actualImageId: added,
+        targetPlatform: "linux/amd64",
+    };
+    const target = {
+        ...environmentPolicy,
+        enabled: true,
+        candidates: [actualImageId, added],
+        catalog: {
+            sources: { [added]: image },
+            requirements: {
+                node: ">=28",
+                "lib:openssl": ">=3",
+                "tool:foobar": "*",
+            },
+            allowUpgrade: true,
+        },
+    };
+    const calls = requests(t, [
+        environmentPolicy,
+        {
+            registries: ["docker.io"],
+            images: [
+                entry,
+                { ...entry, id: "2", state: "FAILED" },
+                { ...entry, id: "3", image: "docker.io/library/node:latest" },
+                {
+                    ...entry,
+                    id: "4",
+                    image: image.replace("docker.io", "other.example"),
+                },
+                { ...entry, id: "5", actualImageId: null },
+            ],
+        },
+        { ...target, revision: 4 },
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        { projectId: "p1", projectName: "站点甲" },
+    );
+    await state.load();
+    state.enabled.value = true;
+    await state.loadPrepared();
+    assert.equal(state.prepared.value.length, 1);
+    state.addCandidate(state.prepared.value[0]);
+    state.addCandidate(state.prepared.value[0]);
+    assert.deepEqual(state.draft.value.candidates, [actualImageId, added]);
+    assert.equal(state.sources.value[added], image);
+    state.allowUpgrade.value = true;
+    for (const [key, version] of Object.entries(target.catalog.requirements)) {
+        state.addRequirement();
+        Object.assign(state.requirements.value.at(-1), { key, version });
+    }
+    const pending = state.save();
+    assert.match(
+        confirmation.pendingConfirmation.value.message,
+        /按所填来源和摘要下载/,
+    );
+    assert.match(
+        confirmation.pendingConfirmation.value.message,
+        /升级编译器或解释器/,
+    );
+    confirmation.finishAdminConfirmation(true);
+    await pending;
+    assert.deepEqual(calls, [
+        [path, "GET", undefined],
+        ["/api/admin/build-images", "GET", undefined],
+        [path, "PUT", target],
+    ]);
+    assert.equal(state.changed.value, false);
+    assert.match(await render(), /lib:openssl/);
+    state.candidates.value = actualImageId;
+    assert.deepEqual(state.draft.value.catalog.sources, {});
+    assert.equal(state.changed.value, true);
+});
+
+test("手工输入镜像目录和工具规则，拒绝浮动标签、重复和非声明式要求", async (t) => {
+    const calls = requests(t, [
+        environmentPolicy,
+        Response.json({ msg: "预热目录暂不可用" }, { status: 503 }),
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        { projectId: "p1", projectName: "站点甲" },
+    );
+    await state.load();
+    await state.loadPrepared();
+    assert.match(await render(), /预热目录暂不可用/);
+    state.enabled.value = true;
+    state.sources.value[actualImageId] = "docker.io/library/node:latest";
+    await state.save();
+    assert.match(state.error.value, /镜像来源/);
+    state.sources.value[actualImageId] = image;
+    state.addRequirement();
+    for (const [key, version] of [
+        ["tool:bad command", "*"],
+        ["tool:cmd", ""],
+        ["node", "latest"],
+        ["lib:openssl", "3 && echo"],
+    ]) {
+        Object.assign(state.requirements.value[0], { key, version });
+        await state.save();
+        assert.equal(confirmation.pendingConfirmation.value, undefined);
+        assert.match(await render(), /role="alert"/);
+    }
+    state.requirements.value = [
+        { key: "node", version: ">=28" },
+        { key: "node", version: "*" },
+    ];
+    await state.save();
+    assert.match(state.error.value, /只能填写一次/);
+    state.removeRequirement(1);
+    assert.equal(state.validate(state.draft.value), "");
+    state.candidates.value = Array.from(
+        { length: 32 },
+        (_, n) => "sha256:" + n.toString(16).padStart(64, "0"),
+    ).join("\n");
+    assert.equal(state.validate(state.draft.value), "");
+    assert.equal(calls.length, 2);
+});
+
+test("授权修订冲突保留草稿，须重读再保存", async (t) => {
+    const calls = requests(t, [
+        environmentPolicy,
+        Response.json({ msg: "已被修改" }, { status: 409 }),
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        { projectId: "p2", projectName: "站点乙" },
+    );
+    await state.load();
+    state.enabled.value = true;
+    const saving = state.save();
+    confirmation.finishAdminConfirmation(true);
+    await saving;
+    assert.equal(state.enabled.value, true);
+    assert.match(await render(), /重新读取/);
+    await state.save();
+    assert.equal(calls.length, 2);
+    assert.equal(confirmation.pendingConfirmation.value, undefined);
+});
+test("任务环境展示预检和隔离试构建结果，兼容无事件的旧任务", async (t) => {
+    requests(t, [
+        projectHistory,
+        {
+            ...projectEvidence,
+            environmentEvents: ["预检通过", "隔离试构建成功"],
+        },
+        projectEvidence,
+    ]);
+    const { state, render } = await mount("components/ProjectEnvironmentPanel");
+    await state.load();
+    assert.match(await render(), /隔离试构建成功/);
+    await state.inspect();
+    assert.doesNotMatch(await render(), /隔离试构建成功/);
 });

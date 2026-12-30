@@ -67,7 +67,8 @@ def approved_proxy(kind, default):
 
 def claimed_inputs(task, claim):
     policy = {**(claim.get("gitFetchSettings") or {}), **(claim.get("resourceFetchSettings") or {})}
-    return {**task, "releaseAssets": claim.get("releaseAssets"), "gitFetchSettings": policy or None,
+    return {**task, **({"environmentPlan": claim["environmentPlan"]} if claim.get("environmentPlan") else {}),
+            "releaseAssets": claim.get("releaseAssets"), "gitFetchSettings": policy or None,
             "resourceFetchSettings": claim.get("resourceFetchSettings"),
             "executionBudget": claim.get("executionBudget")}
 
