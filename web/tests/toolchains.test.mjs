@@ -216,6 +216,9 @@ test("构建环境的四个管理入口在本页按需打开，切回时保留�
         state.selectPanel(name);
         const html = await render();
         assert.match(html, new RegExp("<h2[^>]*>" + title + "</h2>"));
+        if (name === "images") {
+            assert.match(html, /多个镜像.*环境预设.*项目环境适配/s);
+        }
         assert.doesNotMatch(html, /构建工具匹配预览|系统设置|自动化与构建环境/);
         assert.equal(html.match(/aria-pressed="true"/g)?.length, 1);
     }
@@ -249,7 +252,10 @@ test("构建环境只编辑预设，保留原策略和修订校验", async (t) =
         image,
         platform: "linux/amd64",
     });
-    state.toolLists.value[0] = "node=22";
+    state.toolLists.value[0] = "node=22\nnpm=10.7.0";
+    const editing = await render();
+    assert.match(editing, /<input[^>]*value="node=22"/);
+    assert.match(editing, /<input[^>]*value="npm=10.7.0"/);
     await state.save();
     assert.equal(state.error.value, "");
     const url = "/api/admin/platform/settings/automation";
@@ -263,8 +269,59 @@ test("构建环境只编辑预设，保留原策略和修订校验", async (t) =
     );
     const { environments, ...saved } = calls[1][2];
     assert.deepEqual({ ...saved, environments: [] }, policy);
-    assert.deepEqual(environments[0].tools, { node: "22" });
+    assert.deepEqual(environments[0].tools, { node: "22", npm: "10.7.0" });
     assert.match(await render(), /预设已保存/);
+});
+
+test("额外保护的套件 ID 分项显示，保存兼容逗号并保留移除确认", async (t) => {
+    const policy = {
+        revision: 4,
+        environments: [],
+        protectedIds: ["site-a", "site-b"],
+        runtime: {},
+        services: {},
+    };
+    const updated = {
+        ...policy,
+        revision: 5,
+        protectedIds: ["site-a", "site-c", "site-d"],
+    };
+    const calls = requests(t, [
+        policy,
+        ["locked"],
+        [],
+        {},
+        null,
+        updated,
+        ["locked"],
+        [],
+        {},
+    ]);
+    const { state, render } = await mount(
+        "components/AutomationSettingsPanel",
+        {
+            section: "publishing",
+        },
+    );
+    await state.load();
+    const editing = await render();
+    assert.match(editing, /<input[^>]*value="site-a"/);
+    assert.match(editing, /<input[^>]*value="site-b"/);
+    assert.doesNotMatch(editing, /<input[^>]*value="locked"/);
+    state.ids.value = "site-a\nsite-c，site-a,site-d";
+    const saving = state.save();
+    assert.match(
+        confirmation.pendingConfirmation.value.message,
+        /移除平台保护/,
+    );
+    confirmation.finishAdminConfirmation(true);
+    await saving;
+    assert.equal(state.error.value, "");
+    assert.deepEqual(
+        calls.find(([, method]) => method === "PUT")[2].protectedIds,
+        updated.protectedIds,
+    );
+    assert.doesNotMatch(await render(), /site-b/);
 });
 
 test("预览拒绝跨架构的镜像锁，失败后可重试", async (t) => {
@@ -299,6 +356,7 @@ test("预设只接受每个工具单一的稳定数字版本和明确架构", as
         "node=1.2.3-rc",
         "npm=latest",
         "npm=1;foo=1",
+        "node=" + " ".repeat(1250) + "22",
         "go=1\ngo=2",
         "a.b=2",
         "__proto__=1",
@@ -539,6 +597,7 @@ test("官方目录也能直接新增镜像站，保存后仅选中待核验站�
     );
     await state.load();
     assert.match(await render(), /配置版本目录.*新增镜像站/s);
+    assert.match(await render(), /同步可信目录.*配置网络.*Docker 镜像拉取/s);
     assert.doesNotMatch(await render(), /config\.env|SPK_TOOLCHAIN/);
     await state.saved(station.id);
     assert.equal(state.active.value, "hub.docker.com");
@@ -1320,6 +1379,12 @@ test("项目候选可导入成功预热且获准的镜像，保留独立来源�
     state.addCandidate(state.prepared.value[0]);
     state.addCandidate(state.prepared.value[0]);
     assert.deepEqual(state.draft.value.candidates, [actualImageId, added]);
+    const editing = await render();
+    assert.match(
+        editing,
+        new RegExp('<input[^>]*value="' + actualImageId + '"'),
+    );
+    assert.match(editing, new RegExp('<input[^>]*value="' + added + '"'));
     assert.equal(state.sources.value[added], image);
     state.allowUpgrade.value = true;
     for (const [key, version] of Object.entries(target.catalog.requirements)) {
@@ -1428,4 +1493,209 @@ test("任务环境展示预检和隔离试构建结果，兼容无事件的旧�
     assert.match(await render(), /隔离试构建成功/);
     await state.inspect();
     assert.doesNotMatch(await render(), /隔离试构建成功/);
+});
+
+const noCandidates = {
+    revision: 0,
+    baseImage: "",
+    enabled: false,
+    candidates: [],
+    generate: false,
+};
+const approvedPin = {
+    ...overview.locks[0],
+    status: "CURRENT",
+    template: "script",
+    image: baseImage,
+    projectId: "demo-shell",
+    name: "打包模块",
+    lock: "linux/amd64;python=3.12.16",
+};
+const recommended = {
+    ...noCandidates,
+    baseImage,
+    enabled: true,
+    generate: true,
+    catalog: {
+        sources: {},
+        requirements: {},
+        allowUpgrade: true,
+        autoResolve: true,
+        adaptDockerfile: true,
+        trialBuild: true,
+    },
+};
+test("按项目和有效工具锁推荐构建环境，自动目录无需手填镜像，明确确认后才授权", async (t) => {
+    const calls = requests(t, [
+        noCandidates,
+        {
+            ...overview,
+            locks: [
+                approvedPin,
+                { ...approvedPin, name: "共享同一镜像" },
+                { ...approvedPin, projectId: "other", image: actualImageId },
+                { ...approvedPin, status: "HISTORY", image: actualImageId },
+                { ...approvedPin, status: undefined, image: actualImageId },
+                { ...approvedPin, template: "python", image: actualImageId },
+            ],
+        },
+        { ...recommended, revision: 1 },
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        {
+            projectId: "demo-shell",
+            projectName: "脚本项目",
+        },
+    );
+    await state.load();
+    assert.equal(state.changed.value, false);
+    await state.recommend();
+    assert.deepEqual(state.draft.value, recommended);
+    const preview = await render();
+    assert.match(preview, /pyproject.toml/);
+    assert.match(preview, /3.13/);
+    assert.match(preview, /打包模块/);
+    assert.match(preview, /共享同一镜像/);
+    assert.equal(calls.length, 2);
+    const cancel = state.save();
+    assert.match(confirmation.pendingConfirmation.value.message, /Dockerfile/);
+    assert.match(confirmation.pendingConfirmation.value.message, /试构建/);
+    confirmation.finishAdminConfirmation(false);
+    await cancel;
+    assert.equal(calls.length, 2);
+    const save = state.save();
+    confirmation.finishAdminConfirmation(true);
+    await save;
+    assert.deepEqual(calls.at(-1), [
+        "/api/admin/toolchains/projects/demo-shell/environment",
+        "PUT",
+        recommended,
+    ]);
+    assert.equal(state.changed.value, false);
+    state.adaptDockerfile.value = false;
+    assert.equal(state.changed.value, true);
+});
+test("多条当前镜像需明确选择，拒绝不完整的自动下载、Dockerfile 和试构建授权", async (t) => {
+    const other = {
+        ...approvedPin,
+        projectId: "demo-builder",
+        template: "buildkit",
+        name: "容器前端",
+        workDirectory: "app/frontend",
+    };
+    const calls = requests(t, [
+        noCandidates,
+        { ...overview, locks: [other, { ...other, image: actualImageId }] },
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        {
+            projectId: "demo-builder",
+            projectName: "多镜像项目",
+        },
+    );
+    await state.load();
+    await state.recommend();
+    assert.equal(state.baseImage.value, "");
+    assert.match(await render(), /app\/frontend/);
+    state.baseImage.value = actualImageId;
+    state.trialBuild.value = false;
+    await state.save();
+    assert.match(state.error.value, /试构建/);
+    state.trialBuild.value = true;
+    state.allowUpgrade.value = false;
+    await state.save();
+    assert.match(state.error.value, /Dockerfile/);
+    state.allowUpgrade.value = true;
+    state.autoResolve.value = false;
+    await state.save();
+    assert.match(state.error.value, /Dockerfile/);
+    state.adaptDockerfile.value = false;
+    await state.save();
+    assert.match(state.error.value, /候选/);
+    state.candidates.value = baseImage;
+    assert.equal(state.validate(state.draft.value), "");
+    assert.equal(calls.length, 2);
+});
+test("目录缺测或无当前锁时只提示，保留手填镜像，旧服务端忽略新开关不能报告成功", async (t) => {
+    const calls = requests(t, [
+        noCandidates,
+        Response.json({ msg: "工具锁读取失败" }, { status: 503 }),
+        { ...overview, locks: [] },
+        { ...recommended, revision: 1, catalog: null },
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentPolicy",
+        {
+            projectId: "demo-shell",
+            projectName: "旧项目",
+        },
+    );
+    await state.load();
+    await state.readPins();
+    assert.match(await render(), /工具锁读取失败/);
+    await state.readPins();
+    assert.match(await render(), /最近 50/);
+    state.baseImage.value = baseImage;
+    await state.recommend();
+    assert.deepEqual(state.draft.value, recommended);
+    const save = state.save();
+    confirmation.finishAdminConfirmation(true);
+    await save;
+    assert.match(state.error.value, /服务端/);
+    assert.match(await render(), /role="alert"/);
+    assert.doesNotMatch(await render(), /已保存环境授权/);
+    assert.equal(state.changed.value, true);
+    assert.equal(calls.length, 4);
+});
+
+test("可信工具目录按项目读取，手动同步一次，刷新只读；失败后隐藏过期结果", async (t) => {
+    const empty = { entries: 0, platforms: [], syncing: false, failures: 0 };
+    const ready = {
+        entries: 12,
+        platforms: ["linux/amd64", "linux/arm64"],
+        convertedAt: 1788267610000,
+        syncing: false,
+        failures: 1,
+    };
+    const calls = requests(t, [
+        empty,
+        { ...empty, syncing: true },
+        ready,
+        Response.json({ msg: "无法访问可信目录" }, { status: 403 }),
+    ]);
+    const { state, render } = await mount(
+        "components/ProjectEnvironmentDirectory",
+        {
+            projectId: "alpha/beta",
+        },
+    );
+    await state.load();
+    assert.match(await render(), /暂无可用/);
+    assert.match(await render(), /公开工具版本查询/);
+    await state.load(true);
+    await state.load(true);
+    assert.match(await render(), /同步中/);
+    await state.load();
+    const result = await render();
+    assert.match(result, /12 项/);
+    assert.match(result, /linux\/arm64/);
+    assert.match(result, /1 项失败/);
+    assert.match(result, /工具目录 → 配置版本目录/);
+    assert.match(result, /当前镜像.*候选镜像.*任务入队/s);
+    assert.match(result, /服务连接与代理 → 网络出口 → Docker 镜像拉取/);
+    await state.load();
+    assert.match(await render(), /无法访问可信目录/);
+    assert.doesNotMatch(await render(), /12 项/);
+    const endpoint =
+        "/api/admin/toolchains/projects/alpha%2Fbeta/environment/directory";
+    assert.deepEqual(
+        calls,
+        ["GET", "POST", "GET", "GET"].map((method) => [
+            endpoint,
+            method,
+            undefined,
+        ]),
+    );
 });

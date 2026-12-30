@@ -26,11 +26,8 @@ import {
     type DeviceCandidate,
     type PreflightReport,
 } from "../api/devices";
+import DeviceTerminalLink from "../components/DeviceTerminalLink.vue";
 
-const emit = defineEmits<{ openTerminal: [id: string] }>();
-function openTerminal(id: string) {
-    if (selected.value?.id === id) emit("openTerminal", id);
-}
 const devices = ref<Device[]>([]);
 const selectedId = ref("");
 const serverList = ref<HTMLElement>();
@@ -402,13 +399,10 @@ onUnmounted(() => window.clearInterval(timer));
                             {{ selected.snapshot.packages.length }}
                         </span>
                     </button>
-                    <button
-                        type="button"
-                        class="terminal-link"
-                        aria-haspopup="dialog"
-                        :aria-label="'打开 ' + selected.name + ' 的命令行'"
+                    <DeviceTerminalLink
+                        :device-id="selected.id"
+                        :name="selected.name"
                         :disabled="!!busy"
-                        @click="openTerminal(selected.id)"
                     >
                         <svg
                             width="16"
@@ -422,7 +416,7 @@ onUnmounted(() => window.clearInterval(timer));
                             <path d="m4 6 6 6-6 6M12 18h8" />
                         </svg>
                         命令行
-                    </button>
+                    </DeviceTerminalLink>
                 </div>
             </div>
             <div class="section-head connection-tools">

@@ -56,6 +56,7 @@ from sspks.runtime.sspks_core import (
 from sspks.config.registry import installed_hashes
 from sspks.build import sspks_auto_dependencies as dependencies
 from sspks.build import sspks_dependency_routes as dependency_routes
+from sspks.build import sspks_project_trial as project_trial
 from sspks.upgrade.sspks_upgrade_contract import UpgradeError, managed_attempt, prepare_finished_upgrade
 from sspks.acceptance.sspks_accept_discovery import remember
 from sspks.packaging.sspks_package import (
@@ -330,7 +331,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         if automatic != (schema_version == 17 or script_tools):
             raise ValueError("Automatic toolchains require pipeline schema 17, 19 or 20")
         if script_tools:
-            prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage)
+            stages = prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage, task=task)
         elif automatic:
             prepare_tools(stages, workspace, log_stage, deadline, replay=task.get("replay"))
         check_pipeline_images([stage["image"] for stage in stages] + [task["image"]],
@@ -340,12 +341,18 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             if (selected is None or selected["image"] != pipeline["image"]
                     or selected["executor"] != pipeline["template"] or selected["executor"] == TEST_STEP_EXECUTOR):
                 raise ValueError("Packaging step does not match the claimed task")
-            if automatic:
-                stages = environment_preflight(task, stages, workspace, commit, environment, deadline)
-            payload, evidence = run_pipeline_steps(
-                stages, pipeline["packageStep"], workspace, commit, metadata, environment,
-                lock_fd, log_stage, deadline,
-            )
+            if script_tools and project_trial.enabled(task, stages):
+                payload, evidence = project_trial.run(
+                    task, stages, pipeline["packageStep"], workspace, commit, metadata, environment,
+                    lock_fd, log_stage, deadline, run_pipeline_steps,
+                )
+            else:
+                if automatic:
+                    stages = environment_preflight(task, stages, workspace, commit, environment, deadline)
+                payload, evidence = run_pipeline_steps(
+                    stages, pipeline["packageStep"], workspace, commit, metadata, environment,
+                    lock_fd, log_stage, deadline,
+                )
             shutil.copyfile(evidence, workspace / "image-evidence")
             if application_only:
                 log_stage("archive-application")

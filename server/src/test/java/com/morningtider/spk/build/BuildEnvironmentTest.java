@@ -328,4 +328,72 @@ class BuildEnvironmentTest {
                     "admin"));
         }
     }
+
+    @Test
+    void requiresFrozenDigestAndCompletedTrialForAutomaticSelection() {
+        var release = new BuildEnvironmentPlan.Release("python",
+            "3.13.2",
+            "3.13.2",
+            "docker.io/library/python@" + CUSTOM);
+        var catalog = new BuildEnvironmentPlan.Catalog(Map.of(),
+            Map.of(),
+            true,
+            true,
+            true,
+            true,
+            List.of(release),
+            "scope");
+        var plan = new BuildEnvironmentPlan(1,
+            true,
+            IMAGE,
+            List.of(),
+            true,
+            catalog);
+        String proof =
+            "Environment catalog: " +
+            CUSTOM +
+            " " +
+            SPARE +
+            "\n" +
+            FIRST +
+            "\nEnvironment trial: PASSED\nEnvironment trial: CHECKED";
+        assertTrue(accepts(plan, evidence(proof, SPARE, IMAGE), IMAGE));
+        assertTrue(accepts(plan,
+                evidence("Environment trial: CHECKED", IMAGE, IMAGE),
+                IMAGE));
+        for (String invalid : List.of(proof.replace(CUSTOM, IMAGE),
+            proof.replace("PASSED", "FAILED"),
+            proof.replace("CHECKED", ""),
+            proof.replace("PASSED", "STARTED"),
+            FIRST)) {
+            assertFalse(accepts(plan, evidence(invalid, SPARE, IMAGE), IMAGE));
+        }
+        project("no-injection");
+        assertThrows(BuildException.class, () ->
+            service.save("no-injection",
+                new BuildEnvironmentPlan(0,
+                    true,
+                    IMAGE,
+                    List.of(),
+                    true,
+                    catalog),
+                "admin"));
+        var noTrial = new BuildEnvironmentPlan.Catalog(Map.of(),
+            Map.of(),
+            true,
+            true,
+            false,
+            false,
+            List.of(),
+            null);
+        assertThrows(BuildException.class, () ->
+            service.save("no-injection",
+                new BuildEnvironmentPlan(0,
+                    true,
+                    IMAGE,
+                    List.of(),
+                    true,
+                    noTrial),
+                "admin"));
+    }
 }

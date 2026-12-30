@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import base64
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,7 @@ def _read(entry):
     return item
 
 
-def _write(image_id, reference, environment, trial, builder=False):
+def _write(image_id, reference, environment, trial, builder=False, composition=None):
     task = environment.get("SPK_WORKER_TASK_ID") or ""
     project = environment.get("SPK_WORKER_PROJECT_ID") or ""
     if not managed() or not IMAGE_ID.fullmatch(image_id) or (not builder and not IDENTIFIER.fullmatch(task)):
@@ -87,6 +88,8 @@ def _write(image_id, reference, environment, trial, builder=False):
                        lastUsedAt=now(), trial=task if own else None, member=member if own else None,
                        scope=scope if own else None, truncated=bool(old and old.get("truncated")),
                        builder=builder or bool(old and old.get("builder")))
+        if own and composition:
+            receipt["composition"] = composition
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             staged = Path(tmp) / "receipt"
             staged.write_text(json.dumps(receipt))
@@ -121,10 +124,41 @@ def record_builder_use(environment, verified_id=None):
         pass  # Telemetry cannot block a build or backup.
 
 
-def register_trial(image_id, environment):
+def composition_key(base, donors):
+    """Provider order determines search paths and is part of the environment identity."""
+    details = [1, worker_target_platform(), base, list(donors.items())]
+    return hashlib.sha256(json.dumps(details, separators=(",", ":")).encode()).hexdigest()
+
+
+def reuse_trial(image_id, base, donors, environment):
+    """Claim an unchanged local trial under the same lease as inventory and reclamation."""
+    if not managed() or not IMAGE_ID.fullmatch(image_id):
+        return False
+    try:
+        entry = _receipts() / image_id[7:]
+        with lease(entry, time.monotonic() + 2):
+            item = _read(entry)
+            if (item["projectIds"] != [environment.get("SPK_WORKER_PROJECT_ID")]
+                    or item.get("composition") != composition_key(base, donors)
+                    or not IDENTIFIER.fullmatch(item.get("trial") or "") or item["reference"] != image_id
+                    or item.get("truncated") or item.get("builder")
+                    or _inspect([image_id]).get(image_id, (None, None))[1] != item["trial"]):
+                return False
+            item["lastUsedAt"] = now()
+            with tempfile.TemporaryDirectory(dir=entry.parent) as tmp:
+                staged = Path(tmp) / "receipt"
+                staged.write_text(json.dumps(item))
+                staged.chmod(0o600)
+                staged.replace(entry)
+            return True
+    except _ERRORS:
+        return False
+
+
+def register_trial(image_id, environment, composition=None):
     """Called only after the Worker locally creates its own labelled trial image."""
     try:
-        _write(image_id, image_id, environment, True)
+        _write(image_id, image_id, environment, True, composition=composition)
     except _ERRORS:
         pass  # Unrecorded trials cannot be deleted.
 

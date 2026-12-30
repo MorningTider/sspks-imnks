@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
+import LineListField from "./LineListField.vue";
 import { listDevices, type Device } from "../api/devices";
 import type { WorkflowStep } from "../api/upstreamWorkflow";
 import {
@@ -36,7 +37,6 @@ const selectedSource = computed(() =>
 );
 const architectures = computed(() => matrixArchitectures(selectedSource.value));
 const issue = computed(() => acceptanceError(step.value, props.steps));
-const dataPaths = ref(policy.value?.dataPaths.join("\n") ?? "");
 
 let loadingPolicy = false;
 watch(
@@ -45,7 +45,6 @@ watch(
         loadingPolicy = true;
         policy.value = readPolicy(current.value);
         grouped.value = !!policy.value?.groupName;
-        dataPaths.value = policy.value?.dataPaths.join("\n") ?? "";
         loadingPolicy = false;
     },
 );
@@ -56,21 +55,17 @@ watch(
     },
     { deep: true, flush: "sync" },
 );
-watch(
-    dataPaths,
-    (value) => {
-        if (policy.value && !loadingPolicy)
-            policy.value.dataPaths = value
-                .split(/\r?\n/)
-                .map((item) => item.trim())
-                .filter(Boolean);
-    },
-    { flush: "sync" },
-);
+
+function setDataPaths(value: string) {
+    if (policy.value)
+        policy.value.dataPaths = value
+            .split(/\r?\n/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+}
 
 function reset() {
     grouped.value = false;
-    dataPaths.value = "";
     policy.value = defaultPolicy();
 }
 function changeScope() {
@@ -267,16 +262,19 @@ onMounted(load);
                     placeholder="设备当前安装的 SPK 版本"
                 />
             </label>
-            <label
-                >不可变样本文件{{
-                    policy.mode === "UPGRADE" ? "（必填）" : "（可选）"
-                }}
-                <textarea
-                    v-model="dataPaths"
-                    rows="3"
-                    placeholder="相对套件 var 目录，每行一个文件"
-                ></textarea>
-            </label>
+            <LineListField
+                :label="
+                    policy.mode === 'UPGRADE'
+                        ? '不可变样本文件（必填）'
+                        : '不可变样本文件（可选）'
+                "
+                :required="policy.mode === 'UPGRADE'"
+                :model-value="policy.dataPaths.join('\n')"
+                :max-rows="16"
+                :maxlength="240"
+                placeholder="相对套件 var 目录的文件路径"
+                @update:model-value="setDataPaths"
+            />
             <p class="hint">
                 最多 16 个普通文件，单个不超过 64
                 MiB。升级前后核对样本，请勿填写运行中的数据库、目录、链接或机密文件。
@@ -359,7 +357,6 @@ onMounted(load);
     color: #526977;
 }
 .acceptance-fields select,
-.acceptance-fields textarea,
 .acceptance-fields input:not([type="checkbox"]) {
     width: 100%;
     min-width: 0;

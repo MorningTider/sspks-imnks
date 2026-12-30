@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,7 +27,65 @@ public final class BuildEnvironmentEvidence {
 
     private static final Pattern MISMATCH = Pattern.compile("Environment mismatch: ([1-9][0-9]?) ([a-z][a-z0-9_+.:\\-]{0,52}) (missing|[0-9.]{1,35}) (required|[0-9<>=.,|~^*xX +!-]{1,160})");
 
+    private static final Pattern CATALOG = Pattern.compile("Environment catalog: (" + ID + ") (" + ID + ")");
+    private static final Pattern DOCKERFILE = Pattern.compile("Dockerfile upgrade: ([1-9][0-9]?) ([a-z][a-z0-9_]*) ([0-9.]{1,35}) ([0-9.]{1,35}) (unpinned|" +
+            ID +
+            ") (" +
+            ID +
+            ")");
+
     private BuildEnvironmentEvidence() {}
+
+    private static boolean directoryEvidence(BuildEnvironmentPlan plan,
+        List<BuildPipelineStageDto> stages,
+        String preparation,
+        Set<String> permitted) {
+        BuildEnvironmentPlan.Catalog catalog = plan.catalog();
+        boolean trial = catalog != null && catalog.trialBuild();
+        boolean changed = false;
+        boolean verified = false;
+        boolean passed = false;
+        for (String line : preparation.lines().toList()) {
+            if (line.startsWith("Environment catalog:")) {
+                Matcher match = CATALOG.matcher(line);
+                if (!match.matches() ||
+                    !trial ||
+                    !catalog.autoResolve() ||
+                    catalog
+                        .resolved()
+                        .stream()
+                        .noneMatch(r ->
+                            r.image().endsWith("@" + match.group(1)))) return false;
+                permitted.add(match.group(2));
+            } else if (line.startsWith("Dockerfile upgrade:")) {
+                Matcher match = DOCKERFILE.matcher(line);
+                if (!match.matches() || !trial || !catalog.adaptDockerfile()) return false;
+                int index = Integer.parseInt(match.group(1)) - 1;
+                if (index >= stages.size() ||
+                    !"buildkit".equals(stages.get(index).autoToolchain()) ||
+                    !plan.baseImage().equals(stages.get(index).image())) return false;
+                if (catalog
+                        .resolved()
+                        .stream()
+                        .noneMatch(r ->
+                                r.tool().equals(match.group(2)) &&
+                                r.version().equals(match.group(4)) &&
+                                r.image().endsWith("@" + match.group(6)))) return false;
+                changed = true;
+            } else if (line.startsWith("Environment selection:")) {
+                changed = true;
+            } else if ("Environment trial: CHECKED".equals(line)) {
+                if (verified) return false;
+                verified = true;
+            } else if ("Environment trial: PASSED".equals(line) ||
+                "Environment trial: RECOVERED".equals(line)) {
+                passed = true;
+            } else if ("Environment trial: FAILED".equals(line)) {
+                return false;
+            }
+        }
+        return !trial || (verified && (!changed || passed));
+    }
 
     /**
      * 按执行顺序逐步核对主机记录。组包以外的步骤同样可以切换镜像。
@@ -55,6 +114,8 @@ public final class BuildEnvironmentEvidence {
         String preparation = detail
             .phaseOutputs()
             .getOrDefault("prepare-toolchain", "");
+        Set<String> permitted = new HashSet<>(plan.candidates());
+        if (!directoryEvidence(plan, stages, preparation, permitted)) return false;
         for (String line : preparation
             .lines()
             .filter(value -> value.startsWith("Environment selection:"))
@@ -74,7 +135,7 @@ public final class BuildEnvironmentEvidence {
             String image = observed.actualImageId();
             Matcher selection = selections.get(index);
             if (selection != null) {
-                if (!authorized(plan, stage, image, selection)) return false;
+                if (!authorized(plan, stage, image, selection, permitted)) return false;
             } else if (stage.image().startsWith("sha256:") &&
                 !stage.image().equals(image)) {
                 // 注册表清单摘要与容器的配置 ID 含义不同，仅裸 ID 可直接比对。
@@ -93,17 +154,18 @@ public final class BuildEnvironmentEvidence {
     private static boolean authorized(BuildEnvironmentPlan plan,
         BuildPipelineStageDto stage,
         String image,
-        Matcher selection) {
+        Matcher selection,
+        Set<String> permitted) {
         if (!ToolchainCatalog.usesClientTools(stage) ||
             !plan.baseImage().equals(stage.image()) ||
             stage.image().equals(image) ||
             !selection.group(3).equals(image)) return false;
         List<String> sources = List.of(selection.group(4).split(","));
-        if (!plan.candidates().containsAll(sources) ||
+        if (!permitted.containsAll(sources) ||
             new HashSet<>(sources).size() != sources.size()) return false;
         return "DIRECT".equals(selection.group(2))
             ? image.equals(selection.group(4))
-            : plan.generate() && !plan.candidates().contains(image);
+            : plan.generate() && !permitted.contains(image);
     }
 
     /** 只展示固定格式的环境诊断，不返回脚本输出或环境变量。 */
@@ -123,6 +185,29 @@ public final class BuildEnvironmentEvidence {
     }
 
     private static String describe(String line) {
+        Matcher docker = DOCKERFILE.matcher(line);
+        if (docker.matches()) return ("步骤 " +
+            docker.group(1) +
+            " 的 Dockerfile 副本改用 " +
+            docker.group(2) +
+            " " +
+            docker.group(4) +
+            "，原版本 " +
+            docker.group(3));
+        if (line.matches("Environment reuse: [1-9][0-9]? " + ID)) return "已复用并重新核验项目专属环境";
+        if (line.startsWith("Environment trial: ") ||
+            line.startsWith("Environment download: ")) return switch (line) {
+            case "Environment trial: STARTED" -> "使用本次源码执行隔离试构建";
+            case "Environment trial: PASSED" -> "项目试构建通过，沿用本次产物";
+            case "Environment trial: FAILED" -> "项目试构建未通过，未交付产物";
+            case "Environment trial: ROLLBACK" -> "正在重新核验并试用上次成功的环境";
+            case "Environment trial: RECOVERED" -> "回退环境已通过项目构建";
+            case "Environment trial: CACHE_UNAVAILABLE" -> "环境复用记录暂不可用";
+            case "Environment download: TIMEOUT" -> "可信镜像下载超时";
+            case "Environment download: REJECTED" -> "候选镜像下载或核验失败";
+            case "Environment download: NO_MATCH" -> "目录没有符合要求的版本，请检查同步状态、工具与架构";
+            default -> "";
+        };
         Matcher match = SELECTION.matcher(line);
         if (match.matches()) return ("步骤 " +
             match.group(1) +

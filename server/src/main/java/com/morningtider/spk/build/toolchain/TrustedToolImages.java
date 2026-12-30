@@ -113,13 +113,26 @@ public class TrustedToolImages {
     List<Candidate> releases(String template,
         String platform,
         List<ToolRequirement> rules) {
-        if ("dotnet".equals(template)) return dotnet(platform, rules);
+        return releases(template, platform, rules, false);
+    }
+
+    List<Candidate> releases(String template,
+        String platform,
+        List<ToolRequirement> rules,
+        boolean allSeries) {
+        if ("dotnet".equals(template)) return dotnet(platform,
+            rules,
+            allSeries);
         ToolchainDefinitions.Definition entry =
             ToolchainDefinitions.BUILTINS.get(template);
         if (entry == null) return List.of();
         String repo = entry.repository();
         String primary = tool(template);
         if (mirrors != null && !"hub.docker.com".equals(currentOrigin())) {
+            if (allSeries) return mirrors.directory(lookup.get().access(),
+                template,
+                platform,
+                rules);
             return mirrors.resolve(lookup.get().access(),
                 template,
                 platform,
@@ -138,10 +151,11 @@ public class TrustedToolImages {
             repo +
             "/tags?page_size=100" +
             (filter.isEmpty() ? "" : "&name=" + filter);
+        List<Candidate> choices = new ArrayList<>();
         for (int page = 1; page <= 5; page++) {
             JsonNode response = read(url + "&page=" + page);
             if (!response.path("results").isArray()) throw unavailable();
-            List<Candidate> choices = new ArrayList<>();
+
             for (JsonNode tag : response.path("results")) {
                 Candidate option = parse(template, platform, tag);
                 if (option != null &&
@@ -152,9 +166,10 @@ public class TrustedToolImages {
                                 ToolVersions.matches(option.versions().get(r.tool()),
                                     r.constraint()))) choices.add(option);
             }
-            if (!choices.isEmpty() || !response.path("next").isTextual()) return choices;
+            if ((!allSeries && !choices.isEmpty()) ||
+                !response.path("next").isTextual()) return choices;
         }
-        return List.of();
+        return choices;
     }
 
     static Candidate parse(String template, String platform, JsonNode row) {
@@ -210,7 +225,9 @@ public class TrustedToolImages {
 
     /** MCR 的多平台标签单独解析。只返回目标平台的子清单摘要。 */
     private List<Candidate> dotnet(String platform,
-        List<ToolRequirement> rules) {
+        List<ToolRequirement> rules,
+        boolean allSeries) {
+        List<Candidate> result = new ArrayList<>();
         String registry = "https://mcr.microsoft.com/v2/dotnet/sdk/";
         JsonNode index = read(registry + "tags/list");
         if (!"dotnet/sdk".equals(index.path("name").asText()) ||
@@ -230,13 +247,15 @@ public class TrustedToolImages {
                 if ("linux".equals(target.path("os").asText()) &&
                     platform.equals("linux/" + target.path("architecture").asText()) &&
                     digest.matches("sha256:[0-9a-f]{64}")) {
-                    return List.of(new Candidate(repository("dotnet") + "@" + digest,
+                    result.add(new Candidate(repository("dotnet") + "@" + digest,
                             version,
                             Map.of("dotnet", version)));
+                    if (!allSeries) return result;
+                    break;
                 }
             }
         }
-        return List.of();
+        return result;
     }
 
     /** 在 GCC 构建镜像中使用已核验的 CMake 原生二进制，无需 Python 运行时。 */
@@ -393,7 +412,7 @@ public class TrustedToolImages {
     <T> T withAccess(Access access, Supplier<T> action) {
         lookup.set(new Lookup(access, new LinkedHashMap<>()));
         try {
-            return action.get();
+            return RegistryIndex.withDirectory(action);
         } finally {
             lookup.remove();
         }

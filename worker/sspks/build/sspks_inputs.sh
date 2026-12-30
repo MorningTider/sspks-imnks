@@ -78,6 +78,10 @@ prepare_step_inputs() {
         git init -q --template= "$job/source"
         git -C "$job/source" -c protocol.file.allow=always fetch --depth=1 --no-tags "file://$(resolve_worker_path "$checkout")" "$commit"
         git -C "$job/source" -c advice.detachedHead=false checkout --quiet --detach "$commit"
+        if [[ -n ${SPK_WORKER_DOCKERFILE_PLAN:-} ]]; then
+            "${SPK_HOST_PYTHON:-python3}" -I -B "$script_dir/sspks/build/sspks_dockerfile.py" \
+                "$job/source" "$SPK_WORKER_DOCKERFILE_PLAN" "${SPK_WORKER_DOCKERFILE_HASH:?}" || exit 2
+        fi
     elif [[ "$empty_source" != 1 && -n ${SPK_WORKER_VERIFIED_TREE:-} ]]; then
         if ! export_verified_tree "$checkout" "$SPK_WORKER_VERIFIED_TREE" "${SPK_WORKER_VERIFIED_MTIME:-}" "$job/source"; then
             echo "Git archive could not export the verified tree with its fixed timestamp." >&2

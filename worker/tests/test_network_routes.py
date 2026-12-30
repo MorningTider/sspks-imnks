@@ -1,13 +1,18 @@
 """Network policy tests use local fixtures and mocked transports only."""
 import os
+from pathlib import Path
 import subprocess
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
 from sspks.build.sspks_auto_dependencies import https_client
+from sspks.build.sspks_catalog import expanded_candidates
+from sspks.build.sspks_steps import check_pipeline_images
 from sspks.runtime.sspks_core import DependencyArchiveError
 from sspks.sources import sspks_images as images
+from sspks.sources import sspks_image_recovery as recovery
 from sspks.sources.sspks_resources import POLICY, approved_proxy
 
 PIN = "docker.io/library/sample@sha256:" + "a" * 64
@@ -81,3 +86,46 @@ class NetworkRouteTest(unittest.TestCase):
         run.side_effect = docker
         self.assertEqual({"actualImageId": IMAGE_ID}, images.prepare_image(PIN))
         self.assertEqual([["docker", "pull", "--platform", "linux/amd64", MIRROR]], pulled)
+
+    @patch.object(images.subprocess, "run")
+    def test_frozen_catalog_manual_download_and_preflight_recovery_use_same_route(self, run):
+        pinned = PIN.replace("sample", "python")
+        mirror = MIRROR.replace("sample", "python")
+        pulled = []
+
+        def docker(command, **options):
+            if command[1] == "pull":
+                pulled.append(command)
+                return subprocess.CompletedProcess(command, 0)
+            self.assertEqual(["docker", "image", "inspect"], command[:3])
+            found = bool(pulled and command[-1] in (mirror, IMAGE_ID))
+            return subprocess.CompletedProcess(command, int(not found), IMAGE_ID + " linux/amd64")
+
+        run.side_effect = docker
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(
+                os.environ, SPK_TOOLCHAIN_PUBLIC_ENABLED="true", SPK_CACHE_POOL="", SPK_BUILD_IMAGE_ARCHIVES="",
+                SPK_WORKER_RESOURCE_ROOT=tmp, SPK_BUILD_IMAGE_REGISTRIES="docker.io"):
+            deadline = time.monotonic() + 15
+            folder = Path(tmp)
+            messages = []
+            base = "sha256:" + "c" * 64
+            row = dict(tool="python", image=pinned, version="3.13.2", tag="3.13.2")
+            task = dict(environmentPlan=dict(enabled=True, baseImage=base,
+                                             catalog=dict(autoResolve=True, trialBuild=True, resolved=[row])))
+            step = dict(image=base, autoToolchain="script")
+            self.assertEqual([IMAGE_ID], list(expanded_candidates(
+                [], task, step, {"python": ["3.13"]}, {"python"}, {}, folder, deadline, messages.append)))
+            expected = [["docker", "pull", "--platform", "linux/amd64", mirror]]
+            self.assertEqual(expected, pulled)
+            pulled.clear()
+            self.assertTrue(recovery.download_candidate(pinned, IMAGE_ID, {}, folder, deadline, messages.append))
+            self.assertEqual(expected, pulled)
+            pulled.clear()
+            recovery.remember_origin(pinned, IMAGE_ID)
+            check_pipeline_images([IMAGE_ID], {}, folder, messages.append, deadline=deadline)
+            self.assertEqual(expected, pulled)
+            pulled.clear()
+            self.routes["imageMirror"] = "missing"
+            with self.assertRaises(subprocess.CalledProcessError):
+                check_pipeline_images([IMAGE_ID], {}, folder, messages.append, deadline=deadline)
+            self.assertFalse(pulled)

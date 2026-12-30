@@ -19,6 +19,7 @@ export interface LanguageDirectory {
             repository: string;
             executor: string;
             tools: string[];
+            required?: string[];
         }
     >;
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import LineListField from "./LineListField.vue";
 import type {
     AcceptancePolicy,
     AcceptanceModule,
@@ -53,18 +54,12 @@ function setPath(event: Event) {
     update({ healthPath: text(event) || undefined });
 }
 type ListField = "entrypoint" | "dataPaths" | "sqlitePaths";
-// Keep blank lines while typing without persisting them as arguments.
-const editingLines = ref<Partial<Record<ListField, string>>>({});
-function setLines(field: ListField, event: Event) {
-    editingLines.value[field] = (event.target as HTMLTextAreaElement).value;
-    const values = text(event)
+function setLines(field: ListField, value: string) {
+    const values = value
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
     update({ [field]: values.length ? values : undefined });
-}
-function finishLines(field: ListField) {
-    delete editingLines.value[field];
 }
 function toggleAi(event: Event) {
     const ai = checked(event);
@@ -299,48 +294,35 @@ const example = JSON.stringify(
                             placeholder="默认 1"
                             @input="setNumber('retries', $event)"
                     /></label>
-                    <label class="field"
-                        >持久化路径（每行一个）<textarea
-                            rows="2"
-                            placeholder="config"
-                            :value="
-                                editingLines.dataPaths ??
-                                draft.dataPaths?.join('\n')
-                            "
-                            @input="setLines('dataPaths', $event)"
-                            @blur="finishLines('dataPaths')"
-                        ></textarea>
-                    </label>
-                    <label class="field"
-                        >SQLite 路径（每行一个）<textarea
-                            rows="2"
-                            placeholder="data/main.db"
-                            :value="
-                                editingLines.sqlitePaths ??
-                                draft.sqlitePaths?.join('\n')
-                            "
-                            @input="setLines('sqlitePaths', $event)"
-                            @blur="finishLines('sqlitePaths')"
-                        ></textarea>
-                    </label>
                 </div>
-                <label class="field"
-                    >启动程序和参数（每行一项）
-                    <textarea
-                        rows="3"
-                        :placeholder="'bin/server\n--data\n{{data}}'"
-                        :value="
-                            editingLines.entrypoint ??
-                            draft.entrypoint?.join('\n')
-                        "
-                        @input="setLines('entrypoint', $event)"
-                        @blur="finishLines('entrypoint')"
-                    ></textarea>
-                </label>
+                <div class="grid paths">
+                    <LineListField
+                        label="持久化路径"
+                        placeholder="config"
+                        :model-value="draft.dataPaths?.join('\n') ?? ''"
+                        :max-rows="16"
+                        @update:model-value="setLines('dataPaths', $event)"
+                    />
+                    <LineListField
+                        label="SQLite 路径"
+                        placeholder="data/main.db"
+                        :model-value="draft.sqlitePaths?.join('\n') ?? ''"
+                        :max-rows="16"
+                        @update:model-value="setLines('sqlitePaths', $event)"
+                    />
+                </div>
+                <LineListField
+                    label="启动程序和参数"
+                    placeholder="例如 bin/server"
+                    :model-value="draft.entrypoint?.join('\n') ?? ''"
+                    :max-rows="24"
+                    @update:model-value="setLines('entrypoint', $event)"
+                />
                 <p>
-                    首行填写包内程序的相对路径。参数可用
+                    第一项填包内程序的相对路径，后续每个参数单独添加。例如先添加
+                    <code>--data</code>，再添加
                     <code v-text="'{{data}}'"></code>
-                    引用临时数据目录，留空使用自动识别结果。
+                    引用临时数据目录。全部留空时自动识别。
                 </p>
                 <div
                     v-for="(service, index) in draft.services"
@@ -590,6 +572,9 @@ const example = JSON.stringify(
     padding: 12px;
     border-radius: 8px;
     background: #f3f8f8;
+}
+.paths {
+    align-items: start;
 }
 .field {
     display: grid;

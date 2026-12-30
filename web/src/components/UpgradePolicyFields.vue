@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import DatabasePolicyFields from "./DatabasePolicyFields.vue";
+import LineListField from "./LineListField.vue";
 import type {
     DatabasePolicy,
     LifecycleRules,
@@ -44,10 +45,8 @@ function text(event: Event) {
     return (event.target as HTMLInputElement).value.trim();
 }
 
-function list(event: Event) {
-    return text(event)
-        .split(/[\s,，]+/)
-        .filter(Boolean);
+function list(value: string) {
+    return value.split(/[\s,，]+/).filter(Boolean);
 }
 
 function update(changes: Partial<UpgradePolicy>) {
@@ -106,8 +105,8 @@ function toggleFailureRecovery(event: Event) {
     });
 }
 
-function setPersistentPaths(event: Event) {
-    const persistentPaths = list(event);
+function setPersistentPaths(value: string) {
+    const persistentPaths = list(value);
     setLifecycle({
         persistentPaths,
         protectUninstall: persistentPaths.length
@@ -116,8 +115,8 @@ function setPersistentPaths(event: Event) {
     });
 }
 
-function setSnapshotPaths(event: Event) {
-    const paths = list(event);
+function setSnapshotPaths(value: string) {
+    const paths = list(value);
     if (
         !paths.length &&
         lifecycle.value.allowRestore &&
@@ -136,6 +135,18 @@ function setSnapshotPaths(event: Event) {
         return;
     }
     update({ paths });
+}
+
+function setOptionalPaths(value: string) {
+    setRules({ optionalPaths: list(value) });
+}
+
+function setCheckPorts(value: string) {
+    setRules({ checkPorts: list(value).map(Number) });
+}
+
+function setHealthStatuses(value: string) {
+    setRules({ healthStatuses: list(value).join(",") || undefined });
 }
 
 function setSpace(event: Event) {
@@ -177,8 +188,8 @@ function setVersion(event: Event) {
     });
 }
 
-function setConflicts(event: Event) {
-    const conflictPackages = list(event);
+function setConflicts(value: string) {
+    const conflictPackages = list(value);
     setRules({
         conflictPackages,
         migrationMarker: conflictPackages.length
@@ -202,6 +213,14 @@ function setBackupType(event: Event) {
 function editBackup(changes: Partial<ScriptBackup>) {
     if (backup.value)
         setRules({ scriptBackup: { ...backup.value, ...changes } });
+}
+
+function setRequiredEntries(value: string) {
+    editBackup({ requiredEntries: list(value) });
+}
+
+function setOptionalEntries(value: string) {
+    editBackup({ optionalEntries: list(value) });
 }
 
 async function loadPolicy(event: Event) {
@@ -259,7 +278,7 @@ function exportPolicy() {
             </button>
             <small v-if="importError" role="alert">{{ importError }}</small>
             <small
-                >至少配置一项规则。多项用逗号或换行分隔。保存和审批后用于后续组包。</small
+                >至少配置一项规则。点「＋」添加一项，点「−」移除。保存和审批后用于后续组包。</small
             >
             <details>
                 <summary>安装和升级前检查</summary>
@@ -283,18 +302,19 @@ function exportPolicy() {
                         @input="setMinimumVersion"
                     />
                 </label>
-                <label
-                    >必须空闲的 TCP 端口<input
-                        :value="rules.checkPorts?.join(', ')"
-                        @change="
-                            setRules({ checkPorts: list($event).map(Number) })
-                        "
-                /></label>
-                <label
-                    >冲突套件 ID<input
-                        :value="rules.conflictPackages?.join(', ')"
-                        @change="setConflicts"
-                /></label>
+                <LineListField
+                    label="必须空闲的 TCP 端口"
+                    placeholder="例如 8080"
+                    :model-value="rules.checkPorts?.join('\n') ?? ''"
+                    :max-rows="32"
+                    @change="setCheckPorts"
+                />
+                <LineListField
+                    label="冲突套件 ID"
+                    :model-value="rules.conflictPackages?.join('\n') ?? ''"
+                    :max-rows="32"
+                    @change="setConflicts"
+                />
                 <label v-if="rules.conflictPackages?.length"
                     >迁移完成标记（可选）<input
                         :value="rules.migrationMarker"
@@ -310,15 +330,13 @@ function exportPolicy() {
             </details>
             <details>
                 <summary>持久化目录与卸载保护</summary>
-                <label
-                    >持久化目录
-                    <textarea
-                        rows="2"
-                        placeholder="相对于套件数据目录，每行一个"
-                        :value="lifecycle.persistentPaths?.join('\n')"
-                        @change="setPersistentPaths"
-                    />
-                </label>
+                <LineListField
+                    label="持久化目录"
+                    placeholder="相对于套件数据目录"
+                    :model-value="lifecycle.persistentPaths?.join('\n') ?? ''"
+                    :max-rows="32"
+                    @change="setPersistentPaths"
+                />
                 <small
                     >首次安装时创建缺失的目录。升级前后要求目录存在且可读写，禁止通配符、链接和挂载点。需要备份时请在下方单独填写路径。</small
                 >
@@ -336,22 +354,23 @@ function exportPolicy() {
                     <span>持久化目录中仍有数据时阻止卸载</span>
                 </label>
             </details>
-            <label
-                >升级前备份的必选路径<textarea
-                    rows="2"
-                    :value="policy.paths.join('\n')"
-                    placeholder="相对于套件数据目录，每行一个"
-                    @change="setSnapshotPaths"
-                />
-            </label>
-            <label
-                >可选路径<input
-                    :value="rules.optionalPaths?.join(', ')"
-                    placeholder="不存在时跳过"
-                    @change="setRules({ optionalPaths: list($event) })"
-            /></label>
+            <LineListField
+                label="升级前备份的必选路径"
+                :model-value="policy.paths.join('\n')"
+                :max-rows="32"
+                placeholder="相对于套件数据目录"
+                @change="setSnapshotPaths"
+            />
+            <LineListField
+                label="可选路径"
+                :model-value="rules.optionalPaths?.join('\n') ?? ''"
+                :max-rows="32"
+                placeholder="不存在时跳过"
+                @change="setOptionalPaths"
+            />
             <small
-                >路径可填文件、目录或末级通配符。必选路径缺失时停止升级。只做预检或管理原脚本副本时可留空。</small
+                >必选和可选路径合计最多 32
+                项，可填文件、目录或末级通配符。必选路径缺失时停止升级。只做预检或管理原脚本副本时可留空。</small
             >
             <label class="switch-line">
                 <input
@@ -453,21 +472,19 @@ function exportPolicy() {
                                 "
                         /></label>
                     </template>
-                    <label
-                        >副本必含的顶层文件或目录<input
-                            required
-                            :value="backup.requiredEntries?.join(', ')"
-                            @change="
-                                editBackup({ requiredEntries: list($event) })
-                            "
-                    /></label>
-                    <label
-                        >允许的额外顶层项<input
-                            :value="backup.optionalEntries?.join(', ')"
-                            @change="
-                                editBackup({ optionalEntries: list($event) })
-                            "
-                    /></label>
+                    <LineListField
+                        label="副本必含的顶层文件或目录"
+                        required
+                        :model-value="backup.requiredEntries?.join('\n') ?? ''"
+                        :max-rows="32"
+                        @change="setRequiredEntries"
+                    />
+                    <LineListField
+                        label="允许的额外顶层项"
+                        :model-value="backup.optionalEntries?.join('\n') ?? ''"
+                        :max-rows="32"
+                        @change="setOptionalEntries"
+                    />
                     <small
                         >只清理由原 preupgrade
                         脚本在本次升级中生成且内容符合声明的副本。</small
@@ -542,17 +559,15 @@ function exportPolicy() {
                             :value="policy.healthPath"
                             @input="update({ healthPath: text($event) })"
                     /></label>
-                    <label
-                        >接受的 HTTP 状态码<input
-                            placeholder="200-299"
-                            :value="rules.healthStatuses"
-                            @change="
-                                setRules({
-                                    healthStatuses:
-                                        list($event).join(',') || undefined,
-                                })
-                            "
-                    /></label>
+                    <LineListField
+                        label="接受的 HTTP 状态码"
+                        placeholder="200-299"
+                        :model-value="
+                            list(rules.healthStatuses ?? '').join('\n')
+                        "
+                        :max-rows="32"
+                        @change="setHealthStatuses"
+                    />
                     <label
                         >版本字段（可选）<input
                             :value="rules.versionField"
@@ -647,8 +662,7 @@ function exportPolicy() {
     min-width: 0;
 }
 .upgrade-policy input:not([type="checkbox"]),
-.upgrade-policy select,
-.upgrade-policy textarea {
+.upgrade-policy select {
     width: 100%;
     min-width: 0;
     box-sizing: border-box;

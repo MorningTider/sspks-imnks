@@ -104,6 +104,13 @@ const cacheStates = {
 function openSources() {
     selectPanel("dependencySources");
 }
+function openPresets() {
+    selectPanel("presets");
+}
+function openRulePreview(name: string) {
+    template.value = name;
+    selectPanel("catalog");
+}
 const result = ref<ToolchainResolution>();
 const tools = computed(() => templateTools(template.value));
 const locks = computed(() => {
@@ -162,24 +169,27 @@ watch([template, platform, constraints], resetPreview, {
     flush: "sync",
 });
 
+let catalogRevision = 0;
 async function load() {
-    if (loading.value || matching.value) return;
+    const revision = ++catalogRevision;
+    resetPreview();
     loading.value = true;
-    error.value = previewError.value = "";
-    result.value = undefined;
+    error.value = "";
     try {
         const value = await readToolchains();
+        if (revision !== catalogRevision) return;
         if (!value) throw new Error("未取得可用工具目录。");
         overview.value = value;
         if (!value.templates.includes(template.value)) template.value = "";
     } catch (failure) {
+        if (revision !== catalogRevision) return;
         overview.value = undefined;
         error.value =
             failure instanceof Error
                 ? failure.message
                 : "无法读取工具目录，请重试。";
     } finally {
-        loading.value = false;
+        if (revision === catalogRevision) loading.value = false;
     }
 }
 
@@ -297,6 +307,8 @@ onMounted(load);
         <LanguageRulesPanel
             v-else-if="activePanel === 'languageRules'"
             @saved="load"
+            @presets="openPresets"
+            @preview="openRulePreview"
         />
         <BuildDependencyArchivesPanel
             v-else-if="activePanel === 'dependencies'"

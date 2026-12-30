@@ -7,6 +7,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.TrustedToolImages.Candidate;
 import jakarta.annotation.Resource;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.Proxy;
@@ -15,12 +16,18 @@ import java.net.URI;
 import java.net.UnknownHostException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLException;
@@ -43,7 +50,18 @@ public class RegistryIndex {
     record Tag(String name, Map<String, String> versions) {}
 
     // 目录、令牌、配置文件和镜像层下载共用同一出口约束。
-    record Transport(Proxy proxy, boolean managed) {}
+    record Transport(Proxy proxy, boolean managed, long deadline) {
+        Transport(Proxy proxy, boolean managed) {
+            this(proxy, managed, 0);
+        }
+
+        int timeout(int maximum) {
+            if (deadline == 0) return maximum;
+            long left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            if (left <= 0 || Thread.currentThread().isInterrupted()) throw new BuildException(BuildErrorCode.TOOLCHAIN_TIMEOUT);
+            return (int) Math.min(maximum, left);
+        }
+    }
 
     record Result(boolean tags,
         boolean architecture,
@@ -78,6 +96,10 @@ public class RegistryIndex {
         }
 
         byte[] get(String resource, boolean sample) {
+            return ok(read(resource, sample));
+        }
+
+        Reply read(String resource, boolean sample) {
             String url = path + resource;
             Reply reply = request(url, token, transport, sample);
             if (reply.status() == 401 && token == null) {
@@ -109,8 +131,158 @@ public class RegistryIndex {
                     !next.startsWith("https://" + downloadHost + "/")) throw TrustedToolImages.rejected(307);
                 reply = request(next, null, transport, sample);
             }
-            return ok(reply);
+            return reply;
         }
+    }
+
+    private JsonNode listing(Session session) {
+        JsonNode listing = json(session.get("tags/list"));
+        if (!session.repository.equals(listing.path("name").asText()) ||
+            !listing.path("tags").isArray() ||
+            listing.path("tags").isEmpty()) throw invalid();
+        return listing;
+    }
+
+    private Stream<Tag> tags(JsonNode listing,
+        String template,
+        List<ToolRequirement> rules) {
+        String primary = TrustedToolImages.tool(template);
+        return StreamSupport.stream(listing.get("tags").spliterator(), false)
+            .filter(JsonNode::isTextual)
+            .map(JsonNode::asText)
+            .map(name ->
+                new Tag(name, TrustedToolImages.tagVersions(template, name)))
+            .filter(t ->
+                    t.versions() != null &&
+                    rules
+                        .stream()
+                        .allMatch(r ->
+                                !t.versions().containsKey(r.tool()) ||
+                                ToolVersions.matches(t.versions().get(r.tool()),
+                                    r.constraint())))
+            .sorted(Comparator.comparing((Tag t) -> t.versions().get(primary),
+                    ToolVersions::compare)
+                    .reversed()
+                    .thenComparingInt(t -> t.name().length())
+                    .thenComparing(Tag::name));
+    }
+
+    private record Query(MirrorCatalog.Endpoint endpoint,
+        String template,
+        List<ToolRequirement> rules,
+        Proxy proxy) {}
+
+    private static final ThreadLocal<
+        Map<Query, Map<String, List<Candidate>>>
+    > DIRECTORY = new ThreadLocal<>();
+
+    /** 两个架构共用本次查询结果，退出即清空。仓库令牌只保留在单次读取会话中。 */
+    static <T> T withDirectory(Supplier<T> action) {
+        DIRECTORY.set(new HashMap<>());
+        try {
+            return action.get();
+        } finally {
+            DIRECTORY.remove();
+        }
+    }
+
+    List<Candidate> directory(MirrorCatalog.Endpoint endpoint,
+        String template,
+        String platform,
+        List<ToolRequirement> rules,
+        Proxy proxy) {
+        Query query = new Query(endpoint, template, List.copyOf(rules), proxy);
+        Map<Query, Map<String, List<Candidate>>> batch = DIRECTORY.get();
+        Map<String, List<Candidate>> rows =
+            batch == null
+                ? scan(query)
+                : batch.computeIfAbsent(query, this::scan);
+        return List.copyOf(rows.getOrDefault(platform, List.of()));
+    }
+
+    // 先给不同版本系列保留名额，再填充同系列的发行变体。每个变体只保留满足约束的最新补丁。
+    private static List<Tag> samples(String primary, List<Tag> sorted) {
+        Map<String, Map<String, Tag>> series = new LinkedHashMap<>();
+        for (Tag tag : sorted) {
+            String version = tag.versions().get(primary);
+            String key = switch (primary) {
+                case "node", "gcc" -> version.split("[.]")[0];
+                default -> version.replaceFirst("^([0-9]+[.][0-9]+)[.].*",
+                    "$1");
+            };
+            if (series.size() == ("node".equals(primary) ? 6 : 4) &&
+                !series.containsKey(key)) break;
+            series
+                .computeIfAbsent(key, k -> new LinkedHashMap<>())
+                .putIfAbsent(tag.name().substring(version.length()), tag);
+        }
+        List<Tag> selected = new ArrayList<>();
+        for (Map<String, Tag> group : series.values())
+            selected.add(group.values().iterator().next());
+        for (int round = 1; selected.size() < 24; round++) {
+            int before = selected.size();
+            for (Map<String, Tag> group : series.values()) {
+                if (selected.size() == 24) break;
+                group
+                    .values()
+                    .stream()
+                    .skip(round)
+                    .findFirst()
+                    .ifPresent(selected::add);
+            }
+            if (before == selected.size()) break;
+        }
+        return sorted.stream().filter(selected::contains).toList();
+    }
+
+    /** 后台同步仅读取标签和 OCI 索引。预览和站点探测仍由 check 核验子清单、配置等内容。 */
+    private Map<String, List<Candidate>> scan(Query query) {
+        String image = TrustedToolImages.repository(query.template());
+        if (image == null || !image.startsWith("docker.io/")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
+        MirrorCatalog.Endpoint endpoint = query.endpoint();
+        Transport transport = new Transport(query.proxy(),
+            endpoint.managed(),
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+        Session session = new Session(endpoint.host(),
+            image.substring("docker.io/".length()),
+            transport,
+            endpoint.cdn());
+        List<Tag> sorted = tags(listing(session),
+            query.template(),
+            query.rules())
+            .distinct()
+            .toList();
+        Map<String, List<Candidate>> results = new HashMap<>();
+        for (Tag tag : samples(TrustedToolImages.tool(query.template()),
+            sorted)) {
+            Reply reply = session.read("manifests/" + tag.name(), false);
+            if (reply.status() == 404 || reply.status() == 410) continue;
+            JsonNode index = json(ok(reply));
+            if (index.path("schemaVersion").asInt() != 2) throw invalid();
+            // 旧的单平台清单不提供可核对架构的子描述符。
+            if (!index.has("manifests") && index.path("layers").isArray()) continue;
+            if (!index.path("manifests").isArray()) throw invalid();
+            Map<String, String> platforms = new HashMap<>();
+            for (JsonNode child : index.get("manifests")) {
+                JsonNode target = child.path("platform");
+                String arch = target.path("architecture").asText();
+                if (!"linux".equals(target.path("os").asText()) ||
+                    !("amd64".equals(arch) || "arm64".equals(arch))) continue;
+                String variant = target.path("variant").asText("");
+                if (!variant.isEmpty() &&
+                    !("arm64".equals(arch) && "v8".equals(variant))) continue;
+                String digest = descriptor(child);
+                String old = platforms.putIfAbsent("linux/" + arch, digest);
+                if (old != null && !old.equals(digest)) throw invalid();
+            }
+            platforms.forEach((platform, digest) ->
+                results
+                    .computeIfAbsent(platform, k -> new ArrayList<>())
+                    .add(new Candidate(image + "@" + digest,
+                            tag.name(),
+                            tag.versions())));
+        }
+        return results;
     }
 
     Result check(String host,
@@ -161,33 +333,9 @@ public class RegistryIndex {
             if (image == null || !image.startsWith("docker.io/")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
             String repo = image.substring("docker.io/".length());
             Session session = new Session(host, repo, transport, downloadHost);
-            JsonNode listing = json(session.get("tags/list"));
-            if (!repo.equals(listing.path("name").asText()) ||
-                !listing.path("tags").isArray() ||
-                listing.path("tags").isEmpty()) throw invalid();
+            JsonNode listing = listing(session);
             tags = true;
-            String primary = TrustedToolImages.tool(template);
-            List<Tag> sorted = StreamSupport.stream(listing.get("tags").spliterator(),
-                false)
-                .filter(JsonNode::isTextual)
-                .map(JsonNode::asText)
-                .map(name ->
-                    new Tag(name, TrustedToolImages.tagVersions(template, name)))
-                .filter(t ->
-                        t.versions() != null &&
-                        rules
-                            .stream()
-                            .allMatch(r ->
-                                    !t.versions().containsKey(r.tool()) ||
-                                    ToolVersions.matches(t.versions().get(r.tool()),
-                                        r.constraint())))
-                .sorted(Comparator.comparing((Tag t) -> t.versions().get(primary),
-                        ToolVersions::compare)
-                        .reversed()
-                        .thenComparingInt(t -> t.name().length())
-                        .thenComparing(Tag::name))
-                .limit(5)
-                .toList();
+            List<Tag> sorted = tags(listing, template, rules).limit(5).toList();
             for (Tag tag : sorted) {
                 JsonNode index = json(session.get("manifests/" + tag.name()));
                 if (index.path("schemaVersion").asInt() != 2 ||
@@ -306,9 +454,25 @@ public class RegistryIndex {
         return fetch(url, token, transport, sample);
     }
 
+    // 读取超时只约束一次阻塞，目录还要限制持续小块返回的总时长。
+    private byte[] readResponse(InputStream input,
+        Transport transport) throws IOException {
+        if (transport.deadline() == 0) return input.readNBytes(LIMIT + 1);
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        byte[] chunk = new byte[16384];
+        int size;
+        while ((size = input.read(chunk)) != -1) {
+            transport.timeout(8000);
+            if (body.size() + size > LIMIT) throw invalid();
+            body.write(chunk, 0, size);
+        }
+        return body.toByteArray();
+    }
+
     Reply fetch(String url, String token, Transport transport, boolean sample) {
         HttpsURLConnection connection = null;
         try {
+            transport.timeout(5000);
             URI target = URI.create(url);
             connection = transport.managed()
                 ? PublicMirrorSockets.openToolchain(target, transport.proxy())
@@ -316,8 +480,8 @@ public class RegistryIndex {
                       .toURL()
                       .openConnection(transport.proxy());
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(8000);
+            connection.setConnectTimeout(transport.timeout(5000));
+            connection.setReadTimeout(transport.timeout(8000));
             connection.setRequestProperty("Accept",
                 sample ? "application/octet-stream" : MEDIA);
             if (sample) connection.setRequestProperty("Range",
@@ -339,7 +503,7 @@ public class RegistryIndex {
                 null);
             if (connection.getContentLengthLong() > LIMIT) throw invalid();
             try (InputStream input = connection.getInputStream()) {
-                byte[] body = input.readNBytes(LIMIT + 1);
+                byte[] body = readResponse(input, transport);
                 if (body.length > LIMIT) throw invalid();
                 return new Reply(200, null, null, body);
             }

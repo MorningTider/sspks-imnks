@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref } from "vue";
+import {
+    computed,
+    nextTick,
+    onMounted,
+    onBeforeUnmount,
+    watch,
+    ref,
+} from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
+import TerminalTools from "../components/TerminalTools.vue";
+import { terminalInputLimit } from "../utils/terminalPaste";
 import { listDevices } from "../api/devices";
 import { myDevices } from "../api/memberSpace";
 import { terminalTargets, watchAccess } from "../utils/memberSpace";
@@ -11,11 +20,11 @@ import {
     openTerminal,
     exchangeTerminal,
     closeTerminal,
+    prepareTerminalClose,
     type TerminalTarget,
 } from "../api/deviceTerminal";
 
 const props = defineProps<{ initialDeviceId: string; member?: boolean }>();
-const emit = defineEmits<{ back: [] }>();
 const scope = props.member ? "member" : "admin";
 // 组件按设备 ID 重建，登录、交互与断开始终指向打开时的设备。
 const deviceId = props.initialDeviceId;
@@ -29,9 +38,9 @@ const blocked = computed(() => {
         return device.environment === "TEST" && device.fingerprint
             ? ""
             : "当前设备未获测试机命令行授权。";
-    if (!device.enabled) return "设备已停用，请关闭窗口并在设备详情中启用。";
+    if (!device.enabled) return "设备已停用，请返回工作台，在设备详情中启用。";
     if (!device.credentialConfigured || !device.username)
-        return "尚未配置 SSH 连接，请关闭窗口并编辑设备账号和凭证。";
+        return "尚未配置 SSH 连接，请返回工作台，编辑设备账号和凭证。";
     if (!device.fingerprint)
         return "尚未信任 SSH 主机指纹，请在设备详情中检测主机并核对指纹。";
     return "";
@@ -40,6 +49,8 @@ const production = computed(() => selected.value?.environment === "PRODUCTION");
 const confirmed = ref("");
 const password = ref("");
 const connecting = ref(false);
+const closing = ref(false);
+const exiting = ref(false);
 const needsAddress = computed(
     () => production.value && confirmed.value !== selected.value?.host,
 );
@@ -60,9 +71,11 @@ const connected = computed(() => !!sessionId.value);
 const sessionId = ref("");
 const host = ref("");
 const error = ref("");
-const dialog = ref<HTMLDialogElement>();
+const panel = ref<HTMLElement>();
+const canFullscreen = ref(false);
+const fullscreen = ref(false);
 const passwordInput = ref<HTMLInputElement>();
-const maximized = ref(false);
+
 const endpoint = computed(() => {
     const device = selected.value;
     if (!device) return "";
@@ -74,19 +87,22 @@ const endpoint = computed(() => {
             : address;
     return user + destination + ":" + device.port;
 });
+const tools = ref<InstanceType<typeof TerminalTools>>();
 const output = ref<HTMLElement>();
 let fit: FitAddon | undefined;
 let terminal: Terminal | undefined;
 let observer: ResizeObserver | undefined;
 let timer: number | undefined;
 let pending = "";
+let closeOnLeave: Awaited<ReturnType<typeof prepareTerminalClose>> | undefined;
 let disposed = false;
 let transferring = false;
 function message(e: unknown) {
     return e instanceof Error ? e.message : "SSH 连接出现错误";
 }
 async function reload() {
-    if (connecting.value || connected.value) return;
+    if (disposed || exiting.value || connecting.value || connected.value)
+        return;
     connecting.value = true;
     reset();
     selected.value = undefined;
@@ -108,10 +124,11 @@ async function reload() {
 function reset() {
     clearTimeout(timer);
     observer?.disconnect();
+    tools.value?.detach();
     terminal?.dispose();
     observer = undefined;
     fit = undefined;
-    maximized.value = false;
+    closeOnLeave = undefined;
     terminal = undefined;
     transferring = false;
     pending = "";
@@ -122,17 +139,43 @@ function reset() {
 }
 async function disconnect() {
     const id = sessionId.value;
+    const close = closeOnLeave;
     reset();
     if (!id) return;
+    closing.value = true;
     try {
-        await closeTerminal(deviceId, id, scope);
+        if (close) await close();
+        else await closeTerminal(deviceId, id, scope);
     } catch (e) {
-        if (props.member && authorizationDenied(e)) selected.value = undefined;
+        if (authorizationDenied(e)) selected.value = undefined;
         error.value = message(e);
+    } finally {
+        closing.value = false;
     }
 }
+function closeTab() {
+    window.close();
+    // 直接打开链接或浏览器禁止关页时，替换终端地址，避免后退又回到授权表单。
+    if (!window.closed) window.location.replace("./#admin");
+}
+async function endConnection(remoteEnded = false) {
+    if (!connected.value) return;
+    exiting.value = true;
+    selected.value = undefined;
+    error.value = "";
+    // 远端正常退出时服务端已结束会话，无需再次发送关闭请求。
+    if (remoteEnded) reset();
+    else await disconnect();
+    if (!disposed && !error.value) closeTab();
+}
 async function checkAccess() {
-    if (!props.member || connected.value || connecting.value || disposed)
+    if (
+        !props.member ||
+        connected.value ||
+        connecting.value ||
+        exiting.value ||
+        disposed
+    )
         return;
     const current = selected.value;
     try {
@@ -158,7 +201,13 @@ async function checkAccess() {
             error.value = "设备授权或连接信息已变化，请重新选择测试机。";
         }
     } catch (e) {
-        if (authorizationDenied(e) && !connected.value && !connecting.value) {
+        if (
+            authorizationDenied(e) &&
+            !connected.value &&
+            !connecting.value &&
+            !exiting.value &&
+            !disposed
+        ) {
             reset();
             selected.value = undefined;
             error.value = message(e);
@@ -168,7 +217,7 @@ async function checkAccess() {
 if (props.member) watchAccess(checkAccess);
 function enqueue(input: string) {
     if (!sessionId.value) return;
-    if (pending.length + input.length > 65536) {
+    if (pending.length + input.length > terminalInputLimit) {
         error.value = "输入内容过长，已忽略本次输入。";
         return;
     }
@@ -176,6 +225,15 @@ function enqueue(input: string) {
     if (!transferring) {
         clearTimeout(timer);
         void transfer();
+    }
+}
+// 在 xterm 处理右击前保留选区。普通左键继续用于选择文本。
+function guardRightClick(event: MouseEvent) {
+    if (
+        event.button === 2 ||
+        (event.button === 0 && event.ctrlKey && /Mac/.test(navigator.platform))
+    ) {
+        event.stopPropagation();
     }
 }
 function interrupt() {
@@ -203,9 +261,7 @@ async function transfer() {
         if (id !== sessionId.value) return;
         if (!chunk) throw new Error("终端会话已结束");
         if (chunk.ended) {
-            // 远端已结束会话，清除终端，不再调用关闭接口。
-            reset();
-            back();
+            await endConnection(true);
             return;
         }
         if (chunk.output)
@@ -216,7 +272,7 @@ async function transfer() {
     } catch (e) {
         if (id !== sessionId.value) return;
         // 服务端撤权时可能已销毁会话。重新读取授权后才能再次选择目标。
-        if (props.member) selected.value = undefined;
+        if (props.member || authorizationDenied(e)) selected.value = undefined;
         error.value = message(e);
         await disconnect();
     } finally {
@@ -226,9 +282,11 @@ async function transfer() {
 async function connect() {
     const device = selected.value;
     if (
+        disposed ||
         !device ||
         blocked.value ||
         !password.value ||
+        closing.value ||
         connecting.value ||
         connected.value
     )
@@ -249,8 +307,15 @@ async function connect() {
         }
         host.value = connection.host;
         sessionId.value = connection.id;
+        const close = await prepareTerminalClose(
+            deviceId,
+            connection.id,
+            scope,
+        );
+        if (disposed || sessionId.value !== connection.id) return;
+        closeOnLeave = close;
         await nextTick();
-        if (disposed) return;
+        if (disposed || sessionId.value !== connection.id) return;
         if (!output.value) throw new Error("无法打开终端窗口，请重试。");
         terminal = new Terminal({
             cursorBlink: true,
@@ -259,6 +324,8 @@ async function connect() {
                 background: "#090e13",
                 foreground: "#e4ebef",
                 cursor: "#76ddc8",
+                selectionBackground: "#27655f",
+                selectionInactiveBackground: "#274550",
             },
             fontSize: 14,
             allowProposedApi: false,
@@ -269,6 +336,7 @@ async function connect() {
         fit.fit();
         observer = new ResizeObserver(fitTerminal);
         observer.observe(output.value);
+        tools.value?.attach(terminal);
         terminal.onData(enqueue);
         terminal.focus();
         void transfer();
@@ -285,208 +353,234 @@ async function connect() {
 function fitTerminal() {
     if (output.value?.clientWidth && output.value.clientHeight) fit?.fit();
 }
-async function toggleMaximize() {
-    if (!connected.value) return;
-    maximized.value = !maximized.value;
-    await nextTick();
+function syncFullscreen() {
+    fullscreen.value = !!document.fullscreenElement;
     fitTerminal();
-    terminal?.focus();
+    if (
+        !panel.value?.querySelector(
+            'dialog[open], [role="search"]:focus-within',
+        )
+    )
+        terminal?.focus();
 }
-function cancel() {
-    // 活动终端中的 Esc 由 SSH 应用接收，禁止浏览器同时关闭对话框。
-    if (!connected.value) back();
+async function toggleFullscreen() {
+    if (!connected.value) return;
+    try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await panel.value?.requestFullscreen();
+    } catch {
+        error.value = "当前浏览器无法切换全屏，终端连接不受影响。";
+    }
 }
-function back() {
+function leavePage() {
     if (disposed) return;
     disposed = true;
     void disconnect();
-    dialog.value?.close();
-    emit("back");
+}
+function restorePage(event: PageTransitionEvent) {
+    // 浏览器从前进后退缓存恢复时，重新核对工作台身份和设备权限。
+    if (event.persisted) window.location.reload();
+}
+let originalTitle = "";
+function updateTitle() {
+    if (exiting.value) {
+        document.title = "SSH 终端";
+        return;
+    }
+    const name = selected.value?.name;
+    document.title =
+        (name ? name + " · " : "") +
+        (connected.value ? "SSH 终端" : "登录命令行");
 }
 onMounted(() => {
-    dialog.value?.showModal();
-    window.addEventListener("pagehide", back);
+    originalTitle = document.title;
+    watch([selected, connected, exiting], updateTitle, { immediate: true });
+    canFullscreen.value = !!document.fullscreenEnabled;
+    document.addEventListener("fullscreenchange", syncFullscreen);
+    window.addEventListener("pagehide", leavePage);
+    window.addEventListener("pageshow", restorePage);
     void reload();
 });
 onBeforeUnmount(() => {
-    disposed = true;
-    window.removeEventListener("pagehide", back);
-    void disconnect();
-    dialog.value?.close();
+    document.removeEventListener("fullscreenchange", syncFullscreen);
+    window.removeEventListener("pagehide", leavePage);
+    window.removeEventListener("pageshow", restorePage);
+    document.title = originalTitle;
+    leavePage();
 });
 </script>
 <template>
-    <dialog
-        ref="dialog"
-        class="shell-page"
-        :class="{ connected, maximized }"
-        aria-labelledby="terminal-title"
-        @cancel.prevent="cancel"
-    >
-        <header class="shell-bar">
-            <svg viewBox="0 0 24 24" aria-hidden="true" class="symbol">
-                <rect x="2" y="4" width="20" height="16" rx="3" />
-                <path d="m7 9 3 3-3 3m6 0h4" />
-            </svg>
-            <h2 id="terminal-title">
-                {{ connected ? "SSH 终端" : "登录命令行" }}
-            </h2>
-            <span v-if="connected" role="status" class="online">已连接</span>
-            <div class="toolbar">
-                <template v-if="connected">
-                    <button class="secondary" type="button" @click="interrupt">
-                        中断 Ctrl+C
-                    </button>
-                    <button
-                        class="secondary disconnect"
-                        type="button"
-                        @click="back"
-                    >
-                        断开连接
-                    </button>
-                    <button
-                        class="secondary icon"
-                        type="button"
-                        :aria-label="maximized ? '还原' : '最大化'"
-                        :title="maximized ? '还原' : '最大化'"
-                        @click="toggleMaximize"
-                    >
-                        <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <template v-if="maximized">
-                                <path d="M8 7V4h12v12h-3" />
-                                <rect
-                                    x="4"
-                                    y="8"
-                                    width="12"
-                                    height="12"
-                                    rx="1"
-                                />
-                            </template>
-                            <rect
-                                v-else
-                                x="4"
-                                y="4"
-                                width="16"
-                                height="16"
-                                rx="1"
-                            />
-                        </svg>
-                    </button>
-                </template>
-                <button
-                    type="button"
-                    class="secondary icon close"
-                    aria-label="关闭"
-                    :title="connected ? '断开并关闭' : '关闭'"
-                    @click="back"
-                >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="m5 5 14 14M19 5 5 19" />
-                    </svg>
-                </button>
-            </div>
-        </header>
-        <div class="target" v-if="selected">
-            <span class="environment" :class="{ production }">{{
-                production ? "生产" : "测试"
-            }}</span>
-            <strong>{{ selected.name }}</strong>
-            <code>{{ endpoint }}</code>
-        </div>
-        <p role="alert" v-if="error" class="error">{{ error }}</p>
-        <template v-if="connected">
-            <div ref="output" class="console" aria-label="SSH 终端"></div>
-            <footer>
-                <span
-                    >点击终端，输入 <code>pwd</code> 并回车查看当前目录，输入
-                    <code>exit</code> 并回车退出。</span
-                >
-                <span>离开页面或 10 分钟无输入将断开</span>
-            </footer>
-        </template>
-        <div v-else class="login-panel">
-            <p v-if="connecting && !selected" role="status">正在核对设备…</p>
-            <template v-else-if="!selected || blocked">
-                <p v-if="selected" role="status">{{ blocked }}</p>
-                <p v-else-if="!error">
-                    {{
-                        member
-                            ? "该测试机已移除或未获命令行授权，请返回我的设备。"
-                            : "该设备已移除或不可用，请返回服务器列表。"
-                    }}
-                </p>
-                <button type="button" class="secondary" @click="reload">
-                    重新核对设备
+    <div class="admin-shell terminal-tab" :class="{ active: connected }">
+        <section v-if="exiting" class="shell-page exit-panel">
+            <template v-if="error">
+                <p role="alert">无法确认 SSH 会话是否已结束。{{ error }}</p>
+                <button type="button" class="secondary" @click="closeTab">
+                    关闭标签页
                 </button>
             </template>
-            <form v-else @submit.prevent="connect">
-                <p class="fingerprint">
-                    SSH 指纹 <code>{{ selected.fingerprint }}</code>
-                </p>
-                <p>命令以该 SSH 账号的权限在群晖上执行，可能修改系统。</p>
-                <label
-                    >{{ member ? "本人工作台密码" : "当前工作台管理员密码" }}
-                    <input
-                        ref="passwordInput"
-                        required
-                        type="password"
-                        autocomplete="current-password"
-                        placeholder="SSPKS 登录密码"
-                        aria-describedby="terminal-authorization"
-                        v-model="password"
-                        :disabled="connecting"
-                    />
-                </label>
-                <label v-if="production"
-                    >输入 {{ selected.host }} 授权本次生产操作
-                    <input
-                        required
-                        v-model.trim="confirmed"
-                        autocomplete="off"
-                        autocapitalize="none"
-                        spellcheck="false"
-                        placeholder="仅填写主机地址，不带端口"
-                        aria-describedby="terminal-authorization"
-                        :aria-invalid="hostMismatch || undefined"
-                        :disabled="connecting"
-                    />
-                </label>
-                <p
-                    id="terminal-authorization"
-                    :class="{ mismatch: hostMismatch }"
-                    role="status"
+            <p v-else role="status">正在退出 SSH 终端…</p>
+        </section>
+        <section
+            v-else
+            ref="panel"
+            :key="connected ? 'console' : 'login'"
+            class="shell-page"
+            :class="{ connected }"
+            aria-labelledby="terminal-title"
+        >
+            <header class="shell-bar">
+                <svg viewBox="0 0 24 24" aria-hidden="true" class="symbol">
+                    <rect x="2" y="4" width="20" height="16" rx="3" />
+                    <path d="m7 9 3 3-3 3m6 0h4" />
+                </svg>
+                <h2 id="terminal-title">
+                    {{ connected ? "SSH 终端" : "登录命令行" }}
+                </h2>
+                <span v-if="connected" role="status" class="online"
+                    >已连接</span
                 >
-                    {{ authorizationHint }}
+                <TerminalTools
+                    v-if="connected"
+                    ref="tools"
+                    :target="selected?.name || endpoint"
+                    :can-fullscreen="canFullscreen"
+                    :fullscreen="fullscreen"
+                    @interrupt="interrupt"
+                    @fullscreen="toggleFullscreen"
+                    @disconnect="endConnection()"
+                    @fit="fitTerminal"
+                />
+            </header>
+            <div class="target" v-if="selected">
+                <span class="environment" :class="{ production }">{{
+                    production ? "生产" : "测试"
+                }}</span>
+                <strong>{{ selected.name }}</strong>
+                <code>{{ endpoint }}</code>
+            </div>
+            <p role="alert" v-if="error" class="error">{{ error }}</p>
+            <template v-if="connected">
+                <div
+                    ref="output"
+                    class="console"
+                    aria-label="SSH 终端"
+                    @contextmenu.capture.prevent.stop="
+                        tools?.contextMenu($event)
+                    "
+                    @mousedown.capture="guardRightClick"
+                    @mouseup.capture="guardRightClick"
+                    @paste.capture.prevent.stop="tools?.nativePaste($event)"
+                    @keydown.capture="tools?.shortcut($event)"
+                ></div>
+                <footer>
+                    <span
+                        >右键可复制、粘贴或查找。输入
+                        <code>pwd</code> 查看当前目录，<code>exit</code>
+                        退出。</span
+                    >
+                    <span
+                        >切换标签页可继续操作工作台。关闭或刷新本页，或 10
+                        分钟无输入，连接将断开。</span
+                    >
+                </footer>
+            </template>
+            <div v-else-if="closing" class="login-panel">
+                <p role="status">正在断开 SSH 连接…</p>
+            </div>
+            <div v-else class="login-panel">
+                <p v-if="connecting && !selected" role="status">
+                    正在核对设备…
                 </p>
-                <button
-                    type="submit"
-                    :disabled="connecting || !password || needsAddress"
-                >
-                    授权并连接
-                </button>
-            </form>
-        </div>
-    </dialog>
+                <template v-else-if="!selected || blocked">
+                    <p v-if="selected" role="status">{{ blocked }}</p>
+                    <p v-else-if="!error">
+                        {{
+                            member
+                                ? "该测试机已移除或未获命令行授权，请返回我的设备。"
+                                : "该设备已移除或不可用，请返回服务器列表。"
+                        }}
+                    </p>
+                    <button type="button" class="secondary" @click="reload">
+                        重新核对设备
+                    </button>
+                </template>
+                <form v-else @submit.prevent="connect">
+                    <p class="fingerprint">
+                        SSH 指纹 <code>{{ selected.fingerprint }}</code>
+                    </p>
+                    <p>命令以该 SSH 账号的权限在群晖上执行，可能修改系统。</p>
+                    <label
+                        >{{
+                            member ? "本人工作台密码" : "当前工作台管理员密码"
+                        }}
+                        <input
+                            ref="passwordInput"
+                            required
+                            type="password"
+                            autocomplete="current-password"
+                            placeholder="SSPKS 登录密码"
+                            aria-describedby="terminal-authorization"
+                            v-model="password"
+                            :disabled="connecting"
+                        />
+                    </label>
+                    <label v-if="production"
+                        >输入 {{ selected.host }} 授权本次生产操作
+                        <input
+                            required
+                            v-model.trim="confirmed"
+                            autocomplete="off"
+                            autocapitalize="none"
+                            spellcheck="false"
+                            placeholder="仅填写主机地址，不带端口"
+                            aria-describedby="terminal-authorization"
+                            :aria-invalid="hostMismatch || undefined"
+                            :disabled="connecting"
+                        />
+                    </label>
+                    <p
+                        id="terminal-authorization"
+                        :class="{ mismatch: hostMismatch }"
+                        role="status"
+                    >
+                        {{ authorizationHint }}
+                    </p>
+                    <button
+                        type="submit"
+                        :disabled="connecting || !password || needsAddress"
+                    >
+                        授权并连接
+                    </button>
+                </form>
+            </div>
+        </section>
+    </div>
 </template>
 <style scoped>
+.terminal-tab {
+    display: flex;
+    min-height: 100dvh;
+    padding: 16px;
+}
+.terminal-tab.active {
+    padding: 0;
+    background: #090e13;
+}
 .shell-page {
-    width: min(31rem, calc(100vw - 24px));
+    margin: auto;
+    width: min(31rem, 100%);
     max-width: none;
-    max-height: calc(100dvh - 24px);
+    min-width: 0;
     padding: 0;
     border: 1px solid #d2e0e1;
     border-radius: 14px;
     background: white;
     color: var(--admin-ink);
-    box-shadow: 0 22px 75px #071d2e47;
+    box-shadow: 0 8px 28px #163e4112;
     overflow-wrap: anywhere;
     overscroll-behavior: contain;
 }
-.shell-page::backdrop {
-    background: rgb(9 30 40 / 52%);
-}
 .shell-bar,
-.toolbar,
 .target,
 footer {
     display: flex;
@@ -494,7 +588,9 @@ footer {
     gap: 10px;
 }
 .shell-bar {
-    padding: 14px 16px 14px 22px;
+    justify-content: flex-start;
+    margin: 0;
+    padding: 20px 22px;
     flex-wrap: wrap;
 }
 h2 {
@@ -514,20 +610,6 @@ svg {
     color: var(--admin-accent);
     width: 22px;
     height: 22px;
-}
-.toolbar {
-    margin-left: auto;
-    gap: 5px;
-    flex-wrap: wrap;
-}
-.toolbar .secondary.icon {
-    padding: 0;
-    width: 36px;
-    background: transparent;
-    border-color: transparent;
-}
-.toolbar .secondary.icon:hover {
-    background: #e8f2f1;
 }
 .target {
     flex-wrap: wrap;
@@ -556,6 +638,16 @@ svg {
 }
 .login-panel {
     padding: 14px 22px 22px;
+}
+.exit-panel {
+    padding: 22px;
+}
+.exit-panel p {
+    margin: 0;
+}
+.exit-panel [role="alert"] {
+    color: #aa2936;
+    margin-bottom: 14px;
 }
 .login-panel p {
     line-height: 1.6;
@@ -589,22 +681,17 @@ label {
 .error {
     margin: 12px 22px 0;
 }
-.shell-page.connected[open] {
+.shell-page.connected {
     display: flex;
     flex-direction: column;
-    width: min(1180px, 94vw);
-    height: min(850px, 88dvh);
-    max-height: none;
+    width: 100%;
+    height: 100dvh;
     overflow: hidden;
     background: #090e13;
     color: #eff6f9;
-    border-color: #334350;
-}
-.shell-page.connected.maximized[open] {
-    width: 100vw;
-    height: 100dvh;
     border: 0;
     border-radius: 0;
+    box-shadow: none;
 }
 .connected .shell-bar {
     background: #16212c;
@@ -640,32 +727,22 @@ label {
 }
 .connected .target code {
     flex-basis: auto;
+    min-width: 0;
     color: #b0c7d2;
-}
-.connected .toolbar .secondary {
-    border-color: #405360;
-    background: transparent;
-    color: #d9e8f1;
-    padding: 6px 10px;
-}
-.connected .toolbar .icon {
-    border-color: transparent;
-    padding: 0;
-}
-.connected .toolbar .secondary:hover {
-    background: #2a3c4d;
-}
-.connected .toolbar :is(.close, .disconnect):hover {
-    background: #862c36;
-    color: white;
 }
 .console {
     flex: 1 1 auto;
     min-height: 0;
     background: #090e13;
-    padding: 10px 12px;
     overflow: hidden;
     overflow-wrap: normal;
+}
+/* FitAddon 只扣除 xterm 自身的内边距，确保最后一行和右侧滚动条可达。 */
+.console :deep(.xterm) {
+    padding: 10px 12px;
+}
+.console :deep(.xterm-viewport) {
+    background: #090e13;
 }
 .console :deep(textarea.xterm-helper-textarea) {
     min-height: 0;
@@ -686,24 +763,17 @@ footer code {
     color: #cee9e5;
 }
 @media (max-width: 560px) {
-    .shell-page.connected[open] {
-        width: calc(100vw - 12px);
-        height: calc(100dvh - 12px);
-    }
     .connected .shell-bar {
         padding: 8px;
     }
-    .connected .toolbar {
-        width: 100%;
-    }
-    .connected .toolbar .disconnect {
-        margin-right: auto;
-    }
-    .connected .toolbar .secondary {
-        padding: 5px 7px;
-    }
     .connected .target {
         padding: 7px 10px;
+    }
+    .connected footer span:first-child {
+        display: none;
+    }
+    .login-panel input {
+        font-size: 16px;
     }
 }
 @media (max-height: 430px) {

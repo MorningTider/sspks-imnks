@@ -6,8 +6,8 @@ import { snapshotStale } from "../utils/deviceInventory";
 import AdminFormDialog from "../components/AdminFormDialog.vue";
 import AdminPagination from "../components/AdminPagination.vue";
 import PlatformDateTime from "../components/PlatformDateTime.vue";
+import DeviceTerminalLink from "../components/DeviceTerminalLink.vue";
 
-const emit = defineEmits<{ openTerminal: [deviceId: string] }>();
 const devices = ref<SpaceDevice[]>([]);
 const targets = computed(
     () => new Set(terminalTargets(devices.value).map((d) => d.id)),
@@ -94,11 +94,6 @@ async function load() {
         now.value = Date.now();
     }
 }
-function openTerminal() {
-    if (!busy.value && targets.value.has(selectedId.value)) {
-        emit("openTerminal", selectedId.value);
-    }
-}
 onMounted(load);
 watchAccess(load);
 </script>
@@ -165,15 +160,14 @@ watchAccess(load);
                 >
                     套件清单 · {{ packages.length }}
                 </button>
-                <button
+                <DeviceTerminalLink
                     v-if="targets.has(selected.deviceId)"
+                    :device-id="selected.deviceId"
+                    :name="selected.name"
                     :disabled="busy"
-                    type="button"
-                    aria-haspopup="dialog"
-                    @click="openTerminal"
                 >
                     打开命令行
-                </button>
+                </DeviceTerminalLink>
             </div>
             <template v-if="selected.view">
                 <p>

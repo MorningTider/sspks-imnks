@@ -4,13 +4,22 @@ import { listBuildImages, type BuildImage } from "../api/buildImages";
 import { authorizationDenied, revisionConflict } from "../api/request";
 import {
     readEnvironmentPolicy,
+    readToolchains,
     saveEnvironmentPolicy,
     type EnvironmentPolicy,
+    type ToolchainPin,
 } from "../api/toolchainResolution";
 import { confirmAdmin } from "../utils/adminConfirmation";
+import LineListField from "./LineListField.vue";
+import { versionLockLabel } from "../utils/toolVersions";
+import ProjectEnvironmentDirectory from "./ProjectEnvironmentDirectory.vue";
 
 const props = defineProps<{ projectId: string; projectName: string }>();
 const saved = ref<EnvironmentPolicy>();
+const expanded = ref(false);
+function toggle(event: Event) {
+    expanded.value = (event.currentTarget as HTMLDetailsElement).open;
+}
 const loading = ref(false);
 const saving = ref(false);
 const conflict = ref(false);
@@ -23,6 +32,21 @@ const generate = ref(false);
 const sources = ref<Record<string, string>>({});
 const requirements = ref<{ key: string; version: string }[]>([]);
 const allowUpgrade = ref(false);
+const autoResolve = ref(false);
+const adaptDockerfile = ref(false);
+const trialBuild = ref(false);
+const readingPins = ref(false);
+const pinError = ref("");
+const pins = ref<ToolchainPin[]>();
+const pinnedImages = computed(() => {
+    const groups = new Map<string, ToolchainPin[]>();
+    for (const pin of pins.value ?? []) {
+        const entries = groups.get(pin.image) ?? [];
+        entries.push(pin);
+        groups.set(pin.image, entries);
+    }
+    return Array.from(groups, ([image, steps]) => ({ image, steps }));
+});
 type PreparedImage = BuildImage & { actualImageId: string };
 const prepared = ref<PreparedImage[]>();
 const listing = ref(false);
@@ -60,9 +84,15 @@ const draft = computed<EnvironmentPolicy>(() => {
             ]),
         ),
         allowUpgrade: allowUpgrade.value,
+        ...(autoResolve.value && { autoResolve: true }),
+        ...(adaptDockerfile.value && { adaptDockerfile: true }),
+        ...(trialBuild.value && { trialBuild: true }),
     };
     const configured =
         catalog.allowUpgrade ||
+        catalog.autoResolve ||
+        catalog.adaptDockerfile ||
+        catalog.trialBuild ||
         requirements.value.length ||
         Object.keys(catalog.sources).length;
     return {
@@ -74,6 +104,16 @@ const draft = computed<EnvironmentPolicy>(() => {
         ...(configured ? { catalog } : {}),
     };
 });
+function sameSwitches(left: EnvironmentPolicy, right: EnvironmentPolicy) {
+    return (
+        left.enabled === right.enabled &&
+        left.generate === right.generate &&
+        !!left.catalog?.allowUpgrade === !!right.catalog?.allowUpgrade &&
+        !!left.catalog?.autoResolve === !!right.catalog?.autoResolve &&
+        !!left.catalog?.adaptDockerfile === !!right.catalog?.adaptDockerfile &&
+        !!left.catalog?.trialBuild === !!right.catalog?.trialBuild
+    );
+}
 function sameEntries(
     left: Record<string, string> = {},
     right: Record<string, string> = {},
@@ -88,11 +128,9 @@ const changed = computed(() => {
     const after = draft.value;
     return (
         !!before &&
-        (before.enabled !== after.enabled ||
+        (!sameSwitches(before, after) ||
             before.baseImage !== after.baseImage ||
             before.candidates.join("\n") !== after.candidates.join("\n") ||
-            before.generate !== after.generate ||
-            !!before.catalog?.allowUpgrade !== allowUpgrade.value ||
             !sameEntries(before.catalog?.sources, after.catalog?.sources) ||
             !sameEntries(
                 before.catalog?.requirements,
@@ -113,7 +151,55 @@ function apply(policy: EnvironmentPolicy) {
         ([key, version]) => ({ key, version }),
     );
     allowUpgrade.value = !!policy.catalog?.allowUpgrade;
+    autoResolve.value = !!policy.catalog?.autoResolve;
+    adaptDockerfile.value = !!policy.catalog?.adaptDockerfile;
+    trialBuild.value = !!policy.catalog?.trialBuild;
     conflict.value = false;
+}
+async function readPins() {
+    if (loading.value || saving.value || readingPins.value) return;
+    readingPins.value = true;
+    pinError.value = "";
+    pins.value = undefined;
+    try {
+        const overview = await readToolchains();
+        if (!overview) throw new Error("未取得当前流水线的工具锁。");
+        pins.value = overview.locks.filter(
+            (pin) =>
+                pin.projectId === props.projectId &&
+                pin.status === "CURRENT" &&
+                (pin.template === "script" || pin.template === "buildkit") &&
+                pin.lock &&
+                imageId.test(pin.image),
+        );
+    } catch (reason) {
+        pinError.value =
+            reason instanceof Error ? reason.message : "无法读取工具锁。";
+    } finally {
+        readingPins.value = false;
+    }
+}
+function selectBase(image: string) {
+    baseImage.value = image;
+    error.value = "";
+}
+async function recommend() {
+    if (!saved.value || loading.value || saving.value || readingPins.value)
+        return;
+    if (!baseImage.value.trim()) {
+        await readPins();
+        if (closed || pinError.value) return;
+        if (pinnedImages.value.length === 1 && !baseImage.value.trim()) {
+            selectBase(pinnedImages.value[0].image);
+        }
+    }
+    enabled.value = true;
+    autoResolve.value = true;
+    allowUpgrade.value = true;
+    generate.value = true;
+    trialBuild.value = true;
+    adaptDockerfile.value = true;
+    error.value = "";
 }
 function addRequirement() {
     if (requirements.value.length < 32)
@@ -164,7 +250,7 @@ function addCandidate(image: PreparedImage) {
 }
 let closed = false;
 async function load() {
-    if (loading.value || saving.value) return;
+    if (loading.value || saving.value || readingPins.value) return;
     loading.value = true;
     try {
         if (
@@ -184,6 +270,8 @@ async function load() {
         message.value = "";
         const result = await readEnvironmentPolicy(props.projectId);
         if (!result) throw new Error("未取得项目环境授权。");
+        pins.value = undefined;
+        pinError.value = "";
         apply(result);
     } catch (reason) {
         if (authorizationDenied(reason)) saved.value = undefined;
@@ -201,12 +289,21 @@ const knownTools = new Set(
 function validate(policy: EnvironmentPolicy) {
     if ((policy.enabled || policy.baseImage) && !imageId.test(policy.baseImage))
         return "当前镜像请填写 sha256: 和 64 位小写十六进制镜像 ID。";
+    const catalog = policy.catalog;
+    if (catalog?.autoResolve && !catalog.trialBuild)
+        return "自动匹配可信目录需要启用真实项目试构建。";
     if (
-        (policy.enabled && !policy.candidates.length) ||
+        catalog?.adaptDockerfile &&
+        (!catalog.autoResolve || !catalog.allowUpgrade || !catalog.trialBuild)
+    )
+        return "适配 Dockerfile 需要同时允许自动匹配可信目录、升级工具版本和真实项目试构建。";
+    if (policy.enabled && !catalog?.autoResolve && !policy.candidates.length)
+        return "请启用自动匹配可信目录，或在候选镜像中添加至少一个镜像。";
+    if (
         policy.candidates.length > maxCandidates ||
         !policy.candidates.every((id) => imageId.test(id))
     )
-        return "请逐行填写 1 至 32 个完整的镜像 ID。";
+        return "每项需填写完整的镜像 ID，最多 32 项。";
     if (
         new Set(policy.candidates).size !== policy.candidates.length ||
         policy.candidates.includes(policy.baseImage)
@@ -236,6 +333,7 @@ async function save() {
         !saved.value ||
         saving.value ||
         loading.value ||
+        readingPins.value ||
         conflict.value ||
         !changed.value
     )
@@ -247,16 +345,30 @@ async function save() {
     saving.value = true;
     try {
         const summary = policy.enabled
-            ? "授权按顺序使用 " +
-              policy.candidates.length +
-              " 个候选镜像。" +
+            ? "仅适用于执行镜像 " +
+              policy.baseImage +
+              "。" +
+              (policy.candidates.length
+                  ? "授权按顺序使用 " +
+                    policy.candidates.length +
+                    " 个候选镜像。"
+                  : "") +
+              (policy.catalog?.autoResolve
+                  ? "允许从可信目录自动匹配并按摘要下载镜像。"
+                  : "") +
               (Object.keys(policy.catalog?.sources ?? {}).length
                   ? "缺少镜像时允许按所填来源和摘要下载。"
                   : "") +
               (policy.catalog?.allowUpgrade
                   ? "当项目提高版本要求时，允许用已批准的候选环境升级编译器或解释器。"
                   : "") +
-              (policy.generate ? "允许组合工具环境和隔离试构建。" : "")
+              (policy.generate ? "允许组合专属工具环境。" : "") +
+              (policy.catalog?.adaptDockerfile
+                  ? "允许适配构建副本中的 Dockerfile。"
+                  : "") +
+              (policy.catalog?.trialBuild
+                  ? "切换环境前运行真实项目试构建。"
+                  : "")
             : "关闭自动适配，后续任务按原工具锁执行。";
         const approved = await confirmAdmin({
             title: "保存项目环境授权？",
@@ -271,6 +383,12 @@ async function save() {
         if (!approved || closed) return;
         const result = await saveEnvironmentPolicy(props.projectId, policy);
         if (!result) throw new Error("未取得保存结果，请重新读取确认。");
+        if (!sameSwitches(result, policy)) {
+            conflict.value = true;
+            error.value =
+                "服务端返回的授权开关与提交内容不一致。已保留草稿，请重新读取并核对平台版本。";
+            return;
+        }
         apply(result);
         message.value = "已保存环境授权。";
     } catch (reason) {
@@ -292,7 +410,7 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-    <details :aria-busy="loading || saving">
+    <details :aria-busy="loading || saving || readingPins" @toggle="toggle">
         <summary>
             项目环境适配 · {{ projectName }}
             <span v-if="loading"> · 读取中…</span>
@@ -305,35 +423,214 @@ onBeforeUnmount(() => {
         </summary>
         <form @submit.prevent="save">
             <p>
-                仅适用于已有工具锁的 Shell 脚本和 BuildKit 客户端。Worker
-                先检查当前镜像，再按顺序验证已批准的候选镜像。 Dockerfile
-                保持不变，已排队任务和历史重放沿用原配置。
+                此设置绑定本项目中使用同一固定镜像的 Shell 和 BuildKit
+                步骤。只影响保存后新建的任务，已排队任务和历史重放沿用原配置。
             </p>
-            <fieldset v-if="saved" :disabled="loading || saving">
+            <details class="example">
+                <summary>
+                    配置示例 · Tag 1 用 Python 3.12，Tag 2 需要 3.13
+                </summary>
+                <p>
+                    <strong>已有固定脚本</strong>　例如脚本直接调用
+                    <code>python3 build.py</code
+                    >。点「填入推荐配置」，核对当前镜像后保存授权。项目已有版本声明时，可留空附加要求。
+                </p>
+                <p>
+                    <strong>新建或重新生成步骤</strong
+                    >　可让平台按语言规则选择预设。
+                </p>
+                <ol>
+                    <li>
+                        在「镜像缓存」按摘要准备两个镜像，或分别导入离线镜像。到「环境预设」添加两项，执行器选
+                        <code>python</code>，架构选实际目标，例如
+                        <code>linux/amd64</code>。分别填入完整镜像 ID
+                        和实测版本，例如
+                        <code>python=3.12.16</code
+                        >、<code>python=3.13.2</code>。离线依赖留空。
+                    </li>
+                    <li>
+                        在「语言与工具规则」沿用内置 python 模板，按
+                        <code>pyproject.toml</code>
+                        识别。避免把规则限定到单个版本或单个预设。
+                    </li>
+                    <li>
+                        新项目用「自动接入」。已有流水线打开「构建与测试 →
+                        从固定提交生成步骤」，点「自动选型并生成草稿」。核对配方、审批并应用到节点，再保存流水线。
+                    </li>
+                </ol>
+                <p>
+                    以 <code>requires-python</code> 为例，Tag 1 声明
+                    <code>&gt;=3.12,&lt;3.13</code> 时保留 3.12.16。Tag 2 改为
+                    <code>&gt;=3.13,&lt;3.14</code> 时需要匹配 3.13，只有 3.14
+                    仍会停止构建。
+                </p>
+            </details>
+            <fieldset v-if="saved" :disabled="loading || saving || readingPins">
+                <div class="actions">
+                    <button type="button" class="secondary" @click="recommend">
+                        填入推荐配置
+                    </button>
+                    <span>勾选全部适配选项，核对后点「保存授权」才生效。</span>
+                </div>
                 <label class="check"
                     ><input
                         v-model="enabled"
                         type="checkbox"
                     />允许此项目自动适配执行环境</label
                 >
+                <div class="actions section-heading">
+                    <strong>1. 选择流水线当前使用的镜像</strong>
+                    <button type="button" class="secondary" @click="readPins">
+                        {{ readingPins ? "正在读取…" : "读取当前流水线镜像" }}
+                    </button>
+                </div>
+                <p v-if="pinError" role="alert">{{ pinError }}</p>
+                <p v-else-if="pins && !pinnedImages.length" role="status">
+                    最近 50 条记录中没有本项目正在使用的 Shell 或 BuildKit
+                    工具锁。可核对流水线修订后手填固定镜像 ID。
+                </p>
+                <template v-else-if="pins">
+                    <p>
+                        以下镜像来自最近 50
+                        条工具锁中的当前修订。一次只能授权一个原始镜像。
+                    </p>
+                    <ul class="prepared" aria-label="当前流水线镜像">
+                        <li v-for="group in pinnedImages" :key="group.image">
+                            <div>
+                                <div
+                                    v-for="pin in group.steps"
+                                    :key="pin.revisionId + '/' + pin.position"
+                                >
+                                    <strong>{{ pin.name }}</strong>
+                                    <template
+                                        v-if="
+                                            pin.workDirectory &&
+                                            pin.workDirectory !== '.'
+                                        "
+                                    >
+                                        · {{ pin.workDirectory }}
+                                    </template>
+                                    · {{ versionLockLabel(pin.lock) }}
+                                </div>
+                                <code>{{ group.image }}</code>
+                            </div>
+                            <button
+                                type="button"
+                                class="secondary"
+                                :disabled="baseImage.trim() === group.image"
+                                @click="selectBase(group.image)"
+                            >
+                                {{
+                                    baseImage.trim() === group.image
+                                        ? "已选用"
+                                        : "选用此镜像"
+                                }}
+                            </button>
+                        </li>
+                    </ul>
+                </template>
                 <label
                     >当前固定的执行镜像 ID
                     <textarea
                         v-model="baseImage"
+                        class="fixed-image"
                         rows="2"
                         spellcheck="false"
                         placeholder="sha256: 后接 64 位小写十六进制字符"
                     />
                 </label>
-                <label
-                    >已批准的候选镜像 ID（每行一个，最多 32 个）
-                    <textarea
-                        v-model="candidates"
-                        rows="4"
-                        spellcheck="false"
-                        placeholder="按使用顺序填写完整 ID，也可从下方预热目录添加"
-                    />
-                </label>
+                <strong class="section-heading"
+                    >2. 指定环境变化时允许执行的操作</strong
+                >
+                <div class="options">
+                    <label class="check">
+                        <input
+                            v-model="autoResolve"
+                            type="checkbox"
+                            :disabled="!enabled"
+                        />
+                        <span
+                            ><strong>自动匹配可信目录</strong>
+                            按目标架构和项目要求查找工具，缺少时按摘要下载。首次使用需等待目录同步，并启用真实项目试构建。
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            v-model="allowUpgrade"
+                            type="checkbox"
+                            :disabled="!enabled"
+                        />
+                        <span
+                            ><strong>允许升级编译器或解释器</strong>
+                            仅当项目提高版本要求且原版本不再满足时生效。Bash、Git、Docker
+                            和 Buildx 仍按原版本锁校验。
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            v-model="generate"
+                            type="checkbox"
+                            :disabled="!enabled"
+                        />
+                        <span
+                            ><strong>组合专属工具环境</strong>
+                            单一镜像无法满足要求时，从已授权镜像组合工具并隔离验证，保留公共镜像。
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            v-model="trialBuild"
+                            type="checkbox"
+                            :disabled="!enabled"
+                        />
+                        <span
+                            ><strong>真实项目试构建</strong>
+                            用项目源码和已审批步骤检验新环境，试构建通过后才使用。
+                        </span>
+                    </label>
+                    <label class="check">
+                        <input
+                            v-model="adaptDockerfile"
+                            type="checkbox"
+                            :disabled="!enabled"
+                        />
+                        <span
+                            ><strong>适配 Dockerfile 构建阶段</strong>
+                            只调整构建副本中可识别的基础镜像。需同时允许可信目录匹配、版本升级和真实项目试构建。
+                        </span>
+                    </label>
+                </div>
+                <ProjectEnvironmentDirectory
+                    v-if="enabled && autoResolve && expanded"
+                    :key="projectId + '/' + saved.revision"
+                    :project-id="projectId"
+                />
+                <p v-if="!enabled">
+                    当前草稿未开启适配。原环境不满足要求时，构建将在预检阶段停止。
+                </p>
+                <p v-else-if="!allowUpgrade">
+                    当前草稿允许换镜像，但保留锁定的工具版本。若源码要求从 3.12
+                    升到 3.13，请勾选「允许升级编译器或解释器」。
+                </p>
+                <strong class="section-heading">3. 候选镜像与附加要求</strong>
+                <p>
+                    {{
+                        autoResolve
+                            ? "已选自动匹配，可不填候选。"
+                            : "手动选择时，请添加至少一个兼容镜像。"
+                    }}
+                    可在「镜像缓存 →
+                    导入离线镜像」选择目标架构，上传未压缩的单镜像 Docker tar
+                    并填写完整 ID。该入口需部署端启用离线归档。
+                </p>
+                <LineListField
+                    v-model="candidates"
+                    class="candidates"
+                    label="已批准的候选镜像 ID"
+                    :max-rows="maxCandidates"
+                    :disabled="loading || saving"
+                    placeholder="按使用顺序填写完整 ID，也可从下方预热目录添加"
+                />
                 <div class="actions">
                     <button
                         type="button"
@@ -349,10 +646,6 @@ onBeforeUnmount(() => {
                                   : "查看预热镜像"
                         }}
                     </button>
-                    <span
-                        >已填 {{ candidateIds.length }} /
-                        {{ maxCandidates }} 个</span
-                    >
                 </div>
                 <p v-if="listError" role="alert">{{ listError }}</p>
                 <p v-else-if="prepared && !prepared.length" role="status">
@@ -453,21 +746,6 @@ onBeforeUnmount(() => {
                         移除
                     </button>
                 </div>
-                <label class="check">
-                    <input
-                        v-model="allowUpgrade"
-                        type="checkbox"
-                        :disabled="!enabled"
-                    />
-                    仅当项目提高版本要求时，允许用已批准的候选镜像升级编译器或解释器。平台工具仍须符合原版本锁。
-                </label>
-                <label class="check"
-                    ><input
-                        v-model="generate"
-                        type="checkbox"
-                        :disabled="!enabled"
-                    />没有兼容镜像时，允许从已授权的镜像组合专属工具环境并隔离试构建</label
-                >
             </fieldset>
             <p v-if="error" role="alert">{{ error }}</p>
             <p v-else-if="message && !changed" role="status">{{ message }}</p>
@@ -475,7 +753,9 @@ onBeforeUnmount(() => {
                 <button
                     v-if="saved"
                     type="submit"
-                    :disabled="!changed || loading || saving || conflict"
+                    :disabled="
+                        !changed || loading || saving || readingPins || conflict
+                    "
                 >
                     {{ saving ? "确认中…" : "保存授权" }}
                 </button>
@@ -483,7 +763,7 @@ onBeforeUnmount(() => {
                     class="secondary"
                     type="button"
                     @click="load"
-                    :disabled="loading || saving"
+                    :disabled="loading || saving || readingPins"
                 >
                     重新读取
                 </button>
@@ -519,6 +799,61 @@ fieldset {
     margin: 0;
     padding: 0;
     border: 0;
+}
+.example,
+.options {
+    background: #fff;
+    border: 1px solid #d9e7e6;
+    border-radius: 8px;
+}
+.example p,
+.example ol {
+    margin: 10px 0 0;
+}
+.example ol {
+    padding-inline-start: 1.3rem;
+    line-height: 1.65;
+}
+.example li + li {
+    margin-top: 6px;
+}
+.example code {
+    display: inline;
+    color: #145d58;
+}
+.section-heading {
+    border-top: 1px solid #d9e7e6;
+    padding-top: 16px;
+    margin-top: 4px;
+}
+.options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    background: #d9e7e6;
+    overflow: hidden;
+}
+.options label {
+    flex: 1 1 20rem;
+    align-items: flex-start;
+    background: white;
+    padding: 12px;
+    line-height: 1.55;
+    font-size: 0.875rem;
+    color: #526a75;
+    cursor: pointer;
+}
+.options strong {
+    display: block;
+    margin-bottom: 4px;
+    color: #194249;
+}
+.options label:has(:checked) {
+    background: #edfaf7;
+}
+.options label:has(:disabled) {
+    background: #f6f8f8;
+    cursor: default;
 }
 p {
     margin: 0;
@@ -584,6 +919,9 @@ code {
     width: 100%;
 }
 @media (max-width: 650px) {
+    textarea.fixed-image {
+        min-height: 6rem;
+    }
     .prepared li,
     .requirement {
         grid-template-columns: minmax(0, 1fr);
@@ -593,8 +931,11 @@ code {
         justify-self: start;
     }
 }
-textarea {
+textarea,
+.candidates :deep(input) {
     font-family: monospace;
+}
+textarea {
     min-width: 0;
     width: 100%;
     resize: vertical;

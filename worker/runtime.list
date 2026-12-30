@@ -23,10 +23,12 @@ sspks/build/sspks_catalog.py
 sspks/build/sspks_containers.sh
 sspks/build/sspks_dependencies.py
 sspks/build/sspks_dependency_routes.py
+sspks/build/sspks_dockerfile.py
 sspks/build/sspks_environment.py
 sspks/build/sspks_inputs.sh
 sspks/build/sspks_maven.py
 sspks/build/sspks_outputs.sh
+sspks/build/sspks_project_trial.py
 sspks/build/sspks_requirements.py
 sspks/build/sspks_script_tools.py
 sspks/build/sspks_steps.py

@@ -269,13 +269,13 @@ export function policyProblem(
         return "每种依赖服务只能指定一个版本。";
     if ((policy.checks?.length || 0) > 32) return "最多可配置 32 个接口检查。";
     if ((policy.entrypoint?.length || 0) > 24)
-        return "启动程序和参数最多填写 24 行。";
+        return "启动程序和参数最多填写 24 项。";
     for (const paths of [policy.dataPaths, policy.sqlitePaths]) {
         if (
             paths &&
             (paths.length > 16 || paths.length !== new Set(paths).size)
         )
-            return "持久化路径和 SQLite 路径各最多 16 行，同类路径不能重复。";
+            return "持久化路径和 SQLite 路径各最多 16 项，同类路径不能重复。";
     }
     if (
         policy.services?.some(

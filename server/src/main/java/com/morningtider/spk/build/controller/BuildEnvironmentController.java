@@ -2,6 +2,7 @@ package com.morningtider.spk.build.controller;
 
 import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.service.BuildEnvironmentService;
+import com.morningtider.spk.build.toolchain.RunnerDirectory;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
 import jakarta.annotation.Resource;
@@ -9,6 +10,7 @@ import java.security.Principal;
 import java.util.List;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,6 +23,34 @@ public class BuildEnvironmentController {
 
     @Resource
     private BuildEnvironmentService service;
+
+    @Resource
+    private RunnerDirectory directory;
+
+    /**
+     * 查看共享的可信工具目录。
+     *
+     * @param projectId 已接入项目标识
+     * @return 当前授权下可用的版本数量和同步状态
+     */
+    @GetMapping("/directory")
+    public Result<RunnerDirectory.Status> status(@PathVariable String projectId) {
+        service.read(projectId);
+        return ResultUtils.success(directory.status());
+    }
+
+    /**
+     * 在后台强制刷新可信工具目录。
+     *
+     * @param projectId 已接入项目标识
+     * @return 刷新进度
+     */
+    @PostMapping("/directory")
+    public Result<RunnerDirectory.Status> synchronize(@PathVariable String projectId) {
+        service.read(projectId);
+        directory.start(true);
+        return ResultUtils.success(directory.status());
+    }
 
     /** 管理员可读写的项目环境授权。 */
     public record Policy(long revision,

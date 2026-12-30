@@ -54,7 +54,7 @@ def validate_script_pin(step):
     check(required_tools(step) <= versions.keys() <= PROBES.keys(), "Incomplete or unexpected client tool lock.")
 
 
-def prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage):
+def prepare_script_tools(pipeline, workspace, commit, environment, deadline, log_stage, *, task=None):
     """Verify client pins and inspect the pinned source without hydrating a registry image."""
     log_stage("prepare-toolchain")
 
@@ -66,7 +66,7 @@ def prepare_script_tools(pipeline, workspace, commit, environment, deadline, log
             if step.get("autoToolchain") or step.get("toolchainLock"):
                 validate_script_pin(step)
                 log("Client toolchain " + step["toolchainLock"])
-        inspect_source(pipeline, workspace, commit, environment, deadline, log)
+        return inspect_source(pipeline, workspace, commit, environment, deadline, log, task=task)
     except DependencyArchiveError as error:
         log(str(error))
         raise

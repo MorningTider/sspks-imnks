@@ -246,9 +246,25 @@ def stage_log_report(workspace, phase_trace):
     encoded = encode(report)
     if len(encoded) > BUILD_LOG_LIMIT:
         overhead = len(encode({"phaseOutputs": {}, "phaseImages": images})) if images else 0
-        limit = (BUILD_LOG_LIMIT - overhead - 128 * len(outputs)) // len(outputs)
+        budget = BUILD_LOG_LIMIT - overhead - 128 * len(outputs)
+        limit = budget // len(outputs)
+        # The server validates environment changes from this host-only phase, including
+        # Dockerfile approvals near the beginning. Never ship just a tail of that evidence.
+        preparation = outputs.get("prepare-toolchain", "")
+        proof = "".join(line for line in preparation.splitlines(keepends=True)
+                        if line.startswith(("Environment trial: ", "Environment catalog: ",
+                                            "Environment selection: ", "Environment upgrade: ",
+                                            "Dockerfile upgrade: ", "Dockerfile plan: ")))
+        if proof:
+            maximum = budget - 1024 * (len(outputs) - 1)
+            if len(encode(preparation)) > limit:
+                preparation = TRUNCATED_LOG + proof
+            if len(encode(preparation)) > maximum:
+                preparation = "Environment trial: FAILED\nEnvironment evidence exceeds the report limit.\n"
+            outputs["prepare-toolchain"] = preparation
+            limit = (budget - len(encode(preparation))) // max(1, len(outputs) - 1)
         for stage, output in outputs.items():
-            if len(encode(output)) <= limit:
+            if (stage == "prepare-toolchain" and proof) or len(encode(output)) <= limit:
                 continue
             start, end = 0, len(output)
             while start < end:

@@ -7,6 +7,12 @@ import org.apache.ibatis.annotations.Param;
 /** 原子更新项目授权和固定任务输入。 */
 @Mapper
 public interface BuildEnvironmentMapper {
+    /** 存在已开启自动目录的项目时按周期刷新。 */
+    boolean usesDirectory();
+
+    /** 查询已冻结的目标平台。 */
+    String target(@Param("task") String task);
+
     /** 检查项目仍存在。 */
     boolean exists(@Param("project") String project);
     /** 未登记返回空值。 */

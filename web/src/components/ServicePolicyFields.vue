@@ -258,11 +258,19 @@ if (props.section !== "monitoring") onMounted(refresh);
         <template v-if="section === 'network'">
             <h3>网络出口</h3>
             <p class="muted">
-                代理和镜像拉取地址沿用部署授权。平台与 Worker
-                请登记相同标识，保存后新请求与新任务生效。 如需新增或切换 Docker
-                版本目录，请到「构建环境 → 工具目录 → 配置版本目录」管理镜像站。
-                在平台新增的站点仅支持直连，不影响 Worker 的镜像拉取地址。
+                平台与 Worker
+                需登记相同的代理或镜像站标识。保存后对新请求和新任务生效。
                 群晖官方依赖检查共用外部套件目录时限，最长 15 秒。
+            </p>
+            <p class="muted">
+                <strong>工具版本目录</strong
+                >　这里选择平台的查询出口，可直连或使用已授权代理。要指定提供版本和摘要的站点，请到「构建环境
+                → 工具目录 → 配置版本目录」。平台新增的站点仅支持直连。
+                <br />
+                <strong>Docker 镜像拉取</strong>　这里选择 Worker 下载 Docker
+                Hub 官方镜像的来源。可沿用 Docker
+                引擎，或选部署已授权的镜像站。保存后到「构建环境 →
+                镜像缓存」验证实际下载。
             </p>
             <div
                 class="network-row"

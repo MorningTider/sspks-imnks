@@ -250,19 +250,15 @@ test("成员设备详情按授权隔离，套件弹窗搜索全部页面，刷�
         lastSyncAt: Date.now(),
     };
     const second = { ...device, deviceId: "second", name: "另一台" };
-    const opened = [];
     const calls = api(t, () => [first, second]);
-    const { state, render } = await mount("pages/DeviceSpacePage", {
-        onOpenTerminal: (id) => opened.push(id),
-    });
+    const { state, render } = await mount("pages/DeviceSpacePage");
     await state.load();
     assert.doesNotMatch(
         await render(),
         /命令行|套件清单|程序55|刷新授权与清单/,
     );
     state.select(first.deviceId);
-    state.openTerminal();
-    assert.deepEqual(opened, []);
+    assert.doesNotMatch(await render(), /#admin\/terminal/);
     assert.match(await render(), /套件清单 · 55/);
     assert.doesNotMatch(await render(), /程序1|另一台|打开命令行/);
     state.openInventory();
@@ -293,11 +289,11 @@ test("成员设备详情按授权隔离，套件弹窗搜索全部页面，刷�
     assert.equal(state.selected.value, undefined);
     assert.doesNotMatch(await render(), /程序1|打开命令行|返回我的设备/);
     state.select(second.deviceId);
-    state.openTerminal();
-    assert.deepEqual(opened, [second.deviceId]);
+    const link = await render();
+    assert.match(link, /href="\.\/#admin\/terminal\/second"/);
+    assert.match(link, /target="_blank" rel="noopener noreferrer"/);
     state.back();
-    state.openTerminal();
-    assert.deepEqual(opened, [second.deviceId]);
+    assert.doesNotMatch(await render(), /#admin\/terminal/);
     assert.ok(
         calls.every(
             (call) =>

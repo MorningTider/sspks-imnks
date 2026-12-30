@@ -35,23 +35,8 @@ const ProjectSpacePage = defineAsyncComponent(
 const DeviceSpacePage = defineAsyncComponent(
     () => import("./DeviceSpacePage.vue"),
 );
-const terminalDevice = ref(null);
-function openTerminal(deviceId) {
-    if (!deviceId || terminalDevice.value) return;
-    terminalDevice.value = {
-        id: deviceId,
-        scroll: window.scrollY,
-        source: document.activeElement,
-    };
-}
-async function returnToDevices() {
-    const origin = terminalDevice.value;
-    terminalDevice.value = null;
-    await nextTick();
-    if (origin?.source?.isConnected)
-        origin.source.focus({ preventScroll: true });
-    window.scrollTo(0, origin?.scroll ?? 0);
-}
+defineProps({ terminalDeviceId: String });
+const sessionChecked = ref(false);
 const AdminReleasesPage = defineAsyncComponent(
     () => import("./AdminReleasesPage.vue"),
 );
@@ -284,7 +269,6 @@ async function returnToCatalog(event) {
 
 function showSection(id) {
     initialDraftId.value = "";
-    terminalDevice.value = null;
     menuVisible.value = false;
     initialBuildTrace.value = null;
     initialArtifactId.value = "";
@@ -320,7 +304,6 @@ function resetSessionView(notice) {
     bindingDirty.value = false;
     user.value = null;
     initialDraftId.value = "";
-    terminalDevice.value = null;
     password.value = "";
     section.value = "packages";
     initialArtifactId.value = "";
@@ -458,13 +441,25 @@ onMounted(() =>
             user.value = null;
             registrationAvailable.value =
                 (await getAdminSetup())?.registrationAvailable ?? false;
+        } finally {
+            sessionChecked.value = true;
         }
     }),
 );
 </script>
 
 <template>
+    <p v-if="terminalDeviceId && !sessionChecked" role="status">
+        正在核对工作台登录状态…
+    </p>
+    <AdminTerminalPage
+        v-else-if="terminalDeviceId && user"
+        :key="terminalDeviceId"
+        :initial-device-id="terminalDeviceId"
+        :member="!user.administrator"
+    />
     <div
+        v-else
         class="shell admin-shell"
         :class="{ 'workflow-workspace': workflowWorkspace }"
     >
@@ -590,7 +585,13 @@ onMounted(() =>
                 @registered="onRegistered"
             />
             <form v-else-if="!user" @submit.prevent="login" class="card login">
-                <h2>账号登录</h2>
+                <h2>
+                    {{
+                        terminalDeviceId
+                            ? "请先登录工作台，再授权 SSH 连接"
+                            : "账号登录"
+                    }}
+                </h2>
                 <p v-if="loginNotice" role="status">{{ loginNotice }}</p>
                 <label
                     >账号<input
@@ -641,18 +642,8 @@ onMounted(() =>
                     (user.administrator ? 'devices' : 'device-space')
                 "
             >
-                <AdminDevicesPage
-                    v-if="user.administrator"
-                    @open-terminal="openTerminal"
-                />
-                <DeviceSpacePage v-else @open-terminal="openTerminal" />
-                <AdminTerminalPage
-                    v-if="terminalDevice"
-                    :key="terminalDevice.id"
-                    :initial-device-id="terminalDevice.id"
-                    :member="!user.administrator"
-                    @back="returnToDevices"
-                />
+                <AdminDevicesPage v-if="user.administrator" />
+                <DeviceSpacePage v-else />
             </template>
             <section v-else-if="!user.administrator" class="card">
                 <h2>已登录</h2>

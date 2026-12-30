@@ -127,7 +127,7 @@ def compatible(version, requirement):
     return True
 
 
-def inspect_source(pipeline, workspace, commit, environment, deadline, log):
+def inspect_source(pipeline, workspace, commit, environment, deadline, log, *, task=None):
     tree = environment.get("SPK_WORKER_VERIFIED_TREE") or commit
     empty = environment.get("SPK_WORKER_EMPTY_SOURCE") == "1"
 
@@ -151,15 +151,24 @@ def inspect_source(pipeline, workspace, commit, environment, deadline, log):
         check(len(names) <= 16, "Too many adjacent Dockerfiles to inspect.")
         return names
 
-    for stage in pipeline["stages"]:
-        if stage.get("autoToolchain") not in MODES.values():
+    result = list(pipeline["stages"])
+    for index, stage in enumerate(result):
+        check("_dockerfilePlan" not in stage, "Dockerfile plans cannot be specified by a pipeline.")
+        if stage.get("autoToolchain") != "buildkit":
             continue
-        if stage["autoToolchain"] != "buildkit":
-            continue
+        if task:
+            from sspks.build.sspks_dockerfile import adapt
+            stage = adapt(task, stage, index+1, read, environment, log)
+            result[index] = stage
+        overlay = stage.get("_dockerfilePlan")
         directory = stage["workDirectory"] or "."
         versions = {}
         for origin, recipe in recipes(stage["command"], directory, read, list_files):
+            if overlay and origin in overlay.files:
+                recipe = overlay.files[origin][1]
             for ref in dict.fromkeys(bases(recipe)):
+                if overlay:
+                    ref = overlay.origins.get(ref, ref)
                 image = re.fullmatch(r"([\w./:-]{1,240})@sha256:([a-f0-9]{64})", ref)
                 if not image:
                     log(f"{origin}: dynamic or unpinned base, no digest inferred.")
@@ -184,6 +193,7 @@ def inspect_source(pipeline, workspace, commit, environment, deadline, log):
                 match = compatible(version, constraint)
                 check(match is not False, f"{name} image {version} conflicts with the pinned source manifest.")
                 log(f"{name} {version}: " + ("range overlaps" if match else "complex range delegated to build tools"))
+    return result
 
 
 if __name__ == "__main__":

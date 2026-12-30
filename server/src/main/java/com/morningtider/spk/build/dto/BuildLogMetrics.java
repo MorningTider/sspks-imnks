@@ -74,6 +74,30 @@ public record BuildLogMetrics(int hits, int total, String category) {
     }
 
     private static String diagnose(String text) {
+        if (text.contains("environment download: timeout")) return "可信工具镜像下载超时";
+        if (text.contains("environment download: rejected")) return "候选镜像下载或验证失败";
+        if (text.contains("environment download: no_match") ||
+            text.contains("requires a compatible approved image")) return "没有匹配的可信工具版本";
+        if (text.contains("environment mismatch:") ||
+            text.contains("no compatible approved environment") ||
+            text.contains("incompatible tools:") ||
+            text.contains("requires-python") ||
+            text.contains("unsupported engine") ||
+            text.contains("requires a different python") ||
+            text.contains("invalid target release:") ||
+            text.contains("is not supported by the currently active rustc")) return "构建工具版本不兼容";
+        if (text.contains("command not found") ||
+            text.contains("no c compiler found") ||
+            text.contains("no make program found") ||
+            text.contains("cannot find compiler") ||
+            text.contains("executable file not found in $path")) return "构建工具缺失";
+        if (text.contains("cannot find -l") ||
+            text.contains("error while loading shared libraries") ||
+            text.contains("was not found in the pkg-config search path") ||
+            (text.contains("fatal error:") && text.contains(".h: no such file"))) return "系统库或头文件缺失";
+        if (text.contains("modulenotfounderror:") ||
+            text.contains("cannot find module") ||
+            text.contains("no module named ")) return "项目依赖缺失";
         if (text.contains("bind source path does not exist") ||
             text.contains("mounts denied") ||
             text.contains("invalid mount config for type \"bind\"")) return "Docker 挂载失败";

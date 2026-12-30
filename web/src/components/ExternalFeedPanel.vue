@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import InventoryTargetPicker from "./InventoryTargetPicker.vue";
+import LineListField from "./LineListField.vue";
 import type { InventoryProfile, TargetProfile } from "../utils/targetProfile";
 import { modelArchitecture } from "../utils/dsmTarget";
 import {
@@ -180,24 +181,22 @@ defineExpose({ configure, showPreview });
                         >
                     </label>
                     <div class="filters">
-                        <label
-                            >允许的套件 ID<textarea
-                                v-model="allow"
-                                rows="4"
-                                placeholder="留空允许全部"
-                            ></textarea>
-                        </label>
-                        <label
-                            >排除的套件 ID<textarea
-                                v-model="deny"
-                                rows="4"
-                                placeholder="优先排除这些套件"
-                            ></textarea>
-                        </label>
+                        <LineListField
+                            v-model="allow"
+                            label="允许的套件 ID"
+                            placeholder="留空允许全部"
+                            :max-rows="2000"
+                            :disabled="busy"
+                        />
+                        <LineListField
+                            v-model="deny"
+                            label="排除的套件 ID"
+                            placeholder="优先排除这些套件"
+                            :max-rows="2000"
+                            :disabled="busy"
+                        />
                     </div>
-                    <small
-                        >每行一个 ID，也可用逗号分隔。匹配时忽略大小写。</small
-                    >
+                    <small>每项填写一个套件 ID，匹配时忽略大小写。</small>
                     <label class="toggle"
                         ><input
                             type="checkbox"
@@ -369,12 +368,9 @@ defineExpose({ configure, showPreview });
 }
 .filters {
     display: grid;
+    align-items: start;
     gap: 16px;
     grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
-}
-textarea {
-    width: 100%;
-    resize: vertical;
 }
 small {
     display: block;

@@ -883,13 +883,19 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             applicationArchive == null
                 ? leaseSources(task, revision, wheelSupport)
                 : null;
+        BuildEnvironmentPlan plan = task.isReplay()
+            ? null
+            : environments.forTask(task.getId());
+        // 裸 ID 也可能通过已记录的官方仓库恢复。Worker 仍只对带摘要的官方库应用拉取地址。
+        boolean directoryMirror = plan != null && plan.enabled();
         ResourceFetchSettings fetch = workerRoutes.forTask(resourceFetchService.forTask(task.getProjectId(), task.getId()),
             settings.services(),
             task,
             revision,
             script,
             sourceArchive,
-            applicationArchive);
+            applicationArchive,
+            directoryMirror);
         buildTaskMapper.saveClaimTiming(task.getId(),
             WorkerLease.token(lease),
             now,
@@ -924,7 +930,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             budget,
             trustedBindings.claim(task.getId()),
             sources,
-            task.isReplay() ? null : environments.forTask(task.getId()));
+            plan);
     }
 
     private DependencySources leaseSources(BuildTaskDo task,

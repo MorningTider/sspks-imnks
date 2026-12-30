@@ -180,6 +180,9 @@ export interface EnvironmentPolicy {
         sources: Record<string, string>;
         requirements: Record<string, string>;
         allowUpgrade: boolean;
+        autoResolve?: boolean;
+        adaptDockerfile?: boolean;
+        trialBuild?: boolean;
     } | null;
 }
 
@@ -189,6 +192,26 @@ function policyPath(projectId: string) {
         "/projects/" +
         encodeURIComponent(projectId) +
         "/environment"
+    );
+}
+export interface EnvironmentDirectoryStatus {
+    entries: number;
+    platforms: string[];
+    convertedAt?: number | null;
+    syncing: boolean;
+    failures: number;
+    sources?: Array<{
+        template: string;
+        origin: string;
+        proxied: boolean;
+        versions: Record<string, string[]>;
+        failure?: string | null;
+    }>;
+}
+export function environmentDirectory(projectId: string, sync = false) {
+    return request<EnvironmentDirectoryStatus>(
+        policyPath(projectId) + "/directory",
+        sync ? { method: "POST" } : {},
     );
 }
 export function readEnvironmentPolicy(projectId: string) {

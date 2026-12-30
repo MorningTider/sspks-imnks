@@ -144,7 +144,7 @@ def _entries(root, kinds):
             key, dot, suffix = entry.name.partition(".")
             if not _KEY.fullmatch(key) or (dot and not suffix) or suffix not in {
                     "git": ("",), "downloads": ("", "part"), "layers": ("", "stage", "old"),
-                    "auto-dependencies": ("", "stage")}[kind]:
+                    "auto-dependencies": ("", "stage"), "environment-trials": ("",)}[kind]:
                 continue
             try:
                 info = entry.lstat()
@@ -164,7 +164,7 @@ def _entries(root, kinds):
                 continue  # Successful publish or foreground eviction during the scan.
 
 
-_KINDS = ("git", "downloads", "auto-dependencies", "layers")
+_KINDS = ("git", "downloads", "auto-dependencies", "layers", "environment-trials")
 
 
 def usage_bytes():

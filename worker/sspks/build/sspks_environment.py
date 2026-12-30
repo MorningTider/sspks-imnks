@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from sspks.build.sspks_auto_dependencies import check, read_lock, remaining
-from sspks.build.sspks_catalog import configure, selected_step
+from sspks.build.sspks_catalog import configure, expanded_candidates, selected_step
 from sspks.build.sspks_dependencies import dependency_log
 from sspks.build.sspks_requirements import script_requirements
 from sspks.build.sspks_script_tools import IMAGE_ID, PROBES
@@ -13,7 +13,7 @@ from sspks.build.sspks_versions import matches, satisfies
 from sspks.build.sspks_toolchain import managed_probe, parse_lock
 from sspks.build.sspks_trial import family, generate, labels, LAYOUT
 from sspks.runtime.sspks_core import DependencyArchiveError, worker_target_platform
-from sspks.runtime.sspks_inventory import record_image
+from sspks.runtime.sspks_inventory import record_image, reuse_trial
 from sspks.sources.sspks_image_recovery import backup, download_candidate, recover
 from sspks.sources.sspks_images import inspect_cached_image
 from sspks.sources.sspks_resources import retry_transient
@@ -139,18 +139,19 @@ def candidates(task, step):
     policy = task.get("environmentPlan") or {}
     if (task.get("replay") or step["autoToolchain"] not in ("script", "buildkit")
             or policy.get("enabled") is not True or policy.get("baseImage") != step["image"]):
-        return [], False
+        return None, False
     ids = policy.get("candidates")
-    check(isinstance(ids, list) and 1 <= len(ids) <= 32 and all(
+    automatic = (policy.get("catalog") or {}).get("autoResolve") is True
+    check(isinstance(ids, list) and (automatic or ids) and len(ids) <= 32 and all(
         isinstance(item, str) and IMAGE_ID.fullmatch(item) for item in ids)
         and len(set(ids)) == len(ids) and step["image"] not in ids, "Invalid pre-approved candidate IDs.")
     return ids, policy.get("generate") is True
 
 
-def select(task, step, index, workspace, commit, environment, deadline, log):
+def select(task, step, index, workspace, commit, environment, deadline, log, session=None):
     required, commands = demands(step, workspace, commit, environment, deadline)
     allowed, compose = candidates(task, step)
-    sources, upgrades = configure(task["environmentPlan"] if allowed else None, step, required, commands, COMMANDS)
+    sources, upgrades = configure(task["environmentPlan"] if allowed is not None else None, step, required, commands, COMMANDS)
     measured = {}
 
     def inspect(image):
@@ -187,7 +188,11 @@ def select(task, step, index, workspace, commit, environment, deadline, log):
         log("Environment recovery: " + message)
 
     donors, covered = {}, set()
-    for image in allowed:
+    choices = expanded_candidates(allowed, task, step, required, missing, environment,
+                                  workspace, deadline, log) if allowed is not None else ()
+    for image in choices:
+        if session and session.rollback and not session.was_source(index, image):
+            continue
         present = attempt(lambda: inspect(image))
         if not present:
             restored = recover(image, environment, workspace, deadline, recovery_log)
@@ -224,10 +229,17 @@ def select(task, step, index, workspace, commit, environment, deadline, log):
             covered.update(extra)
     else:
         check(compose and missing <= covered, reason + " No compatible approved environment.")
-        target = generate(original, donors, environment, deadline)
+        cached = session.composed(index, donors) if session else None
+        if cached and reuse_trial(cached, original, donors, environment):
+            target = cached
+        else:
+            check(not session or not session.rollback, "Previous environment no longer available.")
+            target = generate(original, donors, environment, deadline)
         check(inspect(target) and not measure(target), "Generated environment does not satisfy all tool locks.")
         attempt(lambda: trial(target, required, environment, deadline))
         mode, used = "COMPOSED", list(dict.fromkeys(donors.values()))
+    if session:
+        session.selected(index, target, donors if mode == "COMPOSED" else {}, log)
     for image in used:
         record_image(image, image, environment)
         if environment.get("SPK_WORKER_TASK_ID"):
@@ -236,12 +248,12 @@ def select(task, step, index, workspace, commit, environment, deadline, log):
     return selected_step(step, target, upgrades, measured[target], index, log)
 
 
-def preflight(task, stages, workspace, commit, environment, deadline):
+def preflight(task, stages, workspace, commit, environment, deadline, session=None):
     # A large build report truncates phase previews from the left. Keep the approval evidence at the tail.
     selections = []
 
     def log(line):
-        if line.startswith("Environment selection: "):
+        if line.startswith(("Environment selection: ", "Environment catalog: ", "Environment upgrade: ")):
             selections.append(line)
         else:
             dependency_log(workspace / "prepare-toolchain.log", line)
@@ -252,7 +264,7 @@ def preflight(task, stages, workspace, commit, environment, deadline):
             result.append(step)
             continue
         try:
-            result.append(select(task, step, index, workspace, commit, environment, deadline, log))
+            result.append(select(task, step, index, workspace, commit, environment, deadline, log, session))
             log(f"Environment preflight: {index} OK")
         except DependencyArchiveError as error:
             log(f"Environment preflight: {index} BLOCKED")
@@ -261,6 +273,9 @@ def preflight(task, stages, workspace, commit, environment, deadline):
         except (ValueError, AttributeError, TypeError, OSError, subprocess.SubprocessError) as error:
             log(f"Environment preflight: {index} BLOCKED")
             raise DependencyArchiveError("Cannot verify the requested environment or its manifests.") from error
-    for selection in selections:
-        dependency_log(workspace / "prepare-toolchain.log", selection)
+    if session:
+        session.evidence = selections
+    else:
+        for selection in selections:
+            dependency_log(workspace / "prepare-toolchain.log", selection)
     return result

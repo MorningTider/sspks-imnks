@@ -192,6 +192,37 @@ class NetworkRoutesTest {
             ".",
             "# sspks-https=file 10 sha256:pin https://files.example/file");
         String request = mapper.writeValueAsString(routes.forTask(defaults, policy, task, null, script, null, null));
+        task.setImage("sha256:" + "b".repeat(64));
+        assertEquals("mirror",
+            routes
+                .forTask(defaults,
+                    policy,
+                    task,
+                    null,
+                    null,
+                    "archive",
+                    null,
+                    true)
+                .network()
+                .imageMirror());
+        assertSame(defaults,
+            routes.forTask(defaults,
+                policy,
+                task,
+                null,
+                null,
+                "archive",
+                null,
+                false));
+        assertSame(defaults,
+            routes.forTask(defaults,
+                policy,
+                task,
+                null,
+                null,
+                "archive",
+                "package",
+                true));
         assertFalse(request.contains("catalog-only"));
         assertTrue(request.contains("gateway"));
         assertEquals(new ResourceFetchSettings.WorkerRoutes("gateway",

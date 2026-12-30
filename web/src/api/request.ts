@@ -36,14 +36,30 @@ export async function request<T>(
     path: string,
     options: RequestInit = {},
 ): Promise<T | null> {
-    const headers = new Headers(options.headers);
     if (options.method && options.method !== "GET") {
-        const csrf = await request<CsrfToken>("/api/public/csrf");
-        if (!csrf) throw new Error("无法获取请求验证令牌");
-        headers.set(csrf.headerName, csrf.token);
+        const send = await prepareMutation<T>(path, options);
+        return send();
     }
+    return sendRequest<T>(path, {
+        ...options,
+        headers: new Headers(options.headers),
+    });
+}
 
-    const response = await fetch(path, { ...options, headers });
+// 允许离页前准备好受保护的请求，pagehide 时可同步发出 keepalive。
+export async function prepareMutation<T>(path: string, options: RequestInit) {
+    const csrf = await request<CsrfToken>("/api/public/csrf");
+    if (!csrf) throw new Error("无法获取请求验证令牌");
+    const headers = new Headers(options.headers);
+    headers.set(csrf.headerName, csrf.token);
+    return () => sendRequest<T>(path, { ...options, headers });
+}
+
+async function sendRequest<T>(
+    path: string,
+    options: RequestInit,
+): Promise<T | null> {
+    const response = await fetch(path, options);
     if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw new RequestFailure(

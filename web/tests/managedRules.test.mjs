@@ -42,42 +42,110 @@ function intercept(t, handler) {
     });
 }
 
-test("语言规则支持多行标记和同组多个文件，保存后不产生未提交改动", async (t) => {
-    const initial = {
-        template: "go",
-        enabled: true,
-        markers: [["go.mod"]],
-        constraint: "*",
-        preset: "",
+const goRule = {
+    template: "go",
+    enabled: true,
+    markers: [["go.mod"]],
+    constraint: "*",
+    preset: "",
+};
+function directory(rules = [goRule]) {
+    return {
+        revision: 2,
+        rules,
+        defaults: {
+            go: {
+                primary: "go",
+                tools: ["go"],
+                required: ["go"],
+                executor: "shell",
+                repository: "golang",
+                markers: [["go.mod"]],
+            },
+            cmake: {
+                primary: "gcc",
+                tools: ["gcc", "clang", "cmake"],
+                required: ["gcc", "cmake"],
+                executor: "shell",
+                repository: "gcc",
+                markers: [["CMakeLists.txt"]],
+            },
+        },
+        presets: ["custom"],
     };
+}
+test("调整内置模板时只改弹窗副本，原条目和其他规则在保存前不变", async (t) => {
+    const initial = { ...goRule, template: "cmake", markers: [] };
+    const current = directory([initial, goRule]);
+    const editor = await panel("LanguageRuleDialog", {
+        directory: current,
+        template: "cmake",
+    });
+    assert.deepEqual(editor.conditional.value, ["clang"]);
+    assert.equal(editor.draft.value.files, "CMakeLists.txt");
+    assert.equal(editor.changed.value, false);
+    editor.draft.value.constraint = ">=13";
+    editor.draft.value.preset = "custom";
+    assert.equal(editor.changed.value, true);
+    assert.equal(current.rules[0].preset, "");
     let saved;
     intercept(t, (url, options) => {
         assert.equal(url, "/api/admin/toolchains/languages");
-        if (options.method === "PUT") saved = JSON.parse(options.body);
-        const rules = saved?.rules ?? [initial];
-        return {
-            revision: saved ? 3 : 2,
-            rules,
-            defaults: {},
-            presets: ["custom"],
-        };
+        saved = JSON.parse(options.body);
+        return { ...current, revision: 3, rules: saved.rules };
     });
-    const state = await panel("LanguageRulesPanel");
-    await state.sync();
-    assert.equal(state.dirty.value, false);
-    state.tool.value = "crystal";
-    state.add();
-    const added = state.draft.value[1];
+    await editor.save();
+    assert.deepEqual(saved, {
+        revision: 2,
+        rules: [{ ...initial, constraint: ">=13", preset: "custom" }, goRule],
+    });
+    assert.equal(current.rules[0].constraint, "*");
+});
+
+test("内置标记逐组回显，移除部分保留其余，清空后恢复继承", async () => {
+    const current = directory();
+    current.defaults.go.markers = [["go.mod", "go.sum"], ["go.work"]];
+    const editor = await panel("LanguageRuleDialog", {
+        directory: current,
+        template: "go",
+    });
+    assert.equal(editor.draft.value.files, "go.mod");
+    assert.deepEqual(editor.editedRule().markers, [["go.mod"]]);
+    editor.draft.value.files = "";
+    assert.deepEqual(editor.editedRule().markers, []);
+    const inherited = await panel("LanguageRuleDialog", {
+        directory: { ...current, rules: [] },
+        template: "go",
+    });
+    assert.equal(inherited.draft.value.files, "go.mod go.sum\ngo.work");
+    assert.deepEqual(inherited.editedRule().markers, []);
+    inherited.draft.value.files = "go.work";
+    assert.deepEqual(inherited.editedRule().markers, [["go.work"]]);
+});
+
+test("扩展工具支持多组标记及同组文件，独立提交并保留其他规则", async (t) => {
+    let saved;
+    intercept(t, (url, options) => {
+        assert.equal(url, "/api/admin/toolchains/languages");
+        assert.equal(options.method, "PUT");
+        saved = JSON.parse(options.body);
+        return { ...directory(saved.rules), revision: 3 };
+    });
+    const editor = await panel("LanguageRuleDialog", {
+        directory: directory(),
+        template: "",
+    });
+    const added = editor.draft.value;
+    added.tool = "crystal";
     added.preset = "custom";
     added.files = "shard.yml \n";
     assert.equal(added.files, "shard.yml \n");
     added.files = "shard.yml shard.lock\n*.cr";
-    assert.equal(state.dirty.value, true);
-    await state.sync(true);
+    await editor.save();
     assert.deepEqual(saved, {
         revision: 2,
         rules: [
-            initial,
+            goRule,
             {
                 template: "custom:crystal:long",
                 enabled: true,
@@ -87,8 +155,49 @@ test("语言规则支持多行标记和同组多个文件，保存后不产生�
             },
         ],
     });
-    assert.equal(state.dirty.value, false);
-    assert.equal(state.draft.value[1].files, added.files);
+});
+
+test("无预设、非法标记、重复工具均不发起保存，过期修订保留输入", async (t) => {
+    const zig = {
+        ...goRule,
+        template: "custom:zig:version",
+        markers: [["build.zig"]],
+        preset: "custom",
+    };
+    const editor = await panel("LanguageRuleDialog", {
+        directory: directory([zig]),
+        template: "",
+    });
+    const form = editor.draft.value;
+    let requests = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-Test", token: "fixture" },
+            });
+        requests++;
+        return Response.json(
+            { msg: "语言规则已更新，请重新加载。", errorCode: "0040132" },
+            { status: 409 },
+        );
+    });
+    Object.assign(form, { tool: "example", files: "project.config" });
+    await editor.save();
+    assert.match(editor.error.value, /预设/);
+    form.preset = "custom";
+    form.files = "../file";
+    await editor.save();
+    assert.match(editor.error.value, /标记/);
+    Object.assign(form, { tool: "zig", probe: "version", files: "build.zig" });
+    await editor.save();
+    assert.match(editor.error.value, /已存在|已添加/);
+    assert.equal(requests, 0);
+    form.tool = "other";
+    await editor.save();
+    assert.equal(requests, 1);
+    assert.match(editor.error.value, /重新加载/);
+    assert.equal(form.files, "build.zig");
+    assert.equal(form.tool, "other");
 });
 
 test("只组合已审批的不同模块，按选定顺序提交精确版本，返回草稿", async (t) => {

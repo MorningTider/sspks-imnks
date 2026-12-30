@@ -1,5 +1,5 @@
 import type { Device } from "./devices";
-import { request } from "./request";
+import { prepareMutation, request } from "./request";
 
 export type TerminalTarget = Pick<
     Device,
@@ -62,5 +62,21 @@ export const exchangeTerminal = (
     scope?: Scope,
 ) =>
     send<TerminalMessage>(device, "exchange", { id, cols, rows, input }, scope);
-export const closeTerminal = (device: string, id: string, scope?: Scope) =>
-    send<void>(device, "close", { id }, scope);
+export function prepareTerminalClose(
+    device: string,
+    id: string,
+    scope?: Scope,
+) {
+    return prepareMutation<void>(url(device, "close", scope), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+        cache: "no-store",
+        keepalive: true,
+    });
+}
+
+export async function closeTerminal(device: string, id: string, scope?: Scope) {
+    const close = await prepareTerminalClose(device, id, scope);
+    await close();
+}

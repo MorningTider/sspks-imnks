@@ -85,13 +85,44 @@ async function exercise(page, touch) {
         };
         window.attempts = [];
         let queued = false;
+        let settings = {
+            revision: 1,
+            environments: [],
+            protectedIds: [],
+            services: {},
+            runtime: {},
+        };
+        const languages = { revision: 0, defaults: {}, rules: [], presets: [] };
         window.fetch = async (url, options = {}) => {
             const ok = (data) => Response.json({ data });
             if (url === "/api/public/csrf")
                 return ok({ headerName: "X-Test", token: "csrf" });
+            if (url === "/api/admin/platform/settings/automation") {
+                if (options.method === "PUT") {
+                    settings = JSON.parse(options.body);
+                    settings.revision++;
+                    languages.presets = settings.environments
+                        .filter(
+                            (env) =>
+                                env.executor === "shell" &&
+                                env.platform &&
+                                env.tools?.zig === "0.13.0" &&
+                                !env.dependency,
+                        )
+                        .map((env) => env.name);
+                }
+                return ok(settings);
+            }
+            if (url === toolchains + "/languages") {
+                if (options.method === "PUT")
+                    Object.assign(languages, JSON.parse(options.body), {
+                        revision: 1,
+                    });
+                return ok(languages);
+            }
             if (url === toolchains)
                 return ok({
-                    templates: [],
+                    templates: languages.rules.map((rule) => rule.template),
                     automaticTemplates: [],
                     registries: [],
                     locks: [
@@ -201,11 +232,62 @@ async function exercise(page, touch) {
                     page: 1,
                     pageSize: 20,
                 });
+            if (url === policy + "/directory") {
+                const empty = {
+                    entries: 0,
+                    failures: 0,
+                    syncing: false,
+                    platforms: [],
+                };
+                if (options.method === "POST") {
+                    window.attempts.push("directory");
+                    return ok({ ...empty, syncing: true });
+                }
+                if (!window.attempts.includes("directory")) return ok(empty);
+                const versions = [
+                    "python 3.13.2",
+                    "python 3.12.16",
+                    "python 3.11.15",
+                    "python 3.10.20",
+                    "python 3.9.25",
+                ];
+                if (window.authorized?.catalog?.autoResolve)
+                    versions.unshift("python 3.14.1");
+                return ok({
+                    entries: versions.length * 2,
+                    failures: 1,
+                    syncing: false,
+                    platforms: ["linux/amd64", "linux/arm64"],
+                    convertedAt: 1788267610000,
+                    sources: [
+                        {
+                            template: "python",
+                            origin: "hub.docker.com",
+                            proxied: false,
+                            versions: {
+                                "linux/amd64": versions,
+                                "linux/arm64": versions,
+                            },
+                            failure: null,
+                        },
+                        {
+                            template: "dotnet",
+                            origin: "mcr.microsoft.com",
+                            proxied: true,
+                            versions: {},
+                            failure: "0040095",
+                        },
+                    ],
+                });
+            }
             if (url === policy) {
                 if (options.method === "PUT") {
                     window.attempts.push("authorize");
                     window.authorized = JSON.parse(options.body);
-                    return ok({ ...JSON.parse(options.body), revision: 1 });
+                    return ok({
+                        ...window.authorized,
+                        revision: window.authorized.revision + 1,
+                    });
                 }
                 return ok({
                     revision: 0,
@@ -232,7 +314,7 @@ async function exercise(page, touch) {
                 [
                     document.documentElement,
                     ...document.querySelectorAll(
-                        ".recent,.schedule-table,details[open],dialog",
+                        ".recent,.schedule-table,details[open],details[open] > ul > li,dialog",
                     ),
                 ]
                     .filter((elem) => elem.scrollWidth > elem.clientWidth + 1)
@@ -323,6 +405,144 @@ async function exercise(page, touch) {
         "reclaim",
         "authorize",
     ]);
+    // 用当前修订补齐镜像。推荐配置需保留手填项，目录同步和项目授权分别提交。
+    const previous = await page.evaluate(() => window.authorized);
+    const example = page.locator("summary").filter({ hasText: "配置示例" });
+    if (touch) await click(example);
+    else await example.press("Enter");
+    await page.getByText("pyproject.toml", { exact: true }).waitFor();
+    await fits();
+    await click(example);
+    const base = page.getByRole("textbox", { name: /当前固定的执行镜像 ID/ });
+    await base.fill("");
+    await click(button("填入推荐配置"));
+    await page.getByText(/暂无可用版本/).waitFor();
+    const report = page.locator("summary").filter({
+        hasText: "查看各工具的版本与查询出口",
+    });
+    assert.equal(await report.count(), 0);
+    await fits();
+    assert.equal(await base.inputValue(), previous.baseImage);
+    assert.ok(
+        await base.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+    );
+    assert.equal(await page.locator("input[type=checkbox]:checked").count(), 6);
+    await click(button("同步可信目录"));
+    await button("同步中…").waitFor();
+    assert.ok(await button("同步中…").isDisabled());
+    await fits();
+    await click(button("刷新目录状态"));
+    await page.getByText(/10 项 ·/).waitFor();
+    await page.getByText(/1 项失败/).waitFor();
+    if (touch) await click(report);
+    else await report.press("Enter");
+    const rows = page
+        .getByRole("region", { name: "可信工具目录" })
+        .getByRole("listitem");
+    await rows.first().waitFor();
+    assert.equal(await rows.count(), 2);
+    const direct = await rows.first().innerText();
+    assert.match(direct, /python · hub\.docker\.com（直连）/);
+    assert.match(direct, /linux\/amd64 · python 3\.13\.2、python 3\.12\.16/);
+    assert.match(direct, /linux\/arm64 · python 3\.13\.2、python 3\.12\.16/);
+    const proxy = await rows.last().innerText();
+    assert.match(proxy, /dotnet · mcr\.microsoft\.com（经代理）/);
+    assert.match(proxy, /同步失败 · 0040095/);
+    assert.doesNotMatch(proxy, /等待同步|python/);
+    await fits();
+    await click(report);
+    await rows.first().waitFor({ state: "hidden" });
+    const sources = page
+        .locator("summary")
+        .filter({ hasText: "自动选型如何使用镜像源" });
+    await click(sources);
+    await page
+        .getByText(/服务连接与代理 → 网络出口 → Docker 镜像拉取/)
+        .waitFor();
+    await fits();
+    await click(sources);
+    await fits();
+    const trial = page.getByRole("checkbox", {
+        name: /真实项目试构建 用项目源码/,
+    });
+    await click(trial);
+    await click(button("保存授权"));
+    await page
+        .getByRole("alert")
+        .filter({ hasText: "需要启用真实项目试构建" })
+        .waitFor();
+    await click(trial);
+    await click(button("保存授权"));
+    await fits();
+    await click(button("取消"));
+    assert.deepEqual(await page.evaluate(() => window.attempts), [
+        "reclaim",
+        "authorize",
+        "directory",
+    ]);
+    await click(button("保存授权"));
+    await click(dialog.getByRole("button", { name: "保存授权" }));
+    await page.getByText("已保存环境授权。").waitFor();
+    await page.getByText(/12 项 ·/).waitFor();
+    await click(report);
+    await rows
+        .first()
+        .getByText(/linux\/amd64 · python 3\.14\.1/)
+        .waitFor();
+    await fits();
+    assert.deepEqual(await page.evaluate(() => window.authorized), {
+        ...previous,
+        revision: previous.revision + 1,
+        generate: true,
+        catalog: {
+            ...previous.catalog,
+            autoResolve: true,
+            adaptDockerfile: true,
+            trialBuild: true,
+        },
+    });
+    assert.deepEqual(await page.evaluate(() => window.attempts), [
+        "reclaim",
+        "authorize",
+        "directory",
+        "authorize",
+    ]);
+    // 从空预设开始，跨分区返回时重新读取选项，保存后直接预选新工具。
+    await click(button("语言与工具规则"));
+    await click(button("新增编译工具"));
+    const rule = page.getByRole("dialog");
+    await click(rule.getByRole("button", { name: "前往环境预设" }));
+    await click(button("添加环境"));
+    await page
+        .getByRole("textbox", { name: "名称", exact: true })
+        .fill("zig-offline");
+    await page
+        .getByRole("combobox", { name: "目标架构" })
+        .selectOption("linux/amd64");
+    await page
+        .getByRole("textbox", { name: "固定镜像" })
+        .fill("sha256:" + "d".repeat(64));
+    await page.getByRole("textbox", { name: /工具版本/ }).fill("zig=0.13.0");
+    await click(button("保存预设"));
+    await page.getByText(/预设已保存/).waitFor();
+    await click(button("语言与工具规则"));
+    await click(button("新增编译工具"));
+    await rule.getByRole("textbox", { name: "工具可执行文件" }).fill("zig");
+    await rule
+        .getByRole("combobox", { name: "探测参数" })
+        .selectOption("version");
+    await rule.getByRole("textbox", { name: "标记文件" }).fill("build.zig");
+    await rule
+        .getByRole("combobox", { name: "编译镜像预设" })
+        .selectOption("zig-offline");
+    await click(button("保存规则"));
+    await click(button("去工具目录预览"));
+    assert.equal(
+        await page.getByRole("combobox", { name: "构建模板" }).inputValue(),
+        "custom:zig:version",
+    );
+    await page.getByRole("textbox", { name: "zig 版本要求" }).waitFor();
+    await fits();
     assert.deepEqual(errors, []);
 }
 const browser = await chromium.launch({

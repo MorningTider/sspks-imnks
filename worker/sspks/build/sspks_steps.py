@@ -114,10 +114,13 @@ class ScriptStepExecutor:
     def prepare(self, step, workspace, index):
         script = workspace / f"stage-{index}.script"
         script.write_text(step["command"], encoding="utf-8")
-        return "custom", {
+        options = {
             "SPK_WORKER_STAGE_COMMAND": str(script),
             "SPK_WORKER_STAGE_EXECUTOR": self.interpreter,
         }
+        if self.interpreter == "buildkit-shell" and "_dockerfilePlan" in step:
+            options.update(step["_dockerfilePlan"].stage(workspace))
+        return "custom", options
 
 
 STEP_EXECUTORS: dict[str, StepExecutor] = {
@@ -173,10 +176,13 @@ class LayerSlot(NamedTuple):
 
 def prepare_layer_cache(step, workspace, environment, index):
     """Never share a writable mount. A contending build can run without caching."""
-    if (step.get("executor") != "buildkit-shell" or not environment.get("SPK_WORKER_CACHE_SCOPE")
+    if (environment.get("SPK_WORKER_PROJECT_TRIAL") or step.get("executor") != "buildkit-shell"
+            or not environment.get("SPK_WORKER_CACHE_SCOPE")
             or not step.get("command", "").startswith("# sspks-cache=project\n")
             or not POLICY.get().get("cacheEnabled", True)):
         return None
+    if overlay := step.get("_dockerfilePlan"):
+        step = dict(step, _dockerfilePlan=overlay.fingerprint)
     key = hashlib.sha256(json.dumps([trust_scope(environment), step], sort_keys=True).encode()).hexdigest()
     handle = None
     try:

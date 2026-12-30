@@ -173,6 +173,10 @@ usePolling(
             :refresh-seconds="interval"
             :active="visible"
         />
+        <p class="muted">
+            可按版本和架构分别准备多个镜像。准备成功后，可在「环境预设」填写完整镜像
+            ID，或到「项目构建环境 → 项目环境适配」点「查看预热镜像」加入候选。
+        </p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="loading && !settings" role="status">正在读取镜像缓存…</p>
         <template v-if="settings">

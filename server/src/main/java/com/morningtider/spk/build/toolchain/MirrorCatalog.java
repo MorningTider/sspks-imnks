@@ -228,6 +228,25 @@ public class MirrorCatalog {
             probe);
     }
 
+    /** 批量同步仅收录当前授权站点中指定架构的子清单，返回前再确认授权未变。 */
+    List<Candidate> directory(TrustedToolImages.Access access,
+        String template,
+        String platform,
+        List<ToolRequirement> rules) {
+        Endpoint endpoint = current();
+        if (!endpoint.host().equals(access.origin()) ||
+            endpoint.revision() != access.revision()) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+        if (endpoint.managed() && access.proxy() != Proxy.NO_PROXY) throw new BuildException(BuildErrorCode.TOOLCHAIN_PUBLIC_DIRECT);
+        if (platform == null || !platform.matches("linux/(amd64|arm64)")) throw new BuildException(BuildErrorCode.TOOLCHAIN_REQUIREMENT);
+        List<Candidate> rows = registry.directory(endpoint,
+            template,
+            platform,
+            rules,
+            access.proxy());
+        if (!endpoint.equals(current())) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
+        return rows;
+    }
+
     List<Candidate> resolve(TrustedToolImages.Access access,
         String template,
         String platform,

@@ -49,6 +49,25 @@ public class WorkerRoutePolicy {
         BuildScriptDto script,
         String sourceArchive,
         String applicationArchive) {
+        return forTask(fetch,
+            policy,
+            task,
+            pipeline,
+            script,
+            sourceArchive,
+            applicationArchive,
+            false);
+    }
+
+    /** 自动适配的脚本在本地基础镜像之外还可能使用已授权的 Docker Hub 工具镜像。 */
+    public ResourceFetchSettings forTask(ResourceFetchSettings fetch,
+        ServicePolicy policy,
+        BuildTaskDo task,
+        BuildPipelineDto pipeline,
+        BuildScriptDto script,
+        String sourceArchive,
+        String applicationArchive,
+        boolean enableMirror) {
         boolean packageOnly = applicationArchive != null;
         boolean git =
             !"WORKSPACE".equals(task.getSource()) &&
@@ -81,7 +100,8 @@ public class WorkerRoutePolicy {
                 (!task.isReplay() && pythonWheels(pipeline)));
         boolean mirror =
             !packageOnly &&
-            (official(task.getImage()) ||
+            (enableMirror ||
+                official(task.getImage()) ||
                 (script != null && official(script.image())));
         if (!packageOnly) {
             List<BuildPipelineStageDto> stages =

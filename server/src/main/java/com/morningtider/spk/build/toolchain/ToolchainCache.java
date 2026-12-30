@@ -67,7 +67,7 @@ public class ToolchainCache {
         return settings.operations();
     }
 
-    private static String scope(Access access) {
+    static String scope(Access access) {
         String value =
             access.origin() + "\n" + access.route() + "\n" + access.proxy();
         if (!access.metadata().isEmpty()) value +=

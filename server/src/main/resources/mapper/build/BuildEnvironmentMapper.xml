@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildEnvironmentMapper">
+    <select id="usesDirectory" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM spk_project_environment_policies e
+        JOIN upstream_projects p ON e.project_id=p.id WHERE e.enabled=1 AND json_extract(e.candidates_json,'$.catalog.autoResolve')=1)
+    </select>
+    <select id="target" resultType="string">
+        SELECT COALESCE((SELECT platform FROM spk_build_targets WHERE task_id=#{task}), 'linux/amd64')
+    </select>
     <select id="exists" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM upstream_projects WHERE id=#{project})
     </select>

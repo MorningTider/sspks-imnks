@@ -119,23 +119,8 @@ public class ToolchainCatalog {
     /** 返回模板、实际启用的公共目录及最近五十条锁。 */
     public Overview overview() {
         Map<String, LanguageRules.Rule> configured = configured();
-        List<String> templates = Stream.concat(ToolchainDefinitions.BUILTINS.keySet().stream(),
-            configured.keySet().stream())
-            .distinct()
-            .filter(name ->
-                    !configured.containsKey(name) ||
-                    configured.get(name).enabled())
-            .sorted()
-            .toList();
-        List<String> automatic = settings.operations().toolchainPublicEnabled()
-            ? templates
-                  .stream()
-                  .filter(name ->
-                          !configured.containsKey(name) ||
-                          configured.get(name).preset().isBlank())
-                  .filter(this::registryAllowed)
-                  .toList()
-            : List.of();
+        List<String> templates = templates(configured);
+        List<String> automatic = automatic(templates, configured);
         return new Overview(templates,
             automatic
                 .stream()
@@ -145,6 +130,34 @@ public class ToolchainCatalog {
                 .toList(),
             pipelines.recentToolchains(),
             automatic);
+    }
+
+    List<String> automaticTemplates(Map<String, LanguageRules.Rule> configured) {
+        return automatic(templates(configured), configured);
+    }
+
+    private List<String> templates(Map<String, LanguageRules.Rule> configured) {
+        return Stream.concat(ToolchainDefinitions.BUILTINS.keySet().stream(),
+            configured.keySet().stream())
+            .distinct()
+            .filter(name ->
+                    !configured.containsKey(name) ||
+                    configured.get(name).enabled())
+            .sorted()
+            .toList();
+    }
+
+    private List<String> automatic(List<String> templates,
+        Map<String, LanguageRules.Rule> configured) {
+        return settings.operations().toolchainPublicEnabled()
+            ? templates
+                  .stream()
+                  .filter(name ->
+                          !configured.containsKey(name) ||
+                          configured.get(name).preset().isBlank())
+                  .filter(this::registryAllowed)
+                  .toList()
+            : List.of();
     }
 
     boolean publicAllowed(String template) {

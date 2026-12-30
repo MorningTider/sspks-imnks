@@ -65,6 +65,21 @@ class InventoryTest(unittest.TestCase):
         with patch.object(time, "time", return_value=self.expires):
             inventory.register_trial(IMAGE, self.env)
 
+    def test_trial_reuse_needs_local_ownership_same_project_and_exact_composition(self):
+        base, node, go = ("sha256:" + value * 64 for value in "abc")
+        donors = {"node": node, "go": go}
+        with patch.object(time, "time", return_value=self.expires):
+            inventory.register_trial(IMAGE, self.env, inventory.composition_key(base, donors))
+        self.assertFalse(inventory.reuse_trial(IMAGE, base, donors, dict(self.env, SPK_WORKER_PROJECT_ID=OTHER)))
+        self.assertFalse(inventory.reuse_trial(IMAGE, base, dict(reversed(list(donors.items()))), self.env))
+        self.assertFalse(inventory.reuse_trial(IMAGE, node, donors, self.env))
+        self.evidence[-1] = OTHER
+        self.assertFalse(inventory.reuse_trial(IMAGE, base, donors, self.env))
+        self.evidence[-1] = TASK
+        self.assertTrue(inventory.reuse_trial(IMAGE, base, donors, dict(self.env, SPK_WORKER_TASK_ID=OTHER)))
+        self.assertEqual(inventory.reclaim(self.owner, self.command)["state"], "BLOCKED")
+        self.assertTrue(inventory.sample(self.owner)["images"][0]["managed"])
+
     def test_approved_trial_removed_once_only_after_expiry(self):
         self.create_trial()
         self.assertEqual(inventory.reclaim(self.owner, self.command)["state"], "SUCCEEDED")

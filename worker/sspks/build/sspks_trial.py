@@ -10,7 +10,7 @@ import tarfile
 from sspks.build.sspks_auto_dependencies import check, remaining
 from sspks.build.sspks_script_tools import IMAGE_ID
 from sspks.runtime.sspks_core import IDENTIFIER, worker_target_platform
-from sspks.runtime.sspks_inventory import register_trial
+from sspks.runtime.sspks_inventory import composition_key, register_trial
 
 # Only fixed Linux tool layouts. Do not copy a project checkout, run a Dockerfile or install packages.
 LAYOUT = {"node": ("/usr/local", ("node", "npm", "npx")),
@@ -125,5 +125,5 @@ def generate(base, donors, environment, deadline):
         options = [option for change in changes for option in ("--change", change)]
         image = docker(environment, deadline, "commit", *options, target)
         check(IMAGE_ID.fullmatch(image) and image not in (base, *donors.values()), "Invalid generated image.")
-        register_trial(image, environment)
+        register_trial(image, environment, composition_key(base, donors))
         return image

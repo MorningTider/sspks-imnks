@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+import { h } from "vue";
+import { renderToString } from "vue/server-renderer";
 
 const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),
@@ -11,6 +13,52 @@ const vite = await createServer({
 after(() => vite.close());
 const { matchCoverage, inventoryProblem, inventoryWarning, checkFeedCoverage } =
     await vite.ssrLoadModule("/src/utils/feedCoverage.ts");
+
+test("实时聚合的允许和排除列表独立显示，兼容逗号并保存为去重后的数组", async (t) => {
+    const { default: Feed } = await vite.ssrLoadModule(
+        "/src/components/ExternalFeedPanel.vue",
+    );
+    const rule = {
+        enabled: true,
+        priority: 3,
+        allowIds: ["alpha", "beta"],
+        denyIds: ["other"],
+        confirmed: true,
+        fallback: true,
+        revision: "test",
+    };
+    let saved;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "example" },
+            });
+        assert.equal(url, "/api/admin/sources/feeds/community");
+        if (options.method === "PUT") saved = JSON.parse(options.body);
+        return Response.json({ data: saved ?? rule });
+    });
+    let state;
+    const panel = {
+        ...Feed,
+        setup(props, context) {
+            state ??= Feed.setup(props, context);
+            return state;
+        },
+    };
+    await renderToString(h(panel));
+    await state.configure({ id: "community", name: "社区", firmware: "7.4" });
+    const html = await renderToString(h(panel));
+    for (const id of ["alpha", "beta", "other"])
+        assert.match(html, new RegExp('<input[^>]*value="' + id + '"'));
+    state.allow.value = "beta\nnext，beta";
+    state.deny.value = "exclude,other\nexclude";
+    await state.save();
+    assert.deepEqual(saved, {
+        ...rule,
+        allowIds: ["beta", "next"],
+        denyIds: ["exclude", "other"],
+    });
+});
 
 const device = {
     id: "nas+1",

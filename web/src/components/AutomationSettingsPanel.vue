@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import WorkerSchedulingFields from "./WorkerSchedulingFields.vue";
 import StageLimitsEditor from "./StageLimitsEditor.vue";
+import LineListField from "./LineListField.vue";
 import OperationsPolicyFields from "./OperationsPolicyFields.vue";
 import ServicePolicyFields from "./ServicePolicyFields.vue";
 import MirrorRegistry from "./MirrorRegistry.vue";
@@ -47,6 +48,9 @@ const ids = ref("");
 const busy = ref(false);
 const error = ref("");
 const message = ref("");
+function clearMessage() {
+    message.value = "";
+}
 interface Revision {
     revision: number;
     operator: string | null;
@@ -332,7 +336,7 @@ onMounted(load);
                 重新载入
             </button>
         </header>
-        <form v-if="policy" @submit.prevent="save" @input="message = ''">
+        <form v-if="policy" @submit.prevent="save" @input="clearMessage">
             <fieldset :disabled="busy">
                 <OperationsPolicyFields
                     v-if="
@@ -551,7 +555,9 @@ onMounted(load);
                         构建环境 · {{ policy.environments.length }}
                     </summary>
                     <p>
-                        需要使用指定镜像或离线依赖时，可添加预设。填好目标架构和镜像内的实际工具版本后，自动接入会优先匹配。修改预设不会变更已有配方。
+                        填写目标架构和镜像内的实际工具版本后，自动接入会优先匹配兼容预设。要新增独立编译工具，请选
+                        shell
+                        执行器，留空离线依赖，保存后到「语言与工具规则」登记工具和标记文件。已有配方保持不变。
                     </p>
                     <p v-if="environmentError" class="error" role="alert">
                         {{ environmentError }}
@@ -598,16 +604,15 @@ onMounted(load);
                                 pattern="[a-f0-9]{64}"
                                 placeholder="可选"
                         /></label>
-                        <label class="tool-list"
-                            >工具版本（每行一项）
-                            <textarea
-                                v-model="toolLists[i]"
-                                rows="3"
-                                spellcheck="false"
-                                maxlength="1250"
-                                placeholder="工具名=准确版本号"
-                            ></textarea>
-                        </label>
+                        <LineListField
+                            v-model="toolLists[i]"
+                            class="tool-list"
+                            label="工具版本"
+                            :max-rows="20"
+                            placeholder="工具名=准确版本号，例如 node=22.2.0"
+                            :disabled="busy"
+                            @update:model-value="clearMessage"
+                        />
                         <StageLimitsEditor :value="env" />
                         <button type="button" @click="removeEnvironment(i)">
                             移除环境
@@ -624,20 +629,21 @@ onMounted(load);
                 <details v-if="scope === 'publishing'" open>
                     <summary>署名与发布保护</summary>
                     <p>部署锁定项（只读）　{{ locked.join("、") || "无" }}</p>
-                    <div class="fields">
+                    <div class="fields publishing">
                         <label
                             >新增配方默认发布者<input
                                 v-model.trim="policy.runtime.publisher"
                                 placeholder="沿用部署值"
                                 maxlength="80"
                         /></label>
-                        <label
-                            >额外保护的套件 ID<textarea
-                                v-model="ids"
-                                rows="3"
-                                placeholder="每行一个套件 ID"
-                            ></textarea>
-                        </label>
+                        <LineListField
+                            v-model="ids"
+                            label="额外保护的套件 ID"
+                            placeholder="输入套件 ID"
+                            :max-rows="100"
+                            :disabled="busy"
+                            @update:model-value="clearMessage"
+                        />
                     </div>
                 </details>
                 <ServicePolicyFields
@@ -742,6 +748,9 @@ summary {
 .fields > label:only-child {
     max-width: 26rem;
 }
+.fields.publishing {
+    align-items: start;
+}
 .execution-limits {
     grid-template-columns: repeat(
         auto-fit,
@@ -762,17 +771,15 @@ summary {
 .tool-list {
     grid-column: 1/-1;
 }
-.tool-list textarea {
+.tool-list :deep(input) {
     font-family: monospace;
-    resize: vertical;
 }
 .fields label:has(input[type="checkbox"]) {
     display: flex;
     align-items: center;
 }
 .fields input:not([type="checkbox"]),
-.fields select,
-.fields textarea {
+.fields select {
     width: 100%;
     min-width: 0;
 }

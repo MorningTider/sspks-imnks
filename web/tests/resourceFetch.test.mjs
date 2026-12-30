@@ -392,6 +392,8 @@ test("六类出口按部署标识检测，变更选项不会显示旧结果", as
     });
     const html = await render();
     assert.equal(html.match(/测试连接 · /g)?.length, 6);
+    assert.match(html, /工具版本目录.*查询出口.*配置版本目录/s);
+    assert.match(html, /Docker 镜像拉取.*Docker Hub 官方镜像.*镜像缓存/s);
     assert.equal(html.match(/value="@direct"/g)?.length, 5);
     assert.equal(html.match(/value="mirror"/g)?.length, 1);
     await state.testRoute("toolchain", "approved");

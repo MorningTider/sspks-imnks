@@ -8,6 +8,7 @@ import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildEnvironmentMapper;
 import com.morningtider.spk.build.service.BuildEnvironmentService;
 import com.morningtider.spk.build.service.BuildImageService;
+import com.morningtider.spk.build.toolchain.RunnerDirectory;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import java.util.HashSet;
@@ -21,6 +22,9 @@ import org.springframework.transaction.annotation.Transactional;
 /** 按项目记录不可变的镜像 ID，远端取件须另行核对部署允许的仓库和清单摘要。 */
 @Service
 public class BuildEnvironmentServiceImpl implements BuildEnvironmentService {
+
+    @Resource
+    private RunnerDirectory directory;
 
     private static final Pattern IMAGE = Pattern.compile("sha256:[a-f0-9]{64}");
 
@@ -52,6 +56,12 @@ public class BuildEnvironmentServiceImpl implements BuildEnvironmentService {
             plan.baseImage() == null ||
             plan.revision() < 0 ||
             plan.revision() == Long.MAX_VALUE) throw invalid();
+        BuildEnvironmentPlan.Catalog catalog = plan.catalog();
+        boolean automatic = catalog != null && catalog.autoResolve();
+        if (catalog != null &&
+            ((automatic && !catalog.trialBuild()) ||
+                (catalog.adaptDockerfile() &&
+                    (!automatic || !catalog.allowUpgrade())))) throw invalid();
         List<String> allowed = plan.candidates();
         if (allowed == null ||
             allowed.size() > 32 ||
@@ -61,10 +71,10 @@ public class BuildEnvironmentServiceImpl implements BuildEnvironmentService {
             new HashSet<>(allowed).size() != allowed.size() ||
             allowed.contains(plan.baseImage()) ||
             (plan.enabled() &&
-                (allowed.isEmpty() || plan.baseImage().isEmpty())) ||
+                ((allowed.isEmpty() && !automatic) ||
+                    plan.baseImage().isEmpty())) ||
             (!plan.baseImage().isEmpty() &&
                 !IMAGE.matcher(plan.baseImage()).matches())) throw invalid();
-        BuildEnvironmentPlan.Catalog catalog = plan.catalog();
         if (catalog == null) return;
         if (!allowed.containsAll(catalog.sources().keySet()) ||
             catalog.requirements().size() > 32) throw invalid();
@@ -92,6 +102,9 @@ public class BuildEnvironmentServiceImpl implements BuildEnvironmentService {
         String actor) {
         validate(plan);
         if (plan.catalog() != null &&
+            (!plan.catalog().resolved().isEmpty() ||
+                plan.catalog().scope() != null)) throw invalid();
+        if (plan.catalog() != null &&
             plan
                 .catalog()
                 .sources()
@@ -113,13 +126,25 @@ public class BuildEnvironmentServiceImpl implements BuildEnvironmentService {
                 System.currentTimeMillis()) != 1) {
             throw new BuildException(BuildErrorCode.ENVIRONMENT_CHANGED);
         }
+        if (plan.enabled() &&
+            plan.catalog() != null &&
+            plan.catalog().autoResolve()) directory.start(false);
         return read(project);
     }
 
     @Override
     public void freeze(String task, BuildEnvironmentPlan plan) {
         validate(plan);
-        if (plan.enabled()) mapper.freeze(task, encode(plan));
+        if (!plan.enabled()) return;
+        BuildEnvironmentPlan.Catalog catalog = plan.catalog();
+        if (catalog != null && catalog.autoResolve()) {
+            RunnerDirectory.Frozen frozen = directory.freeze(mapper.target(task));
+            plan = withCatalog(plan,
+                catalog.snapshot(catalog.sources(),
+                    frozen.rows(),
+                    frozen.scope()));
+        }
+        mapper.freeze(task, encode(plan));
     }
 
     @Override
@@ -128,18 +153,31 @@ public class BuildEnvironmentServiceImpl implements BuildEnvironmentService {
         if (saved == null) return null;
         BuildEnvironmentPlan plan = decode(saved);
         BuildEnvironmentPlan.Catalog catalog = plan.catalog();
-        if (catalog == null || catalog.sources().isEmpty()) return plan;
-        // 冻结后撤销的远程取件权限立即生效，已批准的本地 ID 和原有版本锁仍然有效。
-        if (settings.operations().toolchainPublicEnabled() &&
-            catalog.sources().values().stream().allMatch(images::allowed)) return plan;
+        if (catalog == null) return plan;
+        boolean active = settings.operations().toolchainPublicEnabled();
+        Map<String, String> permitted =
+            active &&
+            catalog.sources().values().stream().allMatch(images::allowed)
+                ? catalog.sources()
+                : Map.of();
+        boolean current =
+            active &&
+            catalog.autoResolve() &&
+            directory.current(catalog.scope());
+        return withCatalog(plan,
+            catalog.snapshot(permitted,
+                current ? catalog.resolved() : List.of(),
+                current ? catalog.scope() : null));
+    }
+
+    private static BuildEnvironmentPlan withCatalog(BuildEnvironmentPlan plan,
+        BuildEnvironmentPlan.Catalog catalog) {
         return new BuildEnvironmentPlan(plan.revision(),
             plan.enabled(),
             plan.baseImage(),
             plan.candidates(),
             plan.generate(),
-            new BuildEnvironmentPlan.Catalog(Map.of(),
-                catalog.requirements(),
-                catalog.allowUpgrade()));
+            catalog);
     }
 
     private String encode(Object value) {

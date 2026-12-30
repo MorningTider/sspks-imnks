@@ -22,6 +22,8 @@ export const fixedImage =
     /^(?:[a-z0-9][a-z0-9./:_-]{0,240}@)?sha256:[0-9a-f]{64}$/;
 
 export function parseToolVersions(source: string) {
+    if (source.length > 1250)
+        throw new Error("工具版本合计最多填写 1250 个字符。");
     const entries = new Map<string, string>();
     for (const row of source.split(/\r?\n/)) {
         if (!row.trim()) continue;
@@ -31,7 +33,7 @@ export function parseToolVersions(source: string) {
             );
         if (!match)
             throw new Error(
-                "请按「工具名=版本号」每行填写一项，名称以小写字母开头，版本仅含数字和点。",
+                "请按「工具名=版本号」填写，名称以小写字母开头，版本仅含数字和点。",
             );
         if (entries.has(match[1]))
             throw new Error("工具 " + match[1] + " 重复，请只保留一个版本。");

@@ -110,6 +110,11 @@ public class BuildFailureDiagnosis {
             stage).category();
         if (category == null) return fallback;
         return switch (category) {
+            case "没有匹配的可信工具版本" -> "请在项目环境适配中同步可信目录，核对目标架构、版本范围和镜像变体";
+            case "构建工具版本不兼容" -> "请核对当前提交的工具声明、已锁版本和项目允许升级的范围";
+            case "构建工具缺失" -> "请检查执行镜像中的命令和 PATH，添加含所需编译器或解释器的候选";
+            case "系统库或头文件缺失" -> "请在候选环境中提供开发库，检查 pkg-config、头文件及链接路径";
+            case "项目依赖缺失" -> "请核对项目锁文件、依赖归档和当前解释器的依赖目录";
             case "Docker 挂载失败" -> mountFailure();
             case "Git 归档参数不受支持" -> "当前 Git 不支持归档参数 --mtime，请核对 Worker 的 Git 版本";
             case "Python 依赖无匹配版本" -> "pip 未找到兼容的依赖版本，请核对包索引、版本约束、Python 版本和架构";

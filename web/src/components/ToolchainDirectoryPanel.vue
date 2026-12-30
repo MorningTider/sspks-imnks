@@ -254,6 +254,13 @@ defineExpose({ load, showSources });
                 </div>
             </dl>
             <p class="muted">
+                <strong>查版本</strong>　点「配置版本目录」为 Docker Hub
+                模板选择提供标签和摘要的站点。可登记多个站点，每次启用一个。切换后，可在「项目环境适配」点「同步可信目录」更新候选版本。
+                <br />
+                <strong>下载镜像</strong>　点「配置网络」，在「网络出口 → Docker
+                镜像拉取」选择下载来源。切换版本目录不会改变 Worker 的拉取地址。
+            </p>
+            <p class="muted">
                 优先使用 {{ status.ttlMinutes }} 分钟内的匹配结果。{{
                     status.offlineHours
                         ? "临时网络故障时，可复用核验后 " +
@@ -410,8 +417,8 @@ defineExpose({ load, showSources });
                     {{ report.failure }}
                 </p>
                 <p class="muted">
-                    版本目录提供镜像标签和摘要。检测时仅读取镜像层样本，Worker
-                    的镜像拉取地址需单独配置。
+                    检测只下载镜像层样本。要验证 Worker
+                    能否拉取完整镜像，请在「镜像缓存」按目标架构和摘要准备镜像。
                 </p>
                 <ToolchainMirrorEditor ref="editor" @saved="saved" />
             </details>
