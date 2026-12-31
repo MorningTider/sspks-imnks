@@ -1663,3 +1663,294 @@ test("Compose 自动接入按 ARM64 设备写入 INFO，预备与归档只选同
         ],
     );
 });
+
+const serverNodeTools = [
+    { tool: "node", constraint: ">=22", evidence: "package.json" },
+];
+const serverNodeMatch = {
+    ...resolution,
+    template: "npm",
+    image: "example.invalid/node@sha256:" + "a".repeat(64),
+    versions: { node: "22.0.0" },
+    lock: "linux/amd64;node=22.0.0",
+};
+function webAndGo() {
+    const inputs = sourceTools();
+    inputs[2].buildLocations[0].plan = {
+        goTarget: ".",
+        webDirectory: "ui",
+        webOutput: "ui/dist",
+    };
+    inputs[2].buildLocations.push({
+        workDirectory: "ui",
+        templates: ["npm"],
+        tools: serverNodeTools,
+    });
+    return inputs;
+}
+test("确认 go:embed 指向相邻的前端产物后，分步锁定两个镜像再由 Go 组包", async (t) => {
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...webAndGo(),
+        resolution,
+        serverNodeMatch,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.equal(calls.at(-1)[0], setupPath, (await render()).slice(0, 1400));
+    const recipe = calls.at(-1)[2].recipe;
+    assert.equal(recipe.packageStep, "app");
+    assert.equal(recipe.stages.length, 2);
+    const [web, go] = recipe.stages;
+    assert.equal(web.workDirectory, "ui");
+    assert.equal(web.toolchainLock, serverNodeMatch.lock);
+    assert.equal(web.image, serverNodeMatch.image);
+    assert.deepEqual(go.inputSteps, ["web"]);
+    assert.equal(go.toolchainLock, resolution.lock);
+    assert.match(go.command, /test ! -L .\/ui/);
+    assert.match(go.command, /cp -R -- \/stage-inputs\/web\/dist .\/ui\/dist/);
+    assert.match(go.command, /go build -mod=readonly -o dist\/app [.]$/);
+    assert.match(recipe.serviceScript, /exec .\/dist\/app/);
+});
+test("前端和服务端的目标架构不一致时不调度", async (t) => {
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...webAndGo(),
+        resolution,
+        { ...serverNodeMatch, platform: "linux/arm64" },
+    ]);
+    const { state } = await form(Automation, { project: tag, quick: true });
+    await state.load(true);
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 0);
+    assert.equal(calls.at(-1)[2].template, "npm");
+});
+test("独立 Node.js 入口只接受指定的 DSM 运行时和 dist 文件名", async (t) => {
+    const inputs = sourceTools();
+    inputs[2].buildLocations = [
+        {
+            workDirectory: "api",
+            templates: ["npm"],
+            tools: serverNodeTools,
+            entries: ["scripts.start"],
+            plan: { nodeEntry: "dist/server.cjs" },
+        },
+    ];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        serverNodeMatch,
+        enabled,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    state.executable.value = "/var/packages/runtime22/target/bin/node";
+    await state.load(true);
+    assert.equal(calls.at(-1)[0], setupPath, (await render()).slice(0, 1400));
+    const recipe = calls.at(-1)[2].recipe;
+    assert.match(recipe.packageInfo, /install_dep_packages="runtime22"/);
+    assert.match(
+        recipe.serviceScript,
+        /^#!\/bin\/sh\n# sspks-node=dist\/server.cjs\n/,
+    );
+    assert.match(
+        recipe.serviceScript,
+        /exec \/var\/packages\/runtime22\/target\/bin\/node .\/dist\/server.cjs/,
+    );
+});
+test("未确认群晖上的 Node.js 运行时保留提示，不自动接入", async (t) => {
+    const inputs = sourceTools();
+    inputs[2].buildLocations = [
+        {
+            workDirectory: "api",
+            templates: ["npm"],
+            tools: serverNodeTools,
+            entries: ["scripts.start"],
+            plan: { nodeEntry: "dist/server.cjs" },
+        },
+    ];
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...inputs,
+        serverNodeMatch,
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 0);
+    assert.match(await render(), /请核实 DSM 启动环境能直接运行 node/);
+});
+
+test("确认后返回后台回执，重新进入只轮询该请求，不再次触发初始化", async (t) => {
+    const task = { id: "queue1", state: "PENDING" };
+    const pending = { ...empty, onboarding: task };
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...sourceTools(),
+        resolution,
+        pending,
+        pending,
+        { ...enabled, onboarding: { ...task, state: "ENABLED" } },
+    ]);
+    const first = await form(Automation, { project: tag, quick: true });
+    await first.state.load(true);
+    assert.match(await first.render(), /关闭，后台继续/);
+    first.state.stopPolling();
+    const again = await form(Automation, { project: tag, quick: true });
+    await again.state.load(true);
+    await again.state.checkOnboarding();
+    assert.equal(again.state.pending.value, "");
+    assert.equal(again.state.error.value, "");
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 1);
+});
+test("只显示本次接入失败的原因，不自动重试或把失败报告为已调度", async (t) => {
+    const task = { id: "queue2", state: "PENDING" };
+    const calls = requests(t, [
+        { ...empty, onboarding: task },
+        {
+            ...empty,
+            onboarding: { ...task, state: "FAILED", message: "提交已变化" },
+        },
+    ]);
+    const { state, render } = await form(Automation, {
+        project: tag,
+        quick: true,
+    });
+    await state.load(true);
+    await state.checkOnboarding();
+    assert.match(await render(), /提交已变化/);
+    assert.equal(calls.filter(([url]) => url === setupPath).length, 0);
+});
+
+test("按已授权版本接入只提交授权 ID 与新套件信息，默认人工审批且允许单独选用自动发布", async (t) => {
+    const request = {
+        grantId: "scope",
+        packageInfo: 'package="new-app"\nversion="1.3.1"',
+    };
+    const calls = requests(t, [
+        empty,
+        tagCandidate,
+        ...sourceTools(),
+        resolution,
+        enabled,
+        enabled,
+    ]);
+    const { state } = await form(Automation, { project: tag });
+    await state.load(false);
+    await state.applyRecipe(request);
+    assert.equal(calls.at(-1)[0], setupPath);
+    assert.deepEqual(calls.at(-1)[2].reuse, request);
+    assert.equal(calls.at(-1)[2].approvalMode, "MANUAL");
+    assert.ok(!("recipe" in calls.at(-1)[2]));
+    await state.applyRecipe(request, true);
+    assert.equal(calls.at(-1)[2].approvalMode, "AUTO");
+});
+
+test("复用预览带入源架构，套件 ID 和版本取自目标项目", async (t) => {
+    const { default: Grants } = await vite.ssrLoadModule(
+        "/src/components/RecipeGrants.vue",
+    );
+    const calls = requests(t, [
+        {
+            versions: [],
+            issued: [],
+            received: [{ id: "scope", recipeKey: "web", version: 1 }],
+        },
+        {
+            packageInfo: 'package="original"\narch="armv8"\nversion="0.0.1"\n',
+            stages: [{ stepKey: "web", executor: "npm" }],
+            packageStep: "web",
+            serviceScript: "#!/bin/sh",
+        },
+    ]);
+    const { state, render } = await form(Grants, {
+        project: tag,
+        commit: tagCandidate.commitSha,
+        version: "1.3.2",
+        disabled: false,
+        allowReceive: true,
+    });
+    await state.load();
+    state.grant.value = "scope";
+    await state.inspect();
+    assert.equal(calls.at(-1)[0], workflowPath + "/recipe-grants/scope");
+    assert.match(state.packageInfo.value, /package="example-native"/);
+    assert.match(state.packageInfo.value, /version="1.3.2"/);
+    assert.match(state.packageInfo.value, /arch="armv8"/);
+    assert.match(await render(), /启用并首跑，发布前人工审批/);
+    assert.equal(state.reviewed.value, false);
+});
+
+test("后台识别受理后可关页，在接入设置读取已保存报告，不自动提交审批", async (t) => {
+    const pending = { id: "scan", state: "PENDING", mode: "source" };
+    const ready = {
+        ...pending,
+        state: "READY",
+        commitSha: tagCandidate.commitSha,
+    };
+    const [policy, target, report] = analysis();
+    const calls = requests(t, [
+        { ...empty, discovery: { state: "IDLE" } },
+        pending,
+        { ...empty, discovery: pending },
+        ready,
+        { ...empty, discovery: ready },
+        tagCandidate,
+        policy,
+        target,
+        { analysis: report },
+    ]);
+    const first = await form(Automation, {
+        project: tag,
+        quick: true,
+        mode: "source",
+    });
+    await first.state.load(true);
+    assert.match(await first.render(), /后台检测版本并识别仓库声明/);
+    first.state.stopPolling();
+    const reopened = await form(Automation, { project: tag, mode: "source" });
+    await reopened.state.load();
+    await reopened.state.checkOnboarding();
+    assert.equal(reopened.state.error.value, "");
+    assert.match(await reopened.render(), /构建应用 → 生成 SPK/);
+    assert.deepEqual(
+        calls.filter(([, method]) => method === "POST"),
+        [[workflowPath + "/discovery?mode=source", "POST", undefined]],
+    );
+    assert.ok(
+        calls.some(
+            ([url, method]) => url.includes("/analysis?") && method === "GET",
+        ),
+    );
+});
+
+test("关页后候选发生变化时不使用过期的后台分析", async (t) => {
+    const calls = requests(t, [
+        {
+            ...empty,
+            discovery: {
+                state: "READY",
+                mode: "source",
+                commitSha: "e".repeat(40),
+            },
+        },
+        tagCandidate,
+    ]);
+    const { state } = await form(Automation, { project: tag, mode: "source" });
+    await state.load();
+    assert.match(state.error.value, /版本发生变化/);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(([, method]) => method === "GET"));
+});

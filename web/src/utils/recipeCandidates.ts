@@ -1,4 +1,5 @@
 import { templateTools, managedTool } from "./toolVersions";
+import { sourceCandidates, type SourcePlan } from "./sourcePlans";
 import type { ReviewSource } from "./onboardingReview";
 import type { StepExecutor } from "../api/buildTasks";
 import {
@@ -19,6 +20,9 @@ interface OnboardingMatch {
 
 export interface RecipeCandidate {
     node?: OnboardingMatch;
+    web?: RecipeCandidate;
+    webOutput?: string;
+    nodeEntry?: string;
     template: string;
     tools?: ToolRequirement[];
     dependency?: string;
@@ -43,6 +47,7 @@ interface RepositoryLayout extends ReviewSource {
     buildLocations: {
         workDirectory: string;
         templates: string[];
+        plan?: SourcePlan | null;
         tools?: ToolRequirement[];
         dependencies?: string[];
         entries?: string[];
@@ -113,7 +118,7 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
 };
 export function candidates(
     layout: RepositoryLayout,
-    options: RecipeInputs = {},
+    options: RecipeInputs & { sourcePlans?: boolean } = {},
 ): RecipeCandidate[] {
     const native = layout.buildLocations.flatMap(
         ({
@@ -198,7 +203,18 @@ export function candidates(
             }),
     );
     return [
-        ...native,
+        ...(options.sourcePlans &&
+        !layout.analysisTruncated &&
+        !layout.gitlinkCount &&
+        !layout.composeFiles?.length &&
+        !layout.containerBuildFiles?.length &&
+        !layout.containers?.length
+            ? sourceCandidates(
+                  native,
+                  layout.buildLocations,
+                  options.executable,
+              )
+            : native),
         ...containerCandidates(
             layout.containers ?? [],
             layout.containerAllowed === true,
@@ -224,12 +240,13 @@ function nodeRecipe(node: OnboardingMatch): RecipeCandidate {
 export async function analyzeCandidate(
     id: string,
     commit: string,
-    options: RecipeInputs = {},
+    options: RecipeInputs & { sourcePlans?: boolean; stored?: boolean } = {},
 ) {
     const layout = await analyzeCommit<RepositoryLayout>(
         id,
         commit,
         options.parameters,
+        options.stored,
     );
     return {
         layout,

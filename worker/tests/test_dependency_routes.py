@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from sspks.build import sspks_auto_dependencies as auto, sspks_dependency_routes as routes
+from sspks.build import sspks_dependency_probe as probe
 from sspks.sources.sspks_resources import POLICY
 
 
@@ -43,6 +44,68 @@ class DependencyRoutingTest(unittest.TestCase):
                 {"source": "@official", "proxy": "@inherit"},
             ]}]}
         self.deadline = time.monotonic() + 20
+
+    def test_probe_uses_real_route_and_auth_and_returns_only_fixed_metrics(self):
+        body = b"fixture"
+        session = client(200, body)
+        pin = hashlib.sha256(body).hexdigest()
+        claim = {"network": {}, "fileSeconds": 20, "ecosystem": "npm", "dependencySources": self.policy}
+        with patch.object(auto, "https_client", return_value=session) as connect:
+            self.assertEqual(probe.verify(claim)["outcome"], "POLICY")  # no failover for probes
+            self.policy["groups"][0]["routes"] = self.policy["groups"][0]["routes"][:1]
+            self.assertEqual(probe.verify(dict(claim, ecosystem="go"))["outcome"], "POLICY")
+            connect.assert_not_called()
+            with patch.dict(probe._SAMPLES, npm=(auto.NPM, "/probe.tgz", pin)):
+                result = probe.verify(claim)
+        self.assertEqual(result["outcome"], "VERIFIED")
+        self.assertEqual(result["proxy"], "relay")
+        self.assertEqual(result["digest"], pin)
+        self.assertNotIn("private-example", str(result))
+        self.assertNotIn("example.com", str(result))
+        self.assertEqual(session.request.call_args.args[1], "/team/probe.tgz")
+        self.assertEqual(session.request.call_args.kwargs["headers"]["Authorization"], "Bearer private-example")
+        self.assertEqual(connect.call_args.kwargs["proxy"], "http://proxy.example:8888")
+        self.assertEqual(POLICY.get(), {})
+        self.assertIsNone(routes.destinations(auto.NPM))
+        for status, expected in [(200, "INVALID"), (403, "ACCESS"), (404, "MISSING"), (503, "UNAVAILABLE")]:
+            with patch.object(auto, "https_client", return_value=client(status)):
+                self.assertEqual(probe.verify(claim)["outcome"], expected)
+
+    def test_worker_probe_supports_fixed_samples_and_nuget_registry_paths_only(self):
+        for host, path, _ in probe._SAMPLES.values():
+            auto.public_path(host, path)
+        self.policy["groups"] = [{"ecosystem": "nuget", "routes": [{"source": "@official", "proxy": "@inherit"}]}]
+        claim = {"network": {"dependency": "@direct"}, "fileSeconds": 20, "ecosystem": "nuget",
+                 "dependencySources": self.policy}
+        host = "https://api.nuget.org"
+        registration = {"catalogEntry": host + probe._NUGET_CATALOG, "packageContent": host + probe._NUGET_FILE}
+        metadata = {"@id": registration["catalogEntry"], "id": "Newtonsoft.Json", "version": "13.0.3",
+                    "packageSize": 2441966, "packageHashAlgorithm": "SHA512",
+                    "packageHash": "mbJSvHfRxfX3tR/U6n1WU+mWHXswYc+SB/hkOpx8yZZe68hNZGfymJu0cjsaJEkVzCMqePiU6LdIyogqfIn7kg=="}
+        with patch.object(auto, "https_client", side_effect=[client(200, json.dumps(item).encode())
+                                                           for item in (registration, metadata)]):
+            self.assertEqual(probe.verify(claim)["outcome"], "VERIFIED")
+        registration["catalogEntry"] = "https://other.example/catalog"
+        with patch.object(auto, "https_client", return_value=client(200, json.dumps(registration).encode())) as connect:
+            self.assertEqual(probe.verify(claim)["outcome"], "INVALID")
+            connect.assert_called_once()
+
+    def test_nuget_metadata_and_files_have_distinct_cooldowns_even_on_the_same_official_host(self):
+        group = {"ecosystem": "nuget", "routes": [{"source": "@official", "proxy": "@direct"},
+                                                    {"source": "@official", "proxy": "relay"}]}
+        resources = ["/v3/registration5-gz-semver2/demo/1.0.0.json",
+                     "/v3-flatcontainer/demo/1.0.0/demo.1.0.0.nupkg",
+                     "/v3/catalog0/data/2020.01.01.123/demo.1.0.0.json"]
+        responses = [client(503), client(200), client(200), client(200)]
+        with routes.bind(dict(self.policy, groups=[group])) as stats, \
+                patch.object(auto.http.client, "HTTPSConnection", side_effect=responses) as calls:
+            for path in resources:
+                auto.fetch("api.nuget.org", path, self.deadline, 30, lambda block: None)
+        self.assertEqual([call.args[0] for call in calls.call_args_list],
+                         ["api.nuget.org", "proxy.example", "api.nuget.org", "proxy.example"])
+        self.assertEqual([(row["ecosystem"], row["proxy"], row["requests"], row["cooling"]) for row in stats],
+                         [("nuget", "@direct", 1, True), ("nuget", "relay", 2, False),
+                          ("nuget-files", "@direct", 1, False)])
 
     def test_platform_metadata_authorization_is_never_a_download_source(self):
         metadata = dict(self.record, id="tools", credential=False, ecosystem="tool-npm")

@@ -38,8 +38,11 @@
         WHERE id = 1 AND revision = #{revision}
     </update>
     <select id="activity" resultType="com.morningtider.spk.platform.mapper.DependencySourcesMapper$ActivityRow">
-        SELECT reported_at AS reportedAt, samples_json AS samplesJson
-        FROM spk_dependency_activity ORDER BY rowid DESC LIMIT 50
+        SELECT a.reported_at AS reportedAt, a.samples_json AS samplesJson, p.worker_name AS workerName
+        FROM spk_dependency_activity a
+        LEFT JOIN spk_build_attempt_claims c ON c.attempt_id = a.attempt_id AND c.task_id = a.task_id
+        LEFT JOIN spk_attempt_policy p ON p.attempt_id = c.attempt_id
+        ORDER BY a.rowid DESC LIMIT 50
     </select>
     <insert id="saveActivity">
         INSERT INTO spk_dependency_activity(task_id,attempt_id,reported_at,samples_json)

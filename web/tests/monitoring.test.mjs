@@ -182,6 +182,44 @@ test("平台使用实际采样时间，刷新出错保留历史曲线且不补�
     assert.equal(formatUptime(null), "未上报");
 });
 
+test("平台代理巡检将失败出口展开，保留其他目标的独立结果", async (t) => {
+    const { state, render } = await panel("pages/AdminPlatformMonitorPage", {});
+    const probe = {
+        kind: "dependency",
+        selection: "local-gate",
+        target: "api.nuget.org",
+        status: null,
+        result: "连接或读取超时",
+        elapsedMillis: 2500,
+        at: new Date().toISOString(),
+    };
+    t.mock.method(globalThis, "fetch", async () =>
+        Response.json({
+            data: {
+                intervalSeconds: 60,
+                samples: [],
+                proxyChecks: [
+                    {
+                        ...probe,
+                        kind: "git",
+                        target: "github.com",
+                        status: 200,
+                        result: "可达",
+                    },
+                    probe,
+                ],
+            },
+        }),
+    );
+    await state.refresh();
+    const page = await render();
+    assert.match(page, /<details[^>]*open[^>]*>.*平台代理巡检.*1 个需检查/s);
+    assert.match(
+        page,
+        /local-gate.*api.nuget.org.*连接或读取超时.*github.com.*HTTP 200/s,
+    );
+});
+
 test("设备监控仅在展开时呈现已采用的清单，旧脚本不虚构 CPU、内存或负载", async () => {
     const at = Date.now() - 600000;
     const device = {

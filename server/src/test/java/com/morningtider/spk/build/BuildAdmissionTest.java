@@ -157,6 +157,44 @@ class BuildAdmissionTest {
     }
 
     @Test
+    void resourcePressureDefersTheWholeHostButOnlyUntilTheNextHealthyWindow() throws Exception {
+        report("initial", "a", 10, 12 * GIB, GIB);
+        report("sibling", "a", 10, 12 * GIB, GIB);
+        report("alternate", "b", 10, 12 * GIB, GIB);
+        for (String candidate : List.of("alternate", "sibling")) {
+            jdbc.update("DELETE FROM spk_build_tasks");
+            seed(1);
+            BuildClaimDto claim = claim("initial");
+            String id = claim.task().id();
+            tasks.reserveExecution(claim.leaseId());
+            tasks.finish(id,
+                claim.leaseId(),
+                null,
+                "resource-exhausted",
+                List.of("claimed:0", "fetch-source:1", "resource-exhausted:2"),
+                null,
+                null,
+                null,
+                null,
+                null);
+            assertTrue(tasks.unstartedPreparation(tasks.progress(id).task()));
+            tasks.retry(id);
+            assertNull(claim("sibling"));
+            assertTrue(status("sibling").reason().contains("其他宿主"));
+            if ("sibling".equals(candidate)) {
+                jdbc.update("UPDATE spk_build_tasks SET queued_at=? WHERE id=?",
+                    Instant.now().minusSeconds(31).toString(),
+                    id);
+                report(candidate, "a", 10, 0, GIB);
+                assertNull(claim(candidate));
+                report(candidate, "a", 10, 12 * GIB, GIB);
+            }
+            assertEquals(id, claim(candidate).task().id());
+            assertNull(claim("initial"));
+        }
+    }
+
+    @Test
     void concurrentWorkersShareHostAndGlobalCapacity() throws Exception {
         CountDownLatch start = new CountDownLatch(1);
         List<Future<BuildClaimDto>> results = new ArrayList<>();

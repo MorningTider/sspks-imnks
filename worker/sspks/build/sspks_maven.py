@@ -63,6 +63,7 @@ class Model:
     plugin_versions: dict = field(default_factory=dict)
     plugins: list = field(default_factory=list)
     scopes: dict = field(default_factory=dict)
+    bom_expressions: list = field(default_factory=list)
 
 
 class MavenResolver:
@@ -92,6 +93,7 @@ class MavenResolver:
     def model(self, root, gav=None):
         require(root.tag == "project", "Expected a Maven project.")
         own = {e.tag: (e.text or "").strip() for e in root.findall("properties/*")}
+        property_keys = set(own)
         parent = root.find("parent")
         base = Model()
         if parent is not None:
@@ -104,6 +106,9 @@ class MavenResolver:
             val = literal(root.findtext(tag, props.get("parent." + tag, "")), props)
             props[tag] = props["project." + tag] = props["pom." + tag] = val
         props["project.packaging"] = root.findtext("packaging", "jar")
+        prerequisite = root.findtext("prerequisites/maven")
+        if prerequisite:
+            props["project.prerequisites.maven"] = literal(prerequisite, props)
         if gav:
             require(gav == tuple(props[key] for key in ("groupId", "artifactId", "version")),
                     "Maven POM returned different coordinates.")
@@ -111,11 +116,24 @@ class MavenResolver:
                       dict(base.plugin_versions), base.plugins + root.findall("build/plugins/plugin"), dict(base.scopes))
         imports = {}
         explicit = {}
+        # Maven interpolates inherited BOM properties after child overrides are applied.
+        # Re-resolve only changed expressions and leave siblings' cached models untouched.
+        for expression, original in base.bom_expressions:
+            inherited = tuple(literal(value, props) for value in expression)
+            if inherited != original and property_keys.intersection(re.findall(r"\$\{([^}]+)\}", " ".join(expression))):
+                resolved = self.load(inherited)
+                imports.update(resolved.versions)
+                model.scopes.update(resolved.scopes)
+                original = inherited
+            model.bom_expressions.append((expression, original))
         for item in root.findall("dependencyManagement/dependencies/dependency"):
             group = literal(item.findtext("groupId", ""), props)
             name = literal(item.findtext("artifactId", ""), props)
             version = literal(item.findtext("version", ""), props)
             if item.findtext("scope") == "import" and item.findtext("type") == "pom":
+                expression = tuple(item.findtext(tag, "") for tag in ("groupId", "artifactId", "version"))
+                if any("${" in value for value in expression):
+                    model.bom_expressions.append((expression, (group, name, version)))
                 bom = self.load((group, name, version))
                 for key, value in bom.scopes.items():
                     model.scopes.setdefault(key, value)
@@ -133,7 +151,7 @@ class MavenResolver:
             if version:
                 model.plugin_versions[(group, name)] = version
         self.model_budget -= (len(props) + len(model.versions) + len(model.dependencies) + len(model.plugins)
-                              + len(model.plugin_versions) + len(model.scopes))
+                              + len(model.plugin_versions) + len(model.scopes) + len(model.bom_expressions))
         require(self.model_budget >= 0, "Maven model is too large.")
         return model
 
@@ -166,17 +184,19 @@ class MavenResolver:
         require(defaults, "Unsupported Maven packaging or lifecycle.")
         return defaults
 
-    def dependency(self, item, model, overrides, excludes, depth):
+    def dependency(self, item, model, overrides, excludes, depth, direct_plugin=False):
         props = model.properties
         group = literal(item.findtext("groupId", ""), props)
         name = literal(item.findtext("artifactId", ""), props)
         key = group, name
         scope = literal(item.findtext("scope", model.scopes.get(key, "compile")), props)
-        if key in excludes or (depth and (scope in ("test", "provided") or item.findtext("optional") == "true")):
+        # Optional direct dependencies belong to the plugin itself, not to its consumers.
+        optional = item.findtext("optional") == "true" and not direct_plugin
+        if key in excludes or (depth and (scope in ("test", "provided") or optional)):
             return
         require(scope in ("test", "provided", "runtime", "compile"), "Unsupported Maven scope.")
         version = literal(item.findtext("version", model.versions.get(key, "")), props)
-        if depth:
+        if depth and not direct_plugin:
             version = overrides.get(key, version)
         kind = literal(item.findtext("type", "jar"), props)
         classifier = literal(item.findtext("classifier", "tests" if kind == "test-jar" else ""), props)
@@ -190,13 +210,18 @@ class MavenResolver:
             return
         require(kind in ("jar", "maven-plugin", "test-jar", "bundle", "aar"), "Unsupported Maven artifact type.")
         self.file(location(gav, "aar" if kind == "aar" else "jar", classifier))
-        key = (gav, classifier, frozenset(excludes), bool(overrides))
+        # Each plugin resolves its transitive classpath with its own dependency management.
+        # Model dictionaries live in the resolver for the full traversal.
+        plugin_root = kind == "maven-plugin" and depth == 1
+        if plugin_root:
+            overrides = model.versions
+        key = (gav, classifier, frozenset(excludes), id(overrides) if overrides else None)
         if key in self.resolved:
             return
         require(len(self.resolved) < 4096, "Too many Maven dependencies.")
         self.resolved.add(key)
         for item in model.dependencies:
-            self.dependency(item, model, overrides, excludes, depth)
+            self.dependency(item, model, overrides, excludes, depth, direct_plugin=plugin_root)
 
     def project(self, text, maven):
         root = xml(text)
@@ -205,6 +230,7 @@ class MavenResolver:
         model = self.model(root)
         for item in model.dependencies:
             self.dependency(item, model, model.versions, set(), 0)
+        engines = {gav[2] for gav, *_ in self.resolved if gav[:2] == ("org.junit.platform", "junit-platform-engine")}
         plugins = self.defaults(root.findtext("packaging", "jar"), maven)
         for key in plugins:
             plugins[key] = model.plugin_versions.get(key, plugins[key])
@@ -216,6 +242,12 @@ class MavenResolver:
                 self.dependency(dependency, model, {}, set(), 0)
         for (group, name), version in plugins.items():
             self.artifact(coordinate(group, name, version), "maven-plugin", "", {}, set(), 1)
+            # Surefire discovers the JUnit Platform provider at test execution time.
+            # Stage only the pinned plugin generation and the project's actual engine versions.
+            if (group, name) == ("org.apache.maven.plugins", "maven-surefire-plugin") and engines and version.startswith("3."):
+                self.artifact(("org.apache.maven.surefire", "surefire-junit-platform", version), "jar", "", {}, set(), 1)
+                for engine in sorted(engines):
+                    self.artifact(("org.junit.platform", "junit-platform-launcher", engine), "jar", "", {}, set(), 1)
 
     def gradle(self, text):
         # Dependency locks already enumerate selected transitive coordinates. Maven parent POMs

@@ -144,8 +144,11 @@ public class SecurityConfiguration {
                         "/api/worker/builds/preflight",
                         "/api/worker/builds/*/finish",
                         "/api/worker/builds/*/heartbeat",
+                        "/api/worker/builds/*/execution-permit",
                         "/api/worker/builds/*/git-access",
                         "/api/worker/builds/*/script-input",
+                        "/api/worker/builds/dependency-probes/claim",
+                        "/api/worker/builds/dependency-probes/*/finish",
                         "/api/worker/builds/image-preparations/claim",
                         "/api/worker/builds/image-preparations/*/finish")
                     .hasRole("WORKER")

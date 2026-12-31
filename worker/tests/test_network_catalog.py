@@ -196,4 +196,5 @@ class NetworkCatalogTest(unittest.TestCase):
             artifact, outcome = worker.execute_attempt(self.root, task, None, None, self.fail, -1)
             self.assertIsNone(artifact)
             self.assertEqual("prepare-workspace", outcome["failureStage"])
+            self.assertIn("[worker-cause] network-policy", (self.root / "prepare-workspace.log").read_text())
             build.assert_not_called()

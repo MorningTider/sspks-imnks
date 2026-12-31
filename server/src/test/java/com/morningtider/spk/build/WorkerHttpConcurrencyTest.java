@@ -1,6 +1,8 @@
 package com.morningtider.spk.build;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,6 +12,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
@@ -71,6 +75,9 @@ class WorkerHttpConcurrencyTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private BuildTaskService builds;
 
     @Resource
     private JdbcTemplate jdbc;
@@ -142,6 +149,8 @@ class WorkerHttpConcurrencyTest {
         mvc.perform(post(ROOT + "/claim").with(httpBasic(NODES.get(0).name(), NODES.get(1).password()))).andExpect(status().isUnauthorized());
 
         List<Future<JsonNode>> responses = new ArrayList<>();
+        record Attempt(Node owner, String task, String lease) {}
+        List<Attempt> attempts = new ArrayList<>();
         Set<String> hosts = new HashSet<>();
         Set<String> tasks = new HashSet<>();
         try (ExecutorService pool = Executors.newFixedThreadPool(NODES.size())) {
@@ -154,6 +163,10 @@ class WorkerHttpConcurrencyTest {
                 Node owner = NODES.get(i);
                 String task = claim.path("task").required("id").asText();
                 String lease = claim.required("leaseId").asText();
+                assertTrue(claim.required("executionPermit").asBoolean());
+                assertEquals(policies.automation().memoryHeadroomMiB(),
+                    claim.required("executionReserveMiB").asInt());
+                attempts.add(new Attempt(owner, task, lease));
                 assertTrue(hosts.add(owner.host()));
                 assertTrue(tasks.add(task));
                 assertEquals(owner.host(),
@@ -174,6 +187,42 @@ class WorkerHttpConcurrencyTest {
         assertEquals(2,
             jdbc.queryForObject("SELECT count(*) FROM spk_build_reservations",
                 Integer.class));
+        Attempt running = attempts.getFirst();
+        Attempt pending = attempts.getLast();
+        assertFalse(builds.safeToRecoverTimeout(pending.task()));
+        assertEquals(409,
+            permit(pending.owner(), running.task(), running.lease()));
+        assertEquals(200,
+            permit(running.owner(), running.task(), running.lease()));
+        assertEquals(409,
+            permit(running.owner(), running.task(), running.lease()));
+        jdbc.update("UPDATE spk_build_tasks SET lease_until=0 WHERE state='RUNNING'");
+        assertFalse(builds.safeToRecoverTimeout(running.task()));
+        assertTrue(builds.safeToRecoverTimeout(pending.task()));
+        assertEquals(409,
+            permit(pending.owner(), pending.task(), pending.lease()));
+        jdbc.update("UPDATE spk_build_tasks SET state='TIMED_OUT' WHERE state='RUNNING'");
+        assertTrue(builds.safeToRecoverTimeout(pending.task()));
+        assertEquals("QUEUED", builds.retry(pending.task()).state());
+        assertFalse(builds.safeToRecoverTimeout(pending.task()));
+        assertThrows(BuildException.class, () -> builds.retry(pending.task()));
+        assertEquals(409,
+            permit(pending.owner(), pending.task(), pending.lease()));
+        assertEquals(4,
+            jdbc.queryForObject("SELECT count(*) FROM spk_build_tasks",
+                Integer.class));
+    }
+
+    private int permit(Node worker,
+        String task,
+        String lease) throws Exception {
+        return mvc
+            .perform(post(ROOT + "/" + task + "/execution-permit")
+                    .with(httpBasic(worker.name(), worker.password()))
+                    .param("leaseId", lease))
+            .andReturn()
+            .getResponse()
+            .getStatus();
     }
 
     private void preflight(Node worker) throws Exception {
@@ -205,6 +254,7 @@ class WorkerHttpConcurrencyTest {
             .perform(post(ROOT + "/claim")
                     .with(httpBasic(worker.name(), worker.password()))
                     .param("heartbeat", "true")
+                    .param("executionPermit", "true")
                     .param("httpsGit", "true")
                     .param("executionVersion", "1")
                     .param("buildLimit", "3600")

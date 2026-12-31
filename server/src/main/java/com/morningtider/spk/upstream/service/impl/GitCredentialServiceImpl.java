@@ -84,6 +84,14 @@ public class GitCredentialServiceImpl implements GitCredentialService {
         if (secret == null && !origin.equals(record.getOrigin())) {
             throw new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_INVALID);
         }
+        // 同一标识下换账号、重设密钥或停用后，历史任务不能借新授权重放。
+        if (id != null &&
+            (secret != null ||
+                !draft.username().equals(record.getUsername()) ||
+                !draft.enabled() ||
+                !record.getEnabled())) {
+            mapper.revokeRepairs(id);
+        }
         record.setName(draft.name().strip());
         record.setOrigin(origin);
         record.setUsername(draft.username());

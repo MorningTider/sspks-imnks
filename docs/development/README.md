@@ -8,6 +8,8 @@
 
 ## 跨模块回归
 
+[从定时检查到发布](continuous-delivery.md)说明补查、复核和指标。对照[新一轮 24 个仓库复验](git-build-recheck.md)区分识别、构建、运行和真实升级。
+
 推送和合并请求通过[业务流程检查](../../.github/workflows/platform-flows.yml)自动运行 `bash tools/check.sh flows`。本地使用 JDK 21、Maven、Python 3.12 和 Node.js 22，首次执行前在 web 目录运行 `npm ci`。提交前先检查受影响的正常、失败和兼容路径，发行前仍运行[全量验证](../releases/README.md)。
 
 | 业务路径 | 必须同时成立的条件 | 回归入口 |

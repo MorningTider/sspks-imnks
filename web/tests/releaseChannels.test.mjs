@@ -18,6 +18,25 @@ const devices = [
     { id: "c", groupName: "", name: "同名" },
     { id: "d", groupName: "其他", name: "同名" },
 ];
+
+test("批次成员减少会标明实际阈值，旧版与缺反馈不计入异常", () => {
+    const guard = {
+        members: 2,
+        threshold: 2,
+        failed: 1,
+        unknown: 1,
+        feedback: "OTHER_VERSION",
+    };
+    const description = protectionSummary({
+        policy: "PAUSE",
+        failureThreshold: 3,
+        guard,
+    });
+    assert.match(description, /2 台异常自动暂停/);
+    assert.match(description, /原设 3/);
+    assert.match(description, /1 台缺反馈/);
+    assert.match(description, /版本不符/);
+});
 const selected = affectedDevices(devices, {
     deviceIds: ["b", "d"],
     groupNames: ["实验", ""],

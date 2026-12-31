@@ -28,6 +28,18 @@ final class GithubRequests {
     private final Map<URI, Cached> cache = new LinkedHashMap<>();
     private int bytes;
     private Instant retryAt = Instant.EPOCH;
+    // 调度已有持久化补查额度。只在当前同步调用链内关闭请求层的额外重发。
+    private static final ThreadLocal<Boolean> SCHEDULED = new ThreadLocal<>();
+
+    static <T> T scheduled(Supplier<T> check) {
+        if (SCHEDULED.get() != null) return check.get();
+        SCHEDULED.set(true);
+        try {
+            return check.get();
+        } finally {
+            SCHEDULED.remove();
+        }
+    }
 
     record Cached(String etag, byte[] json) {}
 
@@ -41,7 +53,8 @@ final class GithubRequests {
             try {
                 return request.get();
             } catch (UpstreamTransientException failure) {
-                if (attempt > 0 ||
+                if (SCHEDULED.get() != null ||
+                    attempt > 0 ||
                     failure.getRetryAfter() != null ||
                     !UpstreamErrorCode.GITHUB_TEMPORARY.getCode().equals(failure.getErrorCode())) throw failure;
             } catch (ResourceAccessException failure) {
@@ -49,7 +62,7 @@ final class GithubRequests {
                     throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                         failure);
                 }
-                if (attempt > 0) {
+                if (SCHEDULED.get() != null || attempt > 0) {
                     throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
                         null);
                 }

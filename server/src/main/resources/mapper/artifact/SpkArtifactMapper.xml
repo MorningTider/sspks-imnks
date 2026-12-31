@@ -256,6 +256,9 @@
               OR EXISTS (SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
                   AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')))
     </select>
+    <select id="activeVariants" resultType="com.morningtider.spk.artifact.mapper.SpkArtifactMapper$PublishedVariant">
+        SELECT version, arch FROM spk_artifacts WHERE package_id=#{package} AND state='PUBLISHED' ORDER BY version
+    </select>
     <select id="automaticPublicationHold" resultType="int">
         SELECT COUNT(*) FROM spk_automatic_publication_holds WHERE package_id = #{package}
     </select>

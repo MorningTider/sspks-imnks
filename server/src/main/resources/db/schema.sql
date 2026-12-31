@@ -1623,6 +1623,16 @@ INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description)
     ('spk_build_attempt_claims', 'claimed_at', '本地或 HTTP Worker 领取的毫秒时间戳'),
     ('spk_build_attempt_claims', 'queue_millis', '本次入队到领取的实际毫秒数');
 
+-- 仅由支持执行许可的 HTTP Worker 在领取时创建，旧尝试缺行不能证明尚未执行。
+CREATE TABLE IF NOT EXISTS spk_build_execution_permits (
+    attempt_id TEXT PRIMARY KEY REFERENCES spk_build_attempt_claims(attempt_id) ON DELETE CASCADE,
+    granted_at INTEGER CHECK (granted_at IS NULL OR granted_at >= 0)
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name, column_name, description) VALUES
+    ('spk_build_execution_permits', '', '构建尝试的执行许可，失联时仅允许未放行的尝试进入补试判断。'),
+    ('spk_build_execution_permits', 'attempt_id', '同一次领取生成的构建尝试标识'),
+    ('spk_build_execution_permits', 'granted_at', '平台放行时间（Unix 毫秒），空值表示本次领取尚未获准执行');
+
 CREATE TABLE IF NOT EXISTS spk_upload_failures (
     id TEXT PRIMARY KEY,
     file_name TEXT NOT NULL,
@@ -3337,3 +3347,152 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_dependency_catalog','content','无凭据的依赖源授权清单'),
  ('spk_dependency_catalog','actor','最近修改管理员'),
  ('spk_dependency_catalog','updated_at','保存时间戳（毫秒）');
+
+-- 异常引用须由管理员复核。后续轮询即使显示未变化也不能解除。
+CREATE TABLE IF NOT EXISTS upstream_candidate_holds (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    token TEXT NOT NULL UNIQUE,
+    reason TEXT NOT NULL,
+    previous_ref TEXT NOT NULL,
+    previous_sha TEXT NOT NULL,
+    current_ref TEXT NOT NULL,
+    current_sha TEXT NOT NULL,
+    observed_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('upstream_candidate_holds','','异常版本自动执行与发布保护'),
+('upstream_candidate_holds','project_id','上游项目'),
+('upstream_candidate_holds','token','本次复核修订'),
+('upstream_candidate_holds','reason','异常类型'),
+('upstream_candidate_holds','previous_ref','上次引用'),
+('upstream_candidate_holds','previous_sha','上次提交'),
+('upstream_candidate_holds','current_ref','本次引用'),
+('upstream_candidate_holds','current_sha','本次提交'),
+('upstream_candidate_holds','observed_at','异常首次出现或候选变更的毫秒时间');
+
+-- 一次只接受该项目的一份接入任务，最终状态不保留配方或服务脚本。
+CREATE TABLE IF NOT EXISTS upstream_workflow_onboarding (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,
+    actor TEXT NOT NULL,
+    submitted_at INTEGER NOT NULL,
+    request_json TEXT,
+    state TEXT NOT NULL CHECK(state IN ('PENDING','APPLYING','ENABLED','FAILED')),
+    message TEXT,
+    CHECK ((request_json IS NULL) = (state IN ('ENABLED','FAILED')))
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_onboarding_pending
+    ON upstream_workflow_onboarding (state, submitted_at);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('upstream_workflow_onboarding','','当前项目最近一次自动接入回执及尚未启用的确认请求'),
+('upstream_workflow_onboarding','project_id','项目标识，删除项目时一并清除'),
+('upstream_workflow_onboarding','id','后台接入请求标识'),
+('upstream_workflow_onboarding','actor','已确认接入的管理员'),
+('upstream_workflow_onboarding','submitted_at','接收请求的毫秒时间'),
+('upstream_workflow_onboarding','request_json','项目快照和接入草稿，成功或失败后清除'),
+('upstream_workflow_onboarding','state','待启用、事务内处理、已启用或失败'),
+('upstream_workflow_onboarding','message','失败原因，不含脚本和明文凭据');
+
+CREATE TABLE IF NOT EXISTS upstream_schedule_inputs (
+    check_id TEXT PRIMARY KEY REFERENCES upstream_workflow_schedule_checks(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    attempt INTEGER NOT NULL CHECK(attempt >= 0)
+);
+CREATE INDEX IF NOT EXISTS upstream_checks_active ON upstream_workflow_schedule_checks(checked_at) WHERE outcome='CHECKING';
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('upstream_schedule_inputs','','调度中断后的输入复核和补查预算'),
+('upstream_schedule_inputs','check_id','同事务领取的版本检查'),
+('upstream_schedule_inputs','revision','项目、流水线和调度配置指纹'),
+('upstream_schedule_inputs','attempt','本轮已用补查次数');
+
+-- 复用只转移已审批的差异，试构建证据和审批必须重新取得。
+CREATE TABLE IF NOT EXISTS spk_ai_repair_reuse (
+    repair_id TEXT PRIMARY KEY REFERENCES spk_ai_recipe_repairs(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL REFERENCES spk_build_tasks(id) ON DELETE CASCADE,
+    source_repair_id TEXT NOT NULL,
+    UNIQUE(task_id,source_repair_id)
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('spk_ai_repair_reuse','','失败任务采用的已核验历史修复来源'),
+('spk_ai_repair_reuse','repair_id','本次独立试构建对应的修复标识'),
+('spk_ai_repair_reuse','task_id','本次失败任务标识'),
+('spk_ai_repair_reuse','source_repair_id','原始已审批建议，仅供追溯');
+
+-- 发布配方默认仍只带入构建字段。完整接入需单独授权，固定项目仓库及配方版本。
+CREATE TABLE IF NOT EXISTS upstream_recipe_grants (
+    id TEXT PRIMARY KEY,
+    recipe_key TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    source_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    source_repository TEXT NOT NULL,
+    target_id TEXT REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    target_repository TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    granted_at INTEGER NOT NULL,
+    FOREIGN KEY(recipe_key,version) REFERENCES spk_build_recipe_versions(recipe_key,version) ON DELETE CASCADE,
+    CHECK (target_id IS NULL OR source_id <> target_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_recipe_grants_version_scope
+    ON upstream_recipe_grants(recipe_key,version,source_id,COALESCE(target_id,''),target_repository);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('upstream_recipe_grants','','指定项目或同一 Git 组织的整套配方接入授权'),
+('upstream_recipe_grants','id','撤销后失效的授权标识'),
+('upstream_recipe_grants','recipe_key','已发布配方标识'),
+('upstream_recipe_grants','version','已发布的不可变版本'),
+('upstream_recipe_grants','source_id','授权来源项目'),
+('upstream_recipe_grants','source_repository','授权时来源项目的仓库地址'),
+('upstream_recipe_grants','target_id','目标项目标识，空值表示指定 Git 组织'),
+('upstream_recipe_grants','target_repository','固定仓库或精确的 HTTPS 组织路径'),
+('upstream_recipe_grants','actor','授权管理员'),
+('upstream_recipe_grants','granted_at','授权的毫秒时间');
+
+-- 与制品状态在同一事务写入。节点回执未返回时只能核实原批次，不能重新发布。
+CREATE TABLE IF NOT EXISTS upstream_publication_receipts (
+    run_id TEXT NOT NULL REFERENCES upstream_workflow_runs(id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    artifact_id TEXT NOT NULL,
+    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+    PRIMARY KEY(run_id,node_id,artifact_id)
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('upstream_publication_receipts','','流水线发布节点已提交的完整制品集合'),
+('upstream_publication_receipts','run_id','不可变运行快照标识'),
+('upstream_publication_receipts','node_id','原始发布节点标识'),
+('upstream_publication_receipts','artifact_id','已核对制品标识'),
+('upstream_publication_receipts','sha256','发布时校验的文件内容摘要');
+
+-- 原凭据记录更新时，使旧任务的修复授权永久失效。仅记录任务，不复制原用户、凭证或密文。
+CREATE TABLE IF NOT EXISTS spk_replay_git_revocations (
+    task_id TEXT PRIMARY KEY REFERENCES spk_build_tasks(id) ON DELETE CASCADE
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('spk_replay_git_revocations','','更换或停用 Git 凭据时失效的修复授权'),
+('spk_replay_git_revocations','task_id','不可继续复用授权的原任务或试构建标识');
+
+CREATE TABLE IF NOT EXISTS upstream_workflow_discovery (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,
+    actor TEXT NOT NULL,
+    submitted_at INTEGER NOT NULL,
+    project_json TEXT,
+    mode TEXT NOT NULL CHECK(mode IN ('auto','source','release')),
+    state TEXT NOT NULL CHECK(state IN ('PENDING','READY','FAILED')),
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    commit_sha TEXT,
+    message TEXT,
+    CHECK ((project_json IS NOT NULL) = (state='PENDING'))
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_discovery_pending
+    ON upstream_workflow_discovery (state, lease_until, submitted_at);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+('upstream_workflow_discovery','','自动接入的版本发现与固定提交声明分析回执'),
+('upstream_workflow_discovery','project_id','项目标识，删除项目时一并清除'),
+('upstream_workflow_discovery','id','识别请求标识'),
+('upstream_workflow_discovery','actor','提交识别请求的管理员'),
+('upstream_workflow_discovery','submitted_at','接收请求的毫秒时间'),
+('upstream_workflow_discovery','project_json','项目配置快照，识别结束后清空'),
+('upstream_workflow_discovery','mode','自动、仅源码或仅发行附件'),
+('upstream_workflow_discovery','state','待识别、识别完成或识别失败'),
+('upstream_workflow_discovery','lease_until','执行者租约到期毫秒时间'),
+('upstream_workflow_discovery','commit_sha','识别成功的固定提交'),
+('upstream_workflow_discovery','message','识别失败摘要');

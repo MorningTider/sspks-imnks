@@ -1,5 +1,6 @@
 package com.morningtider.spk.channel.mapper;
 
+import com.morningtider.spk.channel.entity.GuardFeedbackDo;
 import com.morningtider.spk.channel.entity.ReleaseSubscriptionDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
@@ -60,6 +61,16 @@ public interface ReleaseChannelMapper {
      * @return 待处理的批次
      */
     List<String> failingBatches(@Param("now") long now);
+
+    /**
+     * 按与自动保护相同的证据读取各台设备状态和所在批次的统计。
+     *
+     * @param packageId 套件标识
+     * @param now 当前毫秒时间
+     * @return 仍参与灰度保护的设备
+     */
+    List<GuardFeedbackDo> feedback(@Param("packageId") String packageId,
+        @Param("now") long now);
 
     /**
      * 取得受保护批次中仍在供源的设备。

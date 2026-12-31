@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -58,7 +59,8 @@ class BackupTest(unittest.TestCase):
             self.env["JAVA_HOME"] = os.environ["JAVA_HOME"]
 
     def command(self, *args, fail=False):
-        result = subprocess.run([sys.executable, SCRIPT, *args, "--jar", JAR], capture_output=True,
+        jar = [] if args[0] == "rollback-preview" else ["--jar", JAR]
+        result = subprocess.run([sys.executable, SCRIPT, *args, *jar], capture_output=True,
                                 text=True, env=self.env, timeout=60)
         self.assertEqual(result.returncode, 1 if fail else 0, result.stderr)
         self.assertNotIn("drill-synthetic-user", result.stdout + result.stderr)
@@ -303,6 +305,87 @@ class BackupTest(unittest.TestCase):
         self.db.execute("UPDATE spk_artifacts SET id='../bad' WHERE id='synthetic'")
         self.db.commit()
         self.create(fail=True)
+
+    def test_pinned_unattended_checks_do_not_claim_admin_or_authorize_exchange(self):
+        self.env.pop("SSPKS_DRILL_PASSWORD")
+        report = self.create()
+        root = self.archive / report["name"]
+        source = root / "artifacts/synthetic.spk"
+        opts = ("--backup", root, "--digest", report["manifestSha256"])
+        self.assertEqual(self.command("verify", *opts), report)
+        self.assertFalse(self.output.exists())
+        self.command("verify", "--backup", root, "--digest", "", fail=True)
+        self.command("rehearse", "--backup", root, "--digest", "0"*64, "--output", self.output, fail=True)
+        self.command("rehearse", *opts, "--output", self.archive / "invalid", fail=True)
+        result = self.command("rehearse", *opts, "--output", self.output)
+        self.assertEqual(result["downloadsVerified"], 1)
+        self.assertIs(result["offlineAdminVerified"], False)
+        self.assertNotIn("mvc", result)
+        self.assertFalse((self.output / "drill-result.json").exists())
+        self.assertEqual(json.loads((self.output / "rehearsal-result.json").read_text()), result)
+        self.command("rehearse", *opts, "--output", self.output, fail=True)
+        source.write_bytes(b"!" * len(self.body))
+        self.command("verify", *opts, fail=True)
+        self.assertEqual((self.output / "artifacts/synthetic.spk").read_bytes(), self.body)
+
+    def test_rollback_inventory_is_read_only_and_protects_references_and_incomplete_releases(self):
+        backup = self.archive / self.create()["name"]
+        manifest = json.loads((backup / "manifest.json").read_text())
+        manifest["platformSha256"] = hashlib.sha256(b"saved").hexdigest()
+        (backup / "manifest.json").write_text(json.dumps(manifest))
+        digest = hashlib.sha256((backup / "manifest.json").read_bytes()).hexdigest()
+        (backup / "manifest.sha256").write_text(digest + "\n")
+        app = self.data.parent / "app"
+
+        def make_release(path, value):
+            path.mkdir(parents=True)
+            (path / "platform.jar").write_text(value)
+            (path / "revision").write_text(hashlib.sha1(value.encode()).hexdigest())
+
+        def age(root, days):
+            timestamp = time.time() - days * 86400
+            for path in [*root.rglob("*"), root]:
+                os.utime(path, (timestamp, timestamp))
+
+        make_release(app / "runtime", "current")
+        for name in ("newest", "recent", "unused", "active", "linked", "pinned", "broken", "backup"):
+            folder = app / ("rollback." + name)
+            value = {"active": "current", "backup": "saved"}.get(name, name)
+            make_release(folder / "runtime", value)
+            (folder / "web").mkdir()
+            (folder / "web/index.html").write_text("html")
+            age(folder, {"newest": 1, "recent": 5}.get(name, 60))
+        (app / "rollback.broken/failed-runtime").mkdir()
+        (app / "alias").symlink_to(app / "rollback.linked/web")
+        (app / "rollback.unsafe").symlink_to(self.storage)
+        (app / "unrelated").mkdir()
+        systemd = app / "release.123456"
+        make_release(systemd / "incoming", "saved")
+        (systemd / "previous.jar").write_bytes(b"initial")
+        (systemd / "previous-revision").write_text("a"*40)
+        (systemd / "previous-web").mkdir()
+        (systemd / "previous-web/index.html").write_text("html")
+        age(systemd, 100)
+        opts = ("rollback-preview", "--install", app, "--backup-root", self.archive,
+                "--reference", app / "rollback.pinned/runtime/revision", "--protect-days", "3")
+        before = sorted(app.rglob("*"))
+        result = self.command(*opts)
+        self.assertTrue(result["previewOnly"])
+        rows = {row["directory"]: row for row in result["directories"]}
+        self.assertEqual([name for name, row in rows.items() if row["decision"] == "REVIEW"], ["rollback.unused"])
+        self.assertEqual(result["reviewBytes"], rows["rollback.unused"]["bytes"])
+        self.assertIn("BACKUP", rows[systemd.name]["protectedBy"])
+        self.assertNotIn("unrelated", rows)
+        for name, reason in (("newest", "PROTECTION_PERIOD"), ("recent", "RECENT"), ("backup", "BACKUP"),
+                             ("active", "CURRENT_RELEASE"), ("linked", "REFERENCE"), ("pinned", "REFERENCE"),
+                             ("broken", "UNVERIFIED_RELEASE"), ("unsafe", "UNVERIFIED_RELEASE")):
+            self.assertIn(reason, rows["rollback." + name]["protectedBy"])
+        (backup / "manifest.sha256").write_text("0" * 64 + "\n")
+        uncertain = self.command(*opts)
+        self.assertTrue(uncertain["unverifiedBackups"])
+        self.assertEqual(uncertain["reviewBytes"], 0)
+        self.assertEqual(sorted(app.rglob("*")), before)
+        self.command(*opts, "--keep", "0", fail=True)
 
     def test_cannot_restore_into_existing_or_backup_directories(self):
         root = self.archive / self.create()["name"]

@@ -189,10 +189,12 @@ def validate_secrets(db, tables, jar, user, storage, live_database):
         require(row and row[0] and os.environ.get("SSPKS_DRILL_PASSWORD"), "缺少演练管理员账号或密码")
         admin = row[0]
     signing = signing_snapshot(db, tables)
-    if secrets or admin or signing:
+    if secrets or admin or signing or storage:
         env = {key: value for key, value in os.environ.items()
                if (key.startswith("SPK_") and key.endswith("_MASTER_KEY"))
-               or key in {"PATH", "JAVA_HOME", "SSPKS_DRILL_PASSWORD"}}
+               or key in {"PATH", "JAVA_HOME"}}
+        if admin:
+            env["SSPKS_DRILL_PASSWORD"] = os.environ["SSPKS_DRILL_PASSWORD"]
         if signing and not env.get("SPK_SIGNING_MASTER_KEY"):
             # 只允许 create 从受信的实时数据库定位密钥。隔离恢复须由运维环境单独提供，禁止信任备份目录。
             key_file = os.environ.get("SPK_SIGNING_MASTER_KEY_FILE")
@@ -409,6 +411,10 @@ def verify_mvc(args, work, report):
 
 def restore(args):
     source = directory(args.backup)
+    if args.action in ("verify", "rehearse"):
+        require(SHA.fullmatch(args.digest), "须提供独立保管的清单 SHA-256")
+    if args.action == "verify":
+        return inspect(source, args.jar, args.digest)
     separate(source.parent, args.output)
     require(not args.output.exists() and not args.output.is_symlink(), "演练目标须为尚不存在的新目录")
     parent = directory(args.output.parent)
@@ -435,20 +441,129 @@ def restore(args):
             copy_file(source / name, work / name)
         check = inspect(work, args.jar, report["manifestSha256"], user, check_downloads=True)
         require(check == report, "恢复副本与源不匹配")
-        if args.mvc:
+        if args.action == "drill" and args.mvc:
             report["mvc"] = verify_mvc(args, work, report)
-        report.update(offlineAdminVerified=True, downloadsVerified=report["counts"]["published"],
+        report.update(offlineAdminVerified=bool(user), downloadsVerified=report["counts"]["published"],
                       completedAt=dt.datetime.now(dt.timezone.utc).isoformat())
-        write_json(work / "drill-result.json", report)
+        # 无口令复核不能作为已通过管理员登录和 MVC 演练的切换凭证。
+        write_json(work / ("drill-result.json" if user else "rehearsal-result.json"), report)
         require(not args.output.exists() and not args.output.is_symlink(), "演练目标已被占用")
         work.rename(args.output)
     return report
+
+
+def rollback_release(jar, revision):
+    """只读识别发行版本。带本地修改的同修订和同内容均保留。"""
+    require(0 < normal_file(revision).stat().st_size <= 65 and normal_file(jar).stat().st_size > 0,
+            "发行文件不完整")
+    value = revision.read_text(encoding="ascii").strip()
+    require(re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value), "发行修订无效")
+    return value, sha(jar)
+
+
+def rollback_tree(path):
+    """只统计本层安装产生的普通文件。遇到不确定的边界则整份保留。"""
+    root = directory(path)
+    info = root.stat()
+    latest, size = info.st_mtime, 0
+    pending = [root]
+    while pending:
+        for child in pending.pop().iterdir():
+            entry = child.lstat()
+            latest = max(latest, entry.st_mtime)
+            require(entry.st_dev == info.st_dev, "跨文件系统")
+            if stat.S_ISDIR(entry.st_mode):
+                pending.append(child)
+            else:
+                require(stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1, "非常规文件或共享链接")
+                size += entry.st_size
+    require(not any(item.name.startswith(("failed-", "next-")) or item.name == "next.jar"
+                    for item in root.iterdir()), "未完成的升级")
+    if path.name.startswith("rollback."):
+        web = root / "web/index.html"
+        releases = [rollback_release(root / "runtime/platform.jar", root / "runtime/revision")]
+    else:
+        # systemd 留有新发行包的 incoming 目录，可能仍有备份依赖其中的 JAR。
+        web = root / "previous-web/index.html"
+        releases = [rollback_release(root / "previous.jar", root / "previous-revision"),
+                    rollback_release(root / "incoming/platform.jar", root / "incoming/revision")]
+    require(normal_file(web).stat().st_size > 0, "前端文件缺失")
+    return latest, size, releases
+
+
+def rollback_preview(args):
+    """列出保护原因和可进一步复核的目录，不提供删除操作。"""
+    install = directory(args.install)
+    require(1 <= args.keep <= 10000 and 1 <= args.protect_days <= 36500, "保护天数或保留份数不在范围内")
+    runtime = directory(install / "runtime") if (install / "runtime").exists() else install
+    current, active_digest = rollback_release(runtime / "platform.jar", runtime / "revision")
+    references = [directory_or_file.resolve(strict=True) for directory_or_file in args.reference]
+    references.extend(entry.resolve(strict=True) for entry in install.iterdir() if entry.is_symlink())
+    digests = set()
+    uncertain = False
+    for location in args.backup_root:
+        root = directory(location)
+        references.append(root)
+        for item in root.iterdir():
+            if item.name == ".sspks-backup.lock":
+                continue
+            try:
+                require(NAME.fullmatch(item.name), "未知备份目录")
+                report = inspect(directory(item), None, full=False)
+                manifest = read_json(item / "manifest.json")
+                require(report["name"] == item.name and SHA.fullmatch(manifest["platformSha256"])
+                        and sha(item / "manifest.json") == report["manifestSha256"], "无法确定备份引用")
+                digests.add(manifest["platformSha256"])
+            except (InvalidBackup, OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+                uncertain = True
+    now = time.time()
+    rows = []
+    for item in sorted(install.iterdir()):
+        if not re.fullmatch(r"(rollback|release)\.[A-Za-z0-9]{6}", item.name):
+            continue
+        reasons = []
+        row = {"directory": item.name, "protectedBy": reasons, "ageDays": None, "bytes": None}
+        rows.append(row)
+        if uncertain:
+            reasons.append("UNVERIFIED_BACKUPS")
+        if any(item.is_relative_to(ref) or ref.is_relative_to(item) for ref in references):
+            reasons.append("REFERENCE")
+        try:
+            latest, size, releases = rollback_tree(item)
+        except (InvalidBackup, OSError, ValueError):
+            reasons.append("UNVERIFIED_RELEASE")
+            continue
+        row.update(latest=latest, ageDays=int((now - latest) // 86400), bytes=size,
+                   revision=releases[0][0])
+        if row["ageDays"] < args.protect_days:
+            reasons.append("PROTECTION_PERIOD")
+        if any(rev == current or digest == active_digest for rev, digest in releases):
+            reasons.append("CURRENT_RELEASE")
+        if any(digest in digests for _, digest in releases):
+            reasons.append("BACKUP")
+    complete = sorted((row for row in rows if "latest" in row), key=lambda row: row["latest"], reverse=True)
+    if complete:
+        cutoff = complete[min(args.keep, len(complete)) - 1]["latest"]
+        for row in complete:
+            if row.pop("latest") >= cutoff:
+                row["protectedBy"].append("RECENT")
+    for row in rows:
+        row["decision"] = "KEEP" if row["protectedBy"] else "REVIEW"
+    return {"previewOnly": True, "protectDays": args.protect_days, "keep": args.keep,
+            "unverifiedBackups": uncertain, "directories": rows,
+            "reviewBytes": sum(row["bytes"] for row in rows if row["decision"] == "REVIEW")}
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
+    preview = commands.add_parser("rollback-preview", help="只读盘点 macOS 或 systemd 回滚目录及保护原因")
+    preview.add_argument("--install", type=Path, required=True)
+    preview.add_argument("--backup-root", type=Path, action="append", required=True)
+    preview.add_argument("--reference", type=Path, action="append", default=[])
+    preview.add_argument("--protect-days", type=int, default=30)
+    preview.add_argument("--keep", type=int, default=2)
     backup = commands.add_parser("create")
     backup.add_argument("--database", type=Path, required=True)
     backup.add_argument("--artifacts", type=Path, required=True)
@@ -462,12 +577,16 @@ def main():
     runner.add_argument("--classes", type=Path, required=True)
     runner.add_argument("--spring-test", type=Path, required=True)
     runner.add_argument("--output", type=Path, required=True)
-    for action in ("preview", "drill"):
-        command = commands.add_parser(action)
+    for action, summary in (("verify", "按独立摘要校验备份，不写入文件"),
+                            ("preview", "同时检查演练目录和空间"),
+                            ("rehearse", "无管理员口令的隔离恢复与下载复核，不授权切换"),
+                            ("drill", "含管理员认证的离线演练")):
+        command = commands.add_parser(action, help=summary)
         command.add_argument("--backup", type=Path, required=True)
         command.add_argument("--jar", type=Path, required=True)
-        command.add_argument("--output", type=Path, required=True)
-        command.add_argument("--digest")
+        if action != "verify":
+            command.add_argument("--output", type=Path, required=True)
+        command.add_argument("--digest", required=action in ("verify", "rehearse"))
         if action == "drill":
             command.add_argument("--admin", required=True)
             command.add_argument("--mvc", type=Path, help="独立保管的接口演练工具")
@@ -476,7 +595,7 @@ def main():
             command.add_argument("--firmware", help="DSM 版本，格式为主版本.次版本-构建号")
     args = parser.parse_args()
     try:
-        action = {"create": create, "pack-mvc": pack_mvc}.get(args.action, restore)
+        action = {"create": create, "pack-mvc": pack_mvc, "rollback-preview": rollback_preview}.get(args.action, restore)
         print(json.dumps(action(args), sort_keys=True))
         return 0
     except (InvalidBackup, OSError, KeyError, ValueError, TypeError, sqlite3.Error,

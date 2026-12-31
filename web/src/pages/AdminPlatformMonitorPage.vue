@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { readPlatformMonitor } from "../api/platformMonitor";
+import type { NetworkCheck } from "../api/automation";
+import DeliveryHealthPanel from "../components/DeliveryHealthPanel.vue";
 import MonitorSummary from "../components/MonitorSummary.vue";
 import RefreshInterval from "../components/RefreshInterval.vue";
 import ResourceTrends from "../components/ResourceTrends.vue";
@@ -14,6 +16,25 @@ const monitor = ref<Awaited<ReturnType<typeof readPlatformMonitor>>>();
 const pending = ref(false);
 const error = ref("");
 const now = ref(Date.now());
+const proxyNames = {
+    git: "Git 源码",
+    github: "GitHub API",
+    toolchain: "工具版本目录",
+    dependency: "编译依赖",
+    external: "外部套件源",
+    docker: "Docker 镜像",
+};
+function proxyFailed(check: NetworkCheck) {
+    return check.status == null || check.status < 200 || check.status >= 400;
+}
+const proxyChecks = computed(() =>
+    [...(monitor.value?.proxyChecks ?? [])].sort(
+        (a, b) => Number(proxyFailed(b)) - Number(proxyFailed(a)),
+    ),
+);
+const proxyFailures = computed(
+    () => proxyChecks.value.filter(proxyFailed).length,
+);
 const memoryPage = ref(false);
 const source = computed(() => monitor.value?.samples.at(-1)?.memory?.source);
 const pressureLabel = (value: number) =>
@@ -176,7 +197,9 @@ const summary = computed(() => {
               ]),
     ];
 });
+const delivery = ref<InstanceType<typeof DeliveryHealthPanel>>();
 async function refresh() {
+    void delivery.value?.refresh();
     if (pending.value) return;
     pending.value = true;
     try {
@@ -203,6 +226,38 @@ onUnmounted(() => window.clearInterval(clock));
 usePolling(interval, refresh);
 </script>
 <template>
+    <DeliveryHealthPanel ref="delivery" />
+    <details v-if="proxyChecks.length" class="card" :open="proxyFailures > 0">
+        <summary>
+            <strong>平台代理巡检</strong> · {{ proxyChecks.length }} 个目标
+            <span v-if="proxyFailures" class="late" role="status">
+                · {{ proxyFailures }} 个需检查</span
+            >
+        </summary>
+        <p class="muted">
+            仅检测已授权的代理出口。请在「网络与下载」核对失败的出口，Worker
+            下载结果见「依赖源」。
+        </p>
+        <div
+            class="proxy-check"
+            v-for="item in proxyChecks"
+            :key="[item.kind, item.selection, item.target].join('/')"
+        >
+            <span
+                >{{ proxyNames[item.kind] }} ·
+                {{ item.selection || "部署代理" }}</span
+            >
+            <code>{{ item.target }}</code>
+            <strong :class="{ late: proxyFailed(item) }"
+                >{{ item.result
+                }}{{ item.status ? " · HTTP " + item.status : "" }}</strong
+            >
+            <span class="muted"
+                >{{ formatDateTime(item.at) }} ·
+                {{ item.elapsedMillis }} ms</span
+            >
+        </div>
+    </details>
     <section class="card" aria-label="平台服务器监控" :aria-busy="pending">
         <div class="section-head">
             <h2>主机与平台进程</h2>
@@ -294,5 +349,13 @@ usePolling(interval, refresh);
 }
 .late {
     color: #a0470b;
+}
+.proxy-check {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: 8px 16px;
+    padding: 10px 0;
+    overflow-wrap: anywhere;
+    border-top: 1px solid var(--line);
 }
 </style>

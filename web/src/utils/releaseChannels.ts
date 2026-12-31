@@ -73,11 +73,32 @@ export function protectionSummary(pin?: Subscription | null) {
         ROLLED_BACK: "已自动回退",
         ROLLBACK_BLOCKED: "回退受阻，已暂停",
     };
+    const feedback: Record<string, string> = {
+        RUNNING: "目标版本运行中",
+        STOPPED: "目标版本已停止",
+        ACCEPTANCE_FAILED: "实机验收异常",
+        STALE: "缺少近期快照",
+        OTHER_VERSION: "安装版本不符",
+        MISSING: "未检出套件",
+    };
+    const guard = pin.guard;
     const policy =
         pin.policy && pin.policy !== "OFF"
-            ? `${pin.failureThreshold} 台异常自动${pin.policy === "PAUSE" ? "暂停" : "回退"}`
+            ? `${guard?.threshold ?? pin.failureThreshold} 台异常自动${pin.policy === "PAUSE" ? "暂停" : "回退"}`
             : results[pin.lastAction ?? ""] || "手动处理";
-    return policy + (pin.certificateSha256 ? " · 已绑定证书" : " · 仅订阅地址");
+    const threshold =
+        guard && guard.threshold < pin.failureThreshold
+            ? `（原设 ${pin.failureThreshold} 台）`
+            : "";
+    const summary = guard
+        ? ` · ${feedback[guard.feedback] ?? "运行状态未知"} · 本批 ${guard.members} 台，${guard.failed} 台异常，${guard.unknown} 台缺反馈`
+        : "";
+    return (
+        policy +
+        threshold +
+        summary +
+        (pin.certificateSha256 ? " · 已绑定证书" : " · 仅订阅地址")
+    );
 }
 
 export function choices(

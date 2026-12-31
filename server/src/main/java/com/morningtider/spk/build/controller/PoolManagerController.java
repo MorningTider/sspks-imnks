@@ -12,6 +12,7 @@ import com.morningtider.spk.build.service.WorkerPoolService;
 import com.morningtider.spk.build.vo.WorkerPoolVo.Plan;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.service.DeliveryHealthService;
 import jakarta.annotation.Resource;
 import java.security.Principal;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -23,6 +24,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/worker/builds/pool")
 public class PoolManagerController {
+
+    @Resource
+    private DeliveryHealthService delivery;
 
     @Resource
     private WorkerPoolService pools;
@@ -47,6 +51,8 @@ public class PoolManagerController {
         @RequestParam int pipelineSchemaVersion,
         @RequestParam boolean offlineImages,
         @RequestParam(defaultValue = "false") boolean pythonWheels,
+        @RequestParam(required = false) String runtimeRevision,
+        @RequestParam(required = false) String runtimeManifest,
         @RequestParam(required = false) String metrics,
         @RequestParam(required = false) String dockerInventory,
         @RequestParam(required = false) String dockerReclaimResult,
@@ -75,6 +81,9 @@ public class PoolManagerController {
                 offlineImages,
                 pythonWheels,
                 WorkerPoolMetrics.parse(metrics)));
+        delivery.observed(principal.getName(),
+            runtimeRevision,
+            runtimeManifest);
         return ResultUtils.success(new Plan(plan.enabled(),
                 plan.cacheLimitMiB(),
                 plan.cacheRetentionDays(),

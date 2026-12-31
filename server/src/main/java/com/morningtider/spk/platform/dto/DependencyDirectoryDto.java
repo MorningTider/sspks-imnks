@@ -18,16 +18,20 @@ public record DependencyDirectoryDto(long revision,
     boolean requiresReview,
     List<Activity> activity) {
     /** 平台收到的单次构建统计，按提交时间倒序返回。 */
-    public record Activity(long reportedAt, List<Transfer> transfers) {}
+    public record Activity(long reportedAt,
+        List<Transfer> transfers,
+        String workerName) {}
 
     /** 只记录规范域名、授权标识及计数，禁止保存具体下载地址。 */
-    public record Transfer(String origin,
-        String source,
-        String proxy,
-        int requests,
-        int successes,
-        @JsonProperty("transient") int transientFailures,
-        long bytes,
-        long elapsedMillis,
-        boolean cooling) {}
+    public record Transfer(@JsonProperty(required = true) String origin,
+        @JsonProperty(required = true) String source,
+        @JsonProperty(required = true) String proxy,
+        @JsonProperty(required = true) int requests,
+        @JsonProperty(required = true) int successes,
+        @JsonProperty(value = "transient", required = true)
+        int transientFailures,
+        @JsonProperty(required = true) long bytes,
+        @JsonProperty(required = true) long elapsedMillis,
+        @JsonProperty(required = true) boolean cooling,
+        String ecosystem) {}
 }

@@ -321,6 +321,7 @@ if [[ ${#runtime_files[@]} -gt 0 ]]; then
         mv -f "$rollback_dir/next-$file" "$file"
     done
 fi
+mv -f "$rollback_dir/next-revision" revision
 systemctl start "$platform_unit"
 
 for ((attempt=0; attempt<health_attempts; attempt++)); do
@@ -330,7 +331,6 @@ for ((attempt=0; attempt<health_attempts; attempt++)); do
         | grep -Fq "$expected_asset" &&
         served_asset_hash=$(curl --noproxy '*' -fsS --max-time 5 "$base_url/$expected_asset" | sha256sum) &&
         [[ "$served_asset_hash" == "$expected_asset_hash" ]]; then
-        mv -f "$rollback_dir/next-revision" revision
         if [[ "$timer_was_active" == true ]]; then
             if ! systemctl start "$timer_unit"; then
                 echo "The build worker timer did not restart. Reverting the release." >&2

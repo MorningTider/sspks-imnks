@@ -50,7 +50,7 @@ async function exercise(page, touch) {
     page.on("pageerror", (e) => errors.push(e.message));
     page.setDefaultTimeout(4500);
     await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-        <div id="app" class="admin-shell" style="display:block"><main><panel></panel></main><confirm></confirm><popup></popup></div>`);
+        <div id="app" class="admin-shell" style="display:block"><main><panel v-if="shown"></panel></main><confirm></confirm><popup></popup></div>`);
     await page.addStyleTag({ path: resolve(root, "src/style.css") });
     await page.addStyleTag({
         content: output.find((f) => f.fileName.endsWith(".css")).source,
@@ -172,6 +172,24 @@ async function exercise(page, touch) {
                 };
                 return ok(window.timeouts[url]);
             }
+            if (url === endpoint + "/verifications" && !input)
+                return ok({
+                    workers: ["demo-worker"],
+                    jobs: window.probes ?? [],
+                });
+            if (url === endpoint + "/verifications/workers/demo-worker") {
+                window.probes = [
+                    {
+                        ...input,
+                        worker: "demo-worker",
+                        id: "worker-job",
+                        startedAt: Date.now(),
+                        waiting: true,
+                        report: null,
+                    },
+                ];
+                return ok({ id: "worker-job", report: null });
+            }
             if (url === endpoint + "/verifications")
                 return ok({ id: "sample", report: null });
             if (url === endpoint + "/verifications/sample")
@@ -197,7 +215,10 @@ async function exercise(page, touch) {
                 });
             throw Error("unexpected " + url);
         };
-        Vue.createApp({ components: DependencyPage }).mount("#app");
+        window.shell = Vue.createApp({
+            components: DependencyPage,
+            data: () => ({ shown: true }),
+        }).mount("#app");
     });
     const click = (el) => (touch ? el.tap() : el.click());
     const modal = page.getByRole("dialog", { name: "管理依赖源" });
@@ -376,6 +397,45 @@ async function exercise(page, touch) {
             },
         ],
     );
+    await click(page.getByText("指定 Worker 验证文件", { exact: true }));
+    await page.getByLabel("执行实例").selectOption("demo-worker");
+    await click(button("提交探测"));
+    await page.getByText("等待指定 Worker 领取").waitFor();
+    assert.equal(
+        await page.evaluate(() => window.probes[0].source),
+        "secondary",
+    );
+    await page.evaluate(() => {
+        window.shell.shown = false;
+    });
+    await page.getByText("等待指定 Worker 领取").waitFor({ state: "detached" });
+    await page.evaluate(() => {
+        window.shell.shown = true;
+    });
+    await page.getByText("等待指定 Worker 领取").waitFor();
+    assert.equal(
+        await page.evaluate(
+            () =>
+                window.attempts.filter(({ url }) =>
+                    url.endsWith("/workers/demo-worker"),
+                ).length,
+        ),
+        1,
+    );
+    await page.evaluate(() =>
+        Object.assign(window.probes[0], {
+            waiting: false,
+            report: {
+                ok: true,
+                result: "Worker 样本已验证",
+                elapsedMillis: 300,
+                bytes: 256,
+            },
+        }),
+    );
+    await click(button("刷新验证记录"));
+    await page.getByText(/Worker 样本已验证/).waitFor();
+    await checkFit();
     await page.evaluate(() => (window.directory.managed = false));
     await click(open);
     await modal.getByText(/目录只读/).waitFor();

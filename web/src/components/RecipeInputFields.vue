@@ -9,7 +9,8 @@ const files = defineModel<string>("files", { required: true });
     <details>
         <summary>DSM 运行时和 Compose 参数（可选）</summary>
         <label
-            >DSM 套件内的 Python、Node.js 或 Java 路径（留空时从镜像提取）
+            >DSM 套件内的 Python、Node.js 或 Java
+            路径（容器转原生时留空可尝试从镜像提取）
             <input
                 v-model.trim="executable"
                 placeholder="/var/packages/套件标识/target/bin/python3"

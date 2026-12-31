@@ -3,6 +3,7 @@ package com.morningtider.spk.artifact.vo;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.morningtider.spk.artifact.dto.SpkLegacyEvidence;
 import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
+import com.morningtider.spk.artifact.dto.StableEvidence;
 import java.util.List;
 
 /**
@@ -10,4 +11,5 @@ import java.util.List;
  */
 public record SpkOriginVo(boolean known,
     List<SpkOriginSnapshot> events,
-    @JsonInclude(JsonInclude.Include.NON_NULL) SpkLegacyEvidence legacyEvidence) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL) SpkLegacyEvidence legacyEvidence,
+    StableEvidence releaseEvidence) {}

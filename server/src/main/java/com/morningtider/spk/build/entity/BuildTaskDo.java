@@ -35,6 +35,10 @@ public class BuildTaskDo {
     @TableField(exist = false)
     private String failureStage;
 
+    /** 上次领取在执行前资源不足时的宿主，仅用于本次重新排队的短暂避让。 */
+    @TableField(exist = false)
+    private String resourcePressureHost;
+
     private String pipelineRevisionId;
 
     private String packageVersion;

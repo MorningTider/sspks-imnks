@@ -18,6 +18,7 @@ import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildRecoveryDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.service.BuildPipelineService;
@@ -475,6 +476,9 @@ class WorkflowToolchainMigrationTest {
             null,
             null);
         assertTrue(builds.progress(build).failureReason().contains("命令执行失败"));
+        BuildRecoveryDto refusal = builds.recovery(builds.progress(build).task());
+        assertTrue(refusal.message().contains("不自动补试"));
+        assertTrue(refusal.earliestAt() == null && refusal.used() == null);
     }
 
     @ParameterizedTest
@@ -567,7 +571,15 @@ class WorkflowToolchainMigrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = { "MANUAL", "CRON", "EVENT", "EVENT_RELEASE", "LEGACY" })
+    @ValueSource(strings = {
+            "MANUAL",
+            "CRON",
+            "EVENT",
+            "EVENT_RELEASE",
+            "LEGACY",
+            "WORKER_OFFLINE",
+            "RESOURCE_LOW",
+        })
     void scheduleRecoversTheSamePinnedBuildOnlyWithinItsOwnBudget(String trigger) throws Exception {
         boolean event = trigger.startsWith("EVENT");
         boolean branch = trigger.equals("EVENT") || trigger.equals("LEGACY");
@@ -613,19 +625,28 @@ class WorkflowToolchainMigrationTest {
             assertEquals(ref, claim.task().refName());
             String failedStage = switch (trigger) {
                 case "MANUAL" -> "docker-transient";
+                case "RESOURCE_LOW" -> "resource-exhausted";
                 case "CRON" -> "dependency-transient";
                 default -> "source-transient";
             };
-            builds.finish(build,
-                claim.leaseId(),
-                null,
-                failedStage,
-                List.of("claimed:0", "fetch-source:1", failedStage + ":2"),
-                null,
-                null,
-                null,
-                null,
-                null);
+            if ("WORKER_OFFLINE".equals(trigger)) {
+                builds.reserveExecution(claim.leaseId());
+                db.update("UPDATE spk_build_tasks SET lease_until=0 WHERE id=?",
+                    build);
+                assertTrue(builds.safeToRecoverTimeout(build));
+            } else {
+                if ("RESOURCE_LOW".equals(trigger)) builds.reserveExecution(claim.leaseId());
+                builds.finish(build,
+                    claim.leaseId(),
+                    null,
+                    failedStage,
+                    List.of("claimed:0", "fetch-source:1", failedStage + ":2"),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null);
+            }
             db.update("UPDATE upstream_workflow_runs SET available_at=0 WHERE id=?",
                 id);
             db.update("UPDATE upstream_workflow_runtime SET nodes_json=json_set(nodes_json,?,0) WHERE run_id=?",
@@ -633,6 +654,11 @@ class WorkflowToolchainMigrationTest {
                 id);
             workflow.executeNext();
             assertEquals("FAILED", workflow.recent("p").getFirst().state());
+            BuildRecoveryDto budget = builds.recovery(builds.progress(build).task());
+            assertEquals(2, budget.limit());
+            assertEquals(Math.max(0, attempt - 4), budget.used());
+            if (attempt < 6) assertTrue(budget.earliestAt() != null);
+            else assertTrue(budget.earliestAt() == null && budget.message().contains("上限"));
             if (attempt < 4) {
                 workflow.retry("p", id, step);
                 continue;
@@ -655,11 +681,34 @@ class WorkflowToolchainMigrationTest {
             } else {
                 assertTrue(lastDecision().contains("自动补试上限"),
                     lastDecision());
-                assertEquals("FAILED", builds.progress(build).task().state());
+                assertEquals("WORKER_OFFLINE".equals(trigger) ? "TIMED_OUT" : "FAILED",
+                    builds.progress(build).task().state());
             }
             assertEquals(1, workflow.recent("p").size());
             assertEquals(id, workflow.recent("p").getFirst().id());
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = { "legacy", "executed" })
+    void resourceFailureCannotReplayACommandOrUnknownAttempt(String protocol) throws Exception {
+        BuildClaimDto claim = startApplication();
+        String id = claim.task().id();
+        if ("executed".equals(protocol)) {
+            builds.reserveExecution(claim.leaseId());
+            builds.grantExecution(id, claim.leaseId());
+        }
+        builds.finish(id,
+            claim.leaseId(),
+            null,
+            "resource-exhausted",
+            List.of("claimed:0", "fetch-source:1", "resource-exhausted:2"),
+            null,
+            null,
+            null,
+            null,
+            null);
+        assertFalse(builds.unstartedPreparation(builds.progress(id).task()));
     }
 
     @Test

@@ -4,9 +4,11 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.morningtider.spk.ai.component.RepairReuseMatcher;
 import com.morningtider.spk.ai.dto.AiRecipeRepairDto;
 import com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto;
 import com.morningtider.spk.ai.dto.AiRecipeSuggestionDto;
+import com.morningtider.spk.ai.dto.AiReusableRepairDto;
 import com.morningtider.spk.ai.exception.AiErrorCode;
 import com.morningtider.spk.ai.exception.AiException;
 import com.morningtider.spk.ai.mapper.AiRecipeRepairMapper;
@@ -58,6 +60,9 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
 
     @Resource
     private AiRecipeRepairMapper repairs;
+
+    @Resource
+    private RepairReuseMatcher matcher;
 
     @Resource
     private BuildTaskMapper tasks;
@@ -255,7 +260,42 @@ public class AiRecipeRepairServiceImpl implements AiRecipeRepairService {
             item.digest(),
             item.requestedBy(),
             item.approvedBy(),
-            item.gitBinding());
+            item.gitBinding(),
+            item.reusedFrom());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AiReusableRepairDto> candidates(String project, String taskId) {
+        if (repairs.count(taskId) >= MAX_ATTEMPTS) return List.of();
+        return matcher.match(project, taskId);
+    }
+
+    @Override
+    @Transactional
+    public List<AiRecipeRepairRecordDto> reuse(String project,
+        String taskId,
+        String sourceRepair,
+        String actor) {
+        AiReusableRepairDto source = candidates(project, taskId)
+            .stream()
+            .filter(item -> item.id().equals(sourceRepair))
+            .findFirst()
+            .orElseThrow(() -> new AiException(AiErrorCode.AI_REPLAY_CONFLICT));
+        String id = UUID.randomUUID().toString();
+        String revision = source
+            .originalRevisionId()
+            .equals("script:" + source.failedTask())
+            ? "script:" + taskId
+            : source.originalRevisionId();
+        if (repairs.reserve(id,
+                taskId,
+                revision,
+                System.currentTimeMillis(),
+                MAX_ATTEMPTS) != 1 ||
+            repairs.reuse(id, taskId, sourceRepair) != 1) throw new AiException(AiErrorCode.AI_REPLAY_CONFLICT);
+        repairs.finish(id, "SUGGESTED", source.changes());
+        return replay(project, taskId, id, actor);
     }
 
     @Override

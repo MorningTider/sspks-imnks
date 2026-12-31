@@ -47,8 +47,7 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     private static final ObjectMapper JSON = DependencyCatalogs.JSON;
     private static final String SUMMARY = "[dependency-summary] ";
     private static final ObjectReader TRANSFERS = JSON.readerFor(new TypeReference<List<Transfer>>() {})
-        .with(DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
-        .with(DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
+        // 旧 Worker 缺少 ecosystem。其他字段在 Transfer 上逐一标记为必填。
         .with(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
         .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
 
@@ -63,6 +62,37 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
 
     @Resource
     private DependencyCatalogs catalogs;
+
+    @Override
+    public long policyRevision() {
+        return storage.current().revision();
+    }
+
+    @Override
+    public DependencySources probeSnapshot(String catalog,
+        String ecosystem,
+        Route route) {
+        DependencySourcesDo row = storage.current();
+        View current = catalogs.active(row);
+        if (!current.ready() || !current.digest().equals(catalog)) throw stale();
+        if (ecosystem == null ||
+            ecosystem.startsWith("tool-") ||
+            route == null ||
+            route.source() == null) throw invalid();
+        // 旧清单或未单独选择文件源时，NuGet 包文件沿用 V3 仓库的完整路径。
+        Repository source = current.enabled().get(route.source());
+        boolean inherited =
+            "nuget-files".equals(ecosystem) &&
+            ((source != null && "nuget".equals(source.ecosystem())) ||
+                ("@official".equals(route.source()) &&
+                    current.managedCatalog() == null));
+        List<Group> selection = List.of(new Group(inherited ? "nuget" : ecosystem, List.of(route)));
+        validate(selection, current);
+        return new DependencySources(Math.max(1L, row.revision()),
+            catalogs.fingerprint(),
+            selection,
+            current.managedCatalog());
+    }
 
     @Override
     public DependencyTimeout timeout(String ecosystem) {
@@ -179,6 +209,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
 
     private boolean validTransfer(Transfer transfer, View current) {
         if (transfer == null ||
+            transfer.source() == null ||
+            transfer.origin() == null ||
             transfer.requests() < 1 ||
             transfer.requests() > 10_000_000 ||
             transfer.successes() < 0 ||
@@ -191,7 +223,17 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
             transfer.elapsedMillis() < 0 ||
             transfer.elapsedMillis() > 86_400_000 ||
             !validProxy(transfer.proxy())) return false;
+        // 从 V3 私仓读取的文件也按文件计数，保留私仓原本的授权和路径绑定。
+        if (transfer.ecosystem() != null &&
+            (!Set.of("nuget", "nuget-files").contains(transfer.ecosystem()) ||
+                !catalogs
+                    .ecosystem(transfer.ecosystem())
+                    .origin()
+                    .equals(transfer.origin()))) return false;
         Repository source = current.enabled().get(transfer.source());
+        if (source != null &&
+            "nuget".equals(transfer.ecosystem()) &&
+            !"nuget".equals(source.ecosystem())) return false;
         return catalogs
             .ecosystems()
             .stream()
@@ -226,7 +268,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
                 .stream()
                 .map(item ->
                     new Activity(item.reportedAt(),
-                        parseTransfers(item.samplesJson())))
+                        parseTransfers(item.samplesJson()),
+                        item.workerName()))
                 .toList());
     }
 

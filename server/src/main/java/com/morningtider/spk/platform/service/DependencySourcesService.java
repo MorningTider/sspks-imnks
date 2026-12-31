@@ -14,6 +14,25 @@ import java.util.List;
  */
 public interface DependencySourcesService {
     /**
+     * 读取当前下载策略修订，供短期检测结果校验使用。
+     *
+     * @return 策略修订
+     */
+    long policyRevision();
+
+    /**
+     * 限定样本探测为已启用来源中的单个出口，禁止自动切换。
+     *
+     * @param catalog 当前管理目录摘要
+     * @param ecosystem 生态标识
+     * @param route 需要核验的出口
+     * @return Worker 所需的授权与目录引用
+     */
+    DependencySources probeSnapshot(String catalog,
+        String ecosystem,
+        DependencySources.Route route);
+
+    /**
      * 获取本生态的连接检测和文件验证时间。
      *
      * @param ecosystem 生态标识

@@ -16,6 +16,34 @@ import org.apache.ibatis.annotations.Param;
 public interface UpstreamWorkflowRunMapper
     extends BaseMapper<UpstreamWorkflowRunDo>
 {
+    /** 发布事务提交时的制品及当前在架、摘要匹配状态。 */
+    record PublicationReceipt(String artifactId,
+        String sha256,
+        boolean active) {}
+
+    /**
+     * 查询同一次运行同一个节点已提交的完整制品集合。
+     *
+     * @param runId 运行标识
+     * @param nodeId 发布节点
+     * @return 之前提交的逐包回执
+     */
+    List<PublicationReceipt> receipts(@Param("runId") String runId,
+        @Param("nodeId") String nodeId);
+
+    /**
+     * 在发布事务内为一个已核验的制品登记回执。
+     *
+     * @param runId 运行标识
+     * @param nodeId 发布节点
+     * @param artifact 已发布制品
+     * @param sha256 发布事务中的文件摘要
+     */
+    void receipt(@Param("runId") String runId,
+        @Param("nodeId") String nodeId,
+        @Param("artifact") String artifact,
+        @Param("sha256") String sha256);
+
     /**
      * 查询同一项目、流程修订、提交和上游修订对应的套件修订号。
      *

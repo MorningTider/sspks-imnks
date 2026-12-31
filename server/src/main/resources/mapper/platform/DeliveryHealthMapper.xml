@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.platform.mapper.DeliveryHealthMapper">
+    <!-- 每条补查只有一个前驱和一个后继。递归仅扫描当前窗口，按最后一次尝试归属。 -->
+    <sql id="checks">
+        WITH RECURSIVE recent AS (
+            SELECT c.*,r.retry_of FROM upstream_workflow_schedule_checks c
+            LEFT JOIN upstream_workflow_schedule_retries r ON r.id=c.id
+            WHERE c.checked_at &gt;= #{since}
+        ), chain(id,attempts) AS (
+            SELECT id,1 FROM recent c WHERE NOT EXISTS(SELECT 1 FROM recent p WHERE p.id=c.retry_of)
+            UNION ALL
+            SELECT n.id,k.attempts+1 FROM recent n JOIN chain k ON n.retry_of=k.id
+        ), finished AS (
+            SELECT c.*, k.attempts,b.due_at,
+                CASE WHEN k.attempts&gt;1 AND i.attempt=k.attempts-1 THEN 1 ELSE 0 END automatic,
+                CASE WHEN b.due_at IS NOT NULL THEN 'RETRYING'
+                     WHEN c.outcome='CHECKING' AND c.checked_at &lt; #{cutoff} THEN 'FAILED'
+                     ELSE c.outcome END AS final_state,
+                CASE WHEN c.outcome='CHECKING' AND c.checked_at &lt; #{cutoff} THEN '检查未完成，需核对中断原因'
+                     WHEN c.outcome IN ('FAILED','SKIPPED') THEN substr(c.detail,1,240) ELSE NULL END AS failure
+            FROM recent c JOIN chain k ON c.id=k.id
+            LEFT JOIN upstream_schedule_backoff b ON b.check_id=c.id
+            LEFT JOIN upstream_schedule_inputs i ON i.check_id=c.id
+            WHERE NOT EXISTS(SELECT 1 FROM recent n WHERE n.retry_of=c.id)
+        )
+    </sql>
+    <sql id="manualDecisions">
+        SELECT r.project_id,r.id run_id,count(*) approvals FROM upstream_workflow_runs r
+        JOIN upstream_workflow_runtime rt ON rt.run_id=r.id
+        CROSS JOIN json_each(CASE WHEN json_valid(rt.nodes_json) THEN rt.nodes_json ELSE '{}' END) node
+        WHERE r.created_at &gt;= #{since} AND node.type='object'
+          AND json_extract(node.value,'$.outputs.reviewer') NOT LIKE 'workflow:%'
+          AND json_extract(node.value,'$.outputs.reviewer') NOT IN ('','发布审批')
+        GROUP BY r.project_id,r.id
+    </sql>
+    <select id="projects" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Project">
+        <include refid="checks"/>,
+        attempts AS (
+            SELECT project_id,count(*) checks,sum(attempts&gt;1) retried,
+                sum(attempts&gt;1 AND final_state IN ('STARTED','SKIPPED')) recovered,
+                sum(automatic AND final_state IN ('STARTED','SKIPPED','FAILED')) auto_finished,
+                sum(automatic AND final_state IN ('STARTED','SKIPPED')) auto_recovered,
+                sum(final_state='FAILED') unresolved,sum(final_state IN ('RETRYING','CHECKING')) pending,
+                min(due_at) next_retry FROM finished GROUP BY project_id
+        ), last AS (
+            SELECT *,row_number() OVER(PARTITION BY project_id ORDER BY checked_at DESC,attempts DESC,id DESC) rn FROM finished
+        ), runs AS (
+            SELECT r.project_id,count(*) runs,sum(r.state='SUCCEEDED') succeeded,sum(r.state='FAILED') failed,
+                count(DISTINCT CASE WHEN a.state='PUBLISHED' THEN a.id END) published
+            FROM upstream_workflow_runs r LEFT JOIN spk_artifacts a ON a.id=r.artifact_id
+            WHERE r.created_at &gt;= #{since} GROUP BY r.project_id
+        ), reviews AS (
+            SELECT project_id,sum(approvals) approvals FROM (<include refid="manualDecisions"/>) GROUP BY project_id
+        ), observed AS (
+            SELECT f.project_id, f.run_id, min(f.checked_at) first_at FROM finished f
+            WHERE f.final_state='STARTED' GROUP BY f.project_id,f.run_id
+        ), receipts AS (
+            SELECT t.project_id,t.run_id,t.first_at,
+                  min(cast(round((julianday(e.occurred_at)-2440587.5)*86400000) AS INTEGER)) published_at
+            FROM observed t JOIN upstream_workflow_runs r ON r.id=t.run_id
+            JOIN spk_publication_events e ON e.artifact_id=r.artifact_id AND e.new_state='PUBLISHED'
+            GROUP BY t.project_id,t.run_id,t.first_at
+        ), latency AS (
+            SELECT project_id,cast(avg(published_at-first_at) AS INTEGER) elapsed
+            FROM receipts WHERE published_at&gt;=first_at GROUP BY project_id
+        ), builds AS (
+            SELECT project_id,count(*) failures FROM spk_build_tasks WHERE state='FAILED'
+              AND julianday(queued_at)&gt;=julianday(#{since}/1000.0,'unixepoch') GROUP BY project_id
+        )
+        SELECT p.id,p.name,coalesce(c.checks,0) checks,coalesce(c.retried,0) retried,coalesce(c.recovered,0) recovered,
+            coalesce(c.auto_finished,0) automaticChecks,coalesce(c.auto_recovered,0) automaticRecovered,
+            coalesce(c.unresolved,0) unresolved,coalesce(c.pending,0) pending,l.checked_at lastChecked,
+            cast(strftime('%s',o.checked_at) AS INTEGER)*1000 lastGood,l.final_state outcome,l.failure reason,c.next_retry nextRetry,
+            coalesce(r.runs,0) runs,coalesce(r.succeeded,0) succeeded,coalesce(r.failed,0) failed,coalesce(r.published,0) published,
+            coalesce(b.failures,0) buildFailures,coalesce(w.scheduled,0) scheduled,coalesce(e.enabled,0) adapts,coalesce(v.approvals,0) approvals,t.elapsed releaseMillis
+        FROM upstream_projects p LEFT JOIN upstream_workflows w ON p.id=w.project_id
+        LEFT JOIN attempts c ON p.id=c.project_id LEFT JOIN last l ON p.id=l.project_id AND l.rn=1
+        LEFT JOIN runs r ON p.id=r.project_id LEFT JOIN builds b ON p.id=b.project_id
+        LEFT JOIN reviews v ON v.project_id=p.id LEFT JOIN latency t ON t.project_id=p.id
+        LEFT JOIN upstream_observations o ON p.id=o.id
+        LEFT JOIN spk_project_environment_policies e ON p.id=e.project_id
+        ORDER BY coalesce(l.final_state='FAILED',0) DESC, unresolved DESC, p.name,p.id
+    </select>
+    <select id="alerts" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Alert">
+        <include refid="checks"/>,
+        streak AS (
+            SELECT f.*,sum(final_state!='FAILED') OVER(PARTITION BY project_id,entry_id
+                ORDER BY scheduled_at DESC,checked_at DESC,id DESC ROWS UNBOUNDED PRECEDING) resolved
+            FROM finished f
+        )
+        SELECT s.project_id project,p.name,coalesce(s.entry_name,'默认入口') entry,
+            coalesce(nullif(s.failure,''),'未完成版本检查') reason,min(s.checked_at) firstAt,
+            max(s.checked_at) lastAt,count(*) occurrences
+        FROM streak s JOIN upstream_projects p ON p.id=s.project_id
+        WHERE s.resolved=0 AND s.final_state='FAILED'
+        GROUP BY s.project_id,s.entry_id,s.entry_name,s.failure
+        ORDER BY lastAt DESC LIMIT 100
+    </select>
+    <select id="incidents" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Incident">
+        <include refid="checks"/>, reviews AS (<include refid="manualDecisions"/>)
+        SELECT f.project_id project,p.name,coalesce(f.entry_name,'默认入口') entry,f.checked_at checkedAt,
+            f.attempts, f.final_state outcome,f.failure reason,f.run_id run,r.state,r.artifact_id artifact,a.state releaseState,coalesce(v.approvals,0) approvals
+        FROM finished f JOIN upstream_projects p ON p.id=f.project_id
+        LEFT JOIN upstream_workflow_runs r ON r.id=f.run_id LEFT JOIN spk_artifacts a ON a.id=r.artifact_id
+        LEFT JOIN reviews v ON v.run_id=f.run_id AND v.project_id=f.project_id
+        WHERE f.final_state IN ('FAILED','RETRYING','STARTED') OR f.attempts&gt;1
+        ORDER BY f.checked_at DESC,f.id LIMIT 100
+    </select>
+    <select id="pools" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Pool">
+        SELECT pool name,last_seen lastSeen,mode,cast(NULL AS TEXT) revision,cast(NULL AS TEXT) manifest FROM spk_worker_pools ORDER BY pool
+    </select>
+    <select id="holds" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Hold">
+        SELECT h.project_id project,p.name,h.token,h.reason,h.previous_ref previousRef,h.previous_sha previousSha,
+            h.current_ref currentRef,h.current_sha currentSha,h.observed_at observedAt
+        FROM upstream_candidate_holds h JOIN upstream_projects p ON h.project_id=p.id ORDER BY h.observed_at DESC
+    </select>
+    <select id="held" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM upstream_candidate_holds WHERE project_id=#{project})
+    </select>
+    <select id="blocked" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM upstream_candidate_holds h JOIN upstream_workflow_runs r
+            ON h.project_id=r.project_id WHERE r.id=#{run})
+    </select>
+    <insert id="hold">
+        INSERT INTO upstream_candidate_holds(project_id,token,reason,previous_ref,previous_sha,current_ref,current_sha,observed_at)
+        VALUES(#{project},#{token},#{reason},#{previousRef},#{previousSha},#{currentRef},#{currentSha},#{observedAt})
+        ON CONFLICT(project_id) DO UPDATE SET token=excluded.token,reason=excluded.reason,
+            current_ref=excluded.current_ref,current_sha=excluded.current_sha,observed_at=excluded.observed_at
+    </insert>
+    <delete id="resolve">
+        DELETE FROM upstream_candidate_holds WHERE project_id=#{project} AND token=#{token}
+            AND current_sha!='' AND EXISTS(SELECT 1 FROM upstream_observations o WHERE o.id=#{project}
+                AND o.commit_sha=upstream_candidate_holds.current_sha AND o.ref_name=upstream_candidate_holds.current_ref)
+    </delete>
+</mapper>

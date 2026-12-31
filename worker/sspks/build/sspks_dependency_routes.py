@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import Lock
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -195,6 +196,7 @@ def _catalog(bundle):
 
 @dataclass
 class Endpoint:
+    lock: object = field(default_factory=Lock, init=False, repr=False, compare=False)
     requests: int = 0
     successes: int = 0
     transient: int = 0
@@ -204,19 +206,21 @@ class Endpoint:
     retry_at: float = 0
 
     def unavailable(self):
-        self.transient += 1
-        self.failures = min(5, self.failures + 1)
-        self.retry_at = _now() + min(300, 30 * 2 ** (self.failures - 1))
+        with self.lock:
+            self.transient += 1
+            self.failures = min(5, self.failures + 1)
+            self.retry_at = _now() + min(300, 30 * 2 ** (self.failures - 1))
 
     def reachable(self, received):
-        self.failures = 0
-        self.retry_at = 0
-        if received:
-            self.successes += 1
-            self.received += received
+        with self.lock:
+            self.failures = 0
+            self.retry_at = 0
+            if received:
+                self.successes += 1
+                self.received += received
 
-    def summary(self, origin, source, proxy):
-        return {"origin": origin, "source": source, "proxy": proxy, "requests": self.requests,
+    def summary(self, origin, source, proxy, ecosystem):
+        return {**({"ecosystem": ecosystem} if ecosystem else {}), "origin": origin, "source": source, "proxy": proxy, "requests": self.requests,
                 "successes": self.successes, "transient": self.transient, "bytes": self.received,
                 "elapsedMillis": int(self.elapsed * 1000), "cooling": self.retry_at > _now()}
 
@@ -271,7 +275,7 @@ def reference(origin, url):
     return "", None
 
 
-def _key(origin, target):
+def _key(origin, target, resource):
     source = target.name if target else "@official"
     proxy = target.proxy if target else "@inherit"
     if proxy == "@inherit":
@@ -281,7 +285,11 @@ def _key(origin, target):
         if proxy is None:
             proxy = "@inherit" if approved_proxy("dependency", "SPK_TOOLCHAIN_HTTPS_PROXY") else "@direct"
         require(isinstance(proxy, str) and (proxy in ("@inherit", "@direct") or _IDENTIFIER.fullmatch(proxy)))
-    return origin, source, proxy
+    # These requests share an official host even when the file group inherits metadata routes.
+    ecosystem = None
+    if origin == _NUGET:
+        ecosystem = "nuget-files" if resource.startswith(_FLAT_CONTAINER + "/") else "nuget"
+    return origin, source, proxy, ecosystem
 
 
 def ordered(origin, base, resource=""):
@@ -298,7 +306,7 @@ def ordered(origin, base, resource=""):
     # An inherited proxy can resolve to the same ID as a second explicitly selected route.
     unique = {}
     for choice in choices:
-        unique.setdefault(_key(origin, choice), choice)
+        unique.setdefault(_key(origin, choice, resource), choice)
     endpoints = _ACTIVE.get().endpoints
     now = _now()
 
@@ -310,24 +318,26 @@ def ordered(origin, base, resource=""):
 
 
 @contextmanager
-def attempt(origin, target):
+def attempt(origin, target, resource):
     """Count transport attempts only. A missing file does not imply a failing endpoint."""
     policy = _ACTIVE.get()
-    endpoint = policy.endpoints.setdefault(_key(origin, target), Endpoint()) if policy else Endpoint()
-    endpoint.requests += 1
+    endpoint = policy.endpoints.setdefault(_key(origin, target, resource), Endpoint()) if policy else Endpoint()
+    with endpoint.lock:
+        endpoint.requests += 1
     started = _now()
     try:
         yield endpoint
     finally:
-        endpoint.elapsed += _now() - started
+        with endpoint.lock:
+            endpoint.elapsed += _now() - started
 
 
-def note_retry(origin, previous, following):
+def note_retry(origin, previous, following, resource):
     """Record each transition once per lease, without exposing request paths, addresses or headers."""
     policy = _ACTIVE.get()
-    old, new = _key(origin, previous), _key(origin, following)
+    old, new = _key(origin, previous, resource), _key(origin, following, resource)
     transition = old, new
     if policy and transition not in policy.reported:
         policy.reported.add(transition)
-        record_build_output((f"[dependency-retry] {origin} {old[1]} ({old[2]}) -> "
+        record_build_output((f"[dependency-retry] {old[3] or origin} {old[1]} ({old[2]}) -> "
                              f"{new[1]} ({new[2]})\n").encode("ascii"))

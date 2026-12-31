@@ -1,5 +1,6 @@
 package com.morningtider.spk;
 
+import com.morningtider.spk.platform.component.PlatformProxyMonitor;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,6 +21,9 @@ public class PlatformApplication {
      */
     public static void main(String[] args) throws IOException {
         Files.createDirectories(Path.of("data"));
-        SpringApplication.run(PlatformApplication.class, args);
+        // 离线演练和测试上下文不经正式启动入口，不创建联网巡检任务。
+        SpringApplication.run(PlatformApplication.class, args)
+            .getBean(PlatformProxyMonitor.class)
+            .start();
     }
 }

@@ -12,6 +12,7 @@ export interface DependencyGroup {
 }
 
 export interface DependencyTransfer extends DependencyRoute {
+    ecosystem?: string | null;
     origin: string;
     requests: number;
     successes: number;
@@ -25,6 +26,7 @@ export interface DependencyDirectory {
     activity?:
         | {
               reportedAt: number;
+              workerName?: string | null;
               transfers: DependencyTransfer[];
           }[]
         | null;
@@ -112,6 +114,42 @@ export interface DependencyVerification {
 interface VerificationJob {
     id: string;
     report: DependencyVerification | null;
+}
+
+export interface RecentVerification extends DependencyRoute, VerificationJob {
+    ecosystem: string;
+    worker: string | null;
+    startedAt: number;
+    waiting: boolean;
+    resolvedProxy: string | null;
+}
+
+export function readDependencyVerifications(signal: AbortSignal) {
+    return request<{ workers: string[]; jobs: RecentVerification[] }>(
+        path + "/verifications",
+        { signal },
+    );
+}
+
+export function queueDependencyProbe(
+    worker: string,
+    catalog: string,
+    ecosystem: string,
+    route: DependencyRoute,
+) {
+    return request<VerificationJob>(
+        path + "/verifications/workers/" + encodeURIComponent(worker),
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                catalog,
+                ecosystem,
+                source: route.source,
+                proxy: route.proxy,
+            }),
+        },
+    );
 }
 
 // 长文件验证使用短轮询。切换生态、修改草稿或离页时停止读取，不重新提交下载。

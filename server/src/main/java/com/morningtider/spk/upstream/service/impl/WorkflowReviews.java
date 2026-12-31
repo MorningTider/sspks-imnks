@@ -478,6 +478,7 @@ class WorkflowReviews {
             .map(binding -> flowSnapshots.approvalConfiguration(binding.step()))
             .toList();
         String failure = publication.publish(run.getId(),
+            node.step().id(),
             artifacts,
             policies,
             acceptance.required(graph, node, nodes, artifacts));

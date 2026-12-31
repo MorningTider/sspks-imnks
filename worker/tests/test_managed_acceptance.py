@@ -177,6 +177,7 @@ assert verifier.PROFILE["storage"] == "another/storage"
             _, result = worker.execute_attempt(self.root, task, None, None, self.fail, 0,
                                                managed_acceptance=dict(self.bundle, rules=[]))
             self.assertEqual(result["failureStage"], "prepare-workspace")
+            self.assertIn("[worker-cause] acceptance-policy", (self.root / "prepare-workspace.log").read_text())
             build.assert_not_called()
             def fail(*args, **kwargs):
                 self.assertEqual(gate.verification_environment(environment), {})
@@ -211,7 +212,7 @@ assert verifier.PROFILE["storage"] == "another/storage"
                 patch.object(worker, "worker_capacity", return_value={}), \
                 patch.object(worker, "request", return_value=None) as request:
             worker.run_task("test", self.root, 0)
-            fields = request.call_args.args[-1]
+            fields = next(call.args[-1] for call in request.call_args_list if call.args[1] == "/claim")
             self.assertIn("managedAcceptance=true", fields)
             self.assertIn("acceptanceExtensionsSha256=" + ext, fields)
             self.assertIn("acceptanceContractsSha256=" + contracts, fields)

@@ -83,7 +83,8 @@ export type WorkflowOutcome =
     "SUCCEEDED" | "FAILED" | "FINISHED" | "WAITING_APPROVAL" | WorkflowBranch;
 export type WorkflowComparison =
     "EQ" | "NE" | "GT" | "GE" | "LT" | "LE" | "CONTAINS";
-export type WorkflowChangelogMode = "MANUAL" | "UPSTREAM" | "AI" | "AI_CUSTOM";
+export type WorkflowChangelogMode =
+    "MANUAL" | "UPSTREAM" | "COMMIT" | "AI" | "AI_CUSTOM";
 export const defaultChangelogMode: WorkflowChangelogMode = "UPSTREAM";
 
 export interface WorkflowDecision {
@@ -446,6 +447,13 @@ export interface WorkflowEntry {
 }
 
 export interface WorkflowConfiguration {
+    discovery?: DiscoveryReceipt;
+    onboarding?: {
+        id: string;
+        submittedAt: number;
+        state: "PENDING" | "ENABLED" | "FAILED";
+        message?: string;
+    };
     monitorOnly?: boolean;
     scheduled: boolean;
     tagOnly?: boolean | null;
@@ -569,6 +577,24 @@ export function deleteWorkflowNodeTemplate(id: string) {
     });
 }
 
+export interface DiscoveryReceipt {
+    id?: string;
+    state: "IDLE" | "PENDING" | "READY" | "FAILED";
+    commitSha?: string;
+    message?: string;
+    mode?: string;
+    submittedAt: number;
+}
+
+export function workflowDiscovery(projectId: string, mode?: string) {
+    return request<DiscoveryReceipt>(
+        workflowPath(projectId) +
+            "/discovery" +
+            (mode ? "?" + new URLSearchParams({ mode }) : ""),
+        mode ? { method: "POST" } : undefined,
+    );
+}
+
 export function readWorkflow(projectId: string) {
     return request<WorkflowConfiguration>(workflowPath(projectId));
 }
@@ -597,6 +623,12 @@ type WorkflowSetup = {
 } & (
     | { recipe: PipelineDraft; fallback: PipelineDraft | null; release?: never }
     | { release: ReleaseSetup; recipe?: never; fallback?: never }
+    | {
+          reuse: { grantId: string; packageInfo: string };
+          recipe?: never;
+          fallback?: never;
+          release?: never;
+      }
 );
 
 export function initializeWorkflow(projectId: string, setup: WorkflowSetup) {
@@ -604,8 +636,38 @@ export function initializeWorkflow(projectId: string, setup: WorkflowSetup) {
         workflowPath(projectId) + "/initialize",
         {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                Prefer: "respond-async",
+            },
             body: JSON.stringify(setup),
+        },
+    );
+}
+
+export interface AdaptationScope {
+    stepId: string;
+    revision: string;
+    strategy:
+        | "FIXED"
+        | "UNAVAILABLE"
+        | "MATRIX"
+        | "UNBOUND"
+        | "CONTAINER"
+        | "TOOLCHAIN";
+    packages: string[];
+}
+
+export function previewAdaptation(
+    projectId: string,
+    draft: WorkflowConfiguration,
+) {
+    return request<AdaptationScope[]>(
+        workflowPath(projectId) + "/adaptation-preview",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(draft),
         },
     );
 }

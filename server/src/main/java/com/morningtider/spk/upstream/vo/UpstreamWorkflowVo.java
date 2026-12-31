@@ -1,5 +1,6 @@
 package com.morningtider.spk.upstream.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto.Port;
@@ -18,6 +19,8 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScriptFiles;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScriptValues;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
+import com.morningtider.spk.upstream.dto.WorkflowDiscoveryDto;
+import com.morningtider.spk.upstream.dto.WorkflowOnboardingDto;
 import java.util.List;
 import java.util.Map;
 
@@ -31,7 +34,9 @@ public record UpstreamWorkflowVo(boolean scheduled,
     UpstreamWorkflowCalendarDto calendar,
     List<UpstreamWorkflowEntryDto> entries,
     Boolean tagOnly,
-    Boolean monitorOnly) {
+    Boolean monitorOnly,
+    @JsonInclude(JsonInclude.Include.NON_NULL) WorkflowOnboardingDto onboarding,
+    @JsonInclude(JsonInclude.Include.NON_NULL) WorkflowDiscoveryDto discovery) {
     /**
      * 表示一个可配置的流程节点。
      */
@@ -62,6 +67,32 @@ public record UpstreamWorkflowVo(boolean scheduled,
      * @return 管理台配置
      */
     public static UpstreamWorkflowVo from(UpstreamWorkflowDto workflow) {
+        return from(workflow, null);
+    }
+
+    /**
+     * 查询项目配置时附带最近的后台接入回执。
+     *
+     * @param workflow 当前项目流程
+     * @param receipt 最近的接入结果，未启用后台接入时为空
+     * @return 管理台流程配置
+     */
+    public static UpstreamWorkflowVo from(UpstreamWorkflowDto workflow,
+        WorkflowOnboardingDto receipt) {
+        return from(workflow, receipt, null);
+    }
+
+    /**
+     * 附带识别任务回执，供重新打开页面时继续查看。
+     *
+     * @param workflow 当前工作流
+     * @param receipt 申请启用的结果
+     * @param discovery 识别结果
+     * @return 工作流及接入状态
+     */
+    public static UpstreamWorkflowVo from(UpstreamWorkflowDto workflow,
+        WorkflowOnboardingDto receipt,
+        WorkflowDiscoveryDto discovery) {
         return new UpstreamWorkflowVo(workflow.scheduled(),
             workflow.revision(),
             stepViews(workflow.steps()),
@@ -69,7 +100,9 @@ public record UpstreamWorkflowVo(boolean scheduled,
             workflow.calendar(),
             workflow.entries(),
             workflow.tagOnly(),
-            UpstreamWorkflowGraph.isMonitorOnly(workflow));
+            UpstreamWorkflowGraph.isMonitorOnly(workflow),
+            receipt,
+            discovery);
     }
 
     /**

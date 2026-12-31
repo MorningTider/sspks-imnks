@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.service.impl;
 
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildScriptValuesDto.ValueType;
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.service.BuildPipelineService;
@@ -9,6 +10,7 @@ import com.morningtider.spk.build.toolchain.ToolchainCatalog;
 import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.Container;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.AdaptationScope;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
@@ -23,6 +25,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,10 +56,23 @@ class WorkflowAdaptation {
 
     /** 只重算声明了自动工具链的修订，同一运行中的构建和组包共享同一份新锁。 */
     String adaptTools(String project, String commit, String original) {
+        return adaptTools(project, commit, original, null);
+    }
+
+    String adaptTools(String project,
+        String commit,
+        String original,
+        Set<String> scope) {
         if (commit == null) return original;
         List<Step> steps = snapshots.readSteps(original);
         Set<String> ids = new LinkedHashSet<>();
-        collectBuildRevisions(steps, ids);
+        collectBuildRevisions(scope == null
+                ? steps
+                : steps
+                      .stream()
+                      .filter(step -> scope.contains(step.id()))
+                      .toList(),
+            ids);
         Map<String, String> replacements = new LinkedHashMap<>();
         UpstreamAnalysisDto report = null;
         for (String id : ids) {
@@ -77,7 +93,7 @@ class WorkflowAdaptation {
             if (next != base) replacements.put(id, save(project, next, id));
         }
         if (replacements.isEmpty()) return original;
-        return snapshots.write(rebindTools(project, steps, replacements));
+        return snapshots.write(rebindTools(project, steps, replacements, scope));
     }
 
     /** 内联循环使用父项目的固定提交，其他项目的调用保留其独立快照。 */
@@ -101,14 +117,20 @@ class WorkflowAdaptation {
 
     private List<Step> rebindTools(String project,
         List<Step> steps,
-        Map<String, String> replacements) {
+        Map<String, String> replacements,
+        Set<String> scope) {
         List<Step> result = new ArrayList<>();
         for (Step step : steps) {
+            if (scope != null && !scope.contains(step.id())) {
+                result.add(step);
+                continue;
+            }
             FlowCall call = step.call();
             if (call != null && call.projectId() == null) {
                 List<Step> children = rebindTools(project,
                     call.steps(),
-                    replacements);
+                    replacements,
+                    null);
                 if (!children.equals(call.steps())) {
                     String revision = snapshots.runId(project,
                         snapshots.write(children));
@@ -164,6 +186,7 @@ class WorkflowAdaptation {
     BuildPipelineDto relock(BuildPipelineDto base, UpstreamAnalysisDto report) {
         // 脚本及 BuildKit 使用固定客户端镜像，锁仅供 Worker 核验，不访问公共目录。
         if (base.stages().stream().anyMatch(ToolchainCatalog::usesClientTools)) return base;
+        String service = base.serviceScript();
         List<BuildPipelineStageDto> stages = new ArrayList<>();
         for (BuildPipelineStageDto old : base.stages()) {
             if (old.autoToolchain() == null) {
@@ -189,9 +212,19 @@ class WorkflowAdaptation {
             if (!templates.contains(source)) throw new UpstreamException(UpstreamErrorCode.ADAPTATION_TEMPLATE);
             Resolution selected = tools.recheck(old,
                 locations.getFirst().tools());
-            stages.add(ToolchainCatalog.bind(old, selected));
+            BuildPipelineStageDto updated = ToolchainCatalog.bind(old,
+                selected);
+            if (Objects.equals(old.stepKey(), base.packageStep())) {
+                if ("go".equals(source)) updated = NativePlanAdaptation.go(updated,
+                    locations.getFirst().plan());
+                if (ToolDeclarations.NODE_MANAGERS.contains(source)) service =
+                    NativePlanAdaptation.node(service,
+                        locations.getFirst().plan());
+            }
+            stages.add(updated);
         }
-        if (stages.equals(base.stages())) return base;
+        if (stages.equals(base.stages()) &&
+            Objects.equals(service, base.serviceScript())) return base;
         BuildPipelineStageDto output = stages
             .stream()
             .filter(stage -> base.packageStep().equals(stage.stepKey()))
@@ -205,7 +238,7 @@ class WorkflowAdaptation {
             base.workDirectory(),
             base.artifactPath(),
             info,
-            base.serviceScript(),
+            service,
             null,
             base.preUpgrade(),
             base.postUpgrade(),
@@ -221,40 +254,162 @@ class WorkflowAdaptation {
     }
 
     String adapt(String project, String commit, String original) {
+        return adapt(project, commit, original, null);
+    }
+
+    String adapt(String project,
+        String commit,
+        String original,
+        Set<String> scope) {
         if (commit == null || !original.contains("BUILD_APPLICATION")) return original;
         List<Step> steps = snapshots.readSteps(original);
-        if (steps.size() != 6 ||
-            steps.get(1).kind() != Kind.BUILD_APPLICATION ||
-            steps.get(2).kind() != Kind.PACKAGE_SPK ||
-            !steps.get(1).value().equals(steps.get(2).value())) return original;
-        Step build = steps.get(1);
-        BuildPipelineDto base = revision(project, build.value());
-        if (base == null ||
-            base.stages().isEmpty() ||
-            base.stages().getFirst().command() == null ||
+        List<Step> result = new ArrayList<>(steps);
+        Map<List<String>, UpstreamAnalysisDto> reports = new LinkedHashMap<>();
+        Map<String, String> revisionsByParent = new LinkedHashMap<>();
+        for (int i = 0; i < steps.size(); i++) {
+            Step build = steps.get(i);
+            if ((scope != null && !scope.contains(build.id())) ||
+                build.kind() != Kind.BUILD_APPLICATION ||
+                build.id() == null ||
+                build.value() == null ||
+                matrix(build)) continue;
+            List<Integer> consumers = boundPackages(steps, build);
+            if (consumers.isEmpty()) continue;
+            Step updated = adaptBuild(project,
+                commit,
+                build,
+                reports,
+                revisionsByParent);
+            if (updated == build) continue;
+            result.set(i, updated);
+            for (int index : consumers) {
+                Step pack = steps.get(index);
+                result.set(index,
+                    rebind(pack, updated.value(), pack.settings()));
+            }
+        }
+        return steps.equals(result) ? original : snapshots.write(result);
+    }
+
+    private static boolean matrix(Step step) {
+        return step.settings() != null && !step.settings().variants().isEmpty();
+    }
+
+    /**
+     * 仅沿本层 application 归档的显式绑定适配。同名修订、节点顺序和布局都不能证明数据来源。
+     * 同一应用还有独立组包修订或矩阵消费者时，不替它改动已审批的运行约定。
+     */
+    static List<Integer> boundPackages(List<Step> steps, Step build) {
+        List<Integer> result = new ArrayList<>();
+        for (int i = 0; i < steps.size(); i++) {
+            Step pack = steps.get(i);
+            if (pack.kind() != Kind.PACKAGE_SPK || pack.values() == null) continue;
+            boolean consumes = pack
+                .values()
+                .inputs()
+                .stream()
+                .anyMatch(input ->
+                        input != null &&
+                        "application".equals(input.name()) &&
+                        input.type() == ValueType.ARCHIVE &&
+                        input.binding() != null &&
+                        "archive".equals(input.binding().output()) &&
+                        build.id().equals(input.binding().stepId()));
+            if (!consumes) continue;
+            if (matrix(pack) ||
+                !Objects.equals(build.value(), pack.value()) ||
+                pack.after() == null ||
+                !pack.after().contains(build.id())) return List.of();
+            result.add(i);
+        }
+        return result;
+    }
+
+    private static boolean containerPlan(BuildPipelineDto base) {
+        return (base != null &&
+            !base.stages().isEmpty() &&
+            base.stages().getFirst().command() != null &&
+            PLAN.matcher(base.stages().getFirst().command()).matches() &&
             base
                 .stages()
                 .stream()
-                .anyMatch(stage -> stage.autoToolchain() != null)) return original;
+                .allMatch(s ->
+                        s.autoToolchain() == null ||
+                        ToolchainCatalog.usesClientTools(s)));
+    }
+
+    /** 复用运行识别条件，仅读取已审批修订，不查询上游、不派生新版本。 */
+    List<AdaptationScope> coverage(String project, List<Step> steps) {
+        if (steps == null || steps.stream().anyMatch(Objects::isNull)) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+        List<AdaptationScope> result = new ArrayList<>();
+        Map<String, BuildPipelineDto> cache = new LinkedHashMap<>();
+        for (Step step : steps) {
+            if (step.kind() != Kind.BUILD_APPLICATION &&
+                step.kind() != Kind.BUILD_SPK) continue;
+            if (step.id() == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+            Set<String> ids = new LinkedHashSet<>();
+            collectBuildRevisions(List.of(step), ids);
+            for (String id : ids) {
+                if (id == null) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
+                BuildPipelineDto base = cache.computeIfAbsent(id, key ->
+                    revision(project, key));
+                String strategy = "FIXED";
+                List<String> paired = List.of();
+                if (base == null) strategy = "UNAVAILABLE";
+                else if (step.kind() == Kind.BUILD_APPLICATION && containerPlan(base)) {
+                    if (matrix(step)) strategy = "MATRIX";
+                    else {
+                        paired = boundPackages(steps, step)
+                            .stream()
+                            .map(i -> steps.get(i).id())
+                            .toList();
+                        strategy = paired.isEmpty() ? "UNBOUND" : "CONTAINER";
+                    }
+                } else if (base.packageStep() != null &&
+                    base
+                        .stages()
+                        .stream()
+                        .noneMatch(ToolchainCatalog::usesClientTools) &&
+                    (Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(base.schemaVersion()) ||
+                        base
+                            .stages()
+                            .stream()
+                            .anyMatch(ToolchainCatalog::usesPreset))) {
+                    strategy = "TOOLCHAIN";
+                }
+                result.add(new AdaptationScope(step.id(), id, strategy, paired));
+            }
+        }
+        return result;
+    }
+
+    private Step adaptBuild(String project,
+        String commit,
+        Step build,
+        Map<List<String>, UpstreamAnalysisDto> reports,
+        Map<String, String> revisionsByParent) {
+        BuildPipelineDto base = revision(project, build.value());
+        if (!containerPlan(base)) return build;
         String command = base.stages().getFirst().command();
         Matcher plan = PLAN.matcher(command);
-        if (!plan.matches() || commit.equals(plan.group(5))) return original;
+        if (!plan.matches() || commit.equals(plan.group(5))) return build;
         List<String> params = PARAMETER.matcher(plan.group(4))
             .results()
             .map(match -> match.group(1))
             .toList();
-        UpstreamAnalysisDto current = analysis.preview(project, commit, params);
+        UpstreamAnalysisDto current = reports.computeIfAbsent(params, values ->
+            analysis.preview(project, commit, values));
         if (current.analysisTruncated() || !commit.equals(current.commitSha())) throw changed();
         BuildPipelineDto next = derive(base, current);
-        if (next == base) return original;
+        if (next == base) return build;
         Settings settings = build.settings();
         String fallback = settings == null ? null : settings.fallbackRevision();
         if (fallback != null) {
             BuildPipelineDto backup = revision(project, fallback);
-            if (backup == null ||
-                backup.stages().isEmpty() ||
+            if (!containerPlan(backup) ||
                 !withoutCache(backup.stages().getFirst().command()).equals(withoutCache(command))) throw changed();
-            fallback = save(project, derive(backup, current), fallback);
+            fallback = revisionsByParent.computeIfAbsent(fallback, parent ->
+                save(project, derive(backup, current), parent));
             settings = new Settings(settings.dependencies(),
                 settings.confirmed(),
                 settings.approval(),
@@ -267,11 +422,9 @@ class WorkflowAdaptation {
                 fallback,
                 settings.changelogMode());
         }
-        String id = save(project, next, base.id());
-        List<Step> result = new ArrayList<>(steps);
-        result.set(1, rebind(build, id, settings));
-        result.set(2, rebind(steps.get(2), id, steps.get(2).settings()));
-        return snapshots.write(result);
+        String id = revisionsByParent.computeIfAbsent(base.id(), parent ->
+            save(project, next, parent));
+        return rebind(build, id, settings);
     }
 
     private static String withoutCache(String command) {
@@ -393,7 +546,9 @@ class WorkflowAdaptation {
                 first.memoryMiB(),
                 first.pids(),
                 first.tmpMiB(),
-                first.fileMiB()));
+                first.fileMiB(),
+                first.autoToolchain(),
+                first.toolchainLock()));
         String info = base.packageInfoSource();
         String script = base.serviceScript();
         List<String> ports = matches

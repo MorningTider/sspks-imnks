@@ -7,6 +7,7 @@ import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.AdaptationScope;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
@@ -31,6 +32,16 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
+
+    @Resource
+    private WorkflowAdaptation adaptation;
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<AdaptationScope> adaptationCoverage(String projectId,
+        UpstreamWorkflowDto draft) {
+        return adaptation.coverage(projectId, draft.steps());
+    }
 
     @Resource
     private WorkflowDefinitions flowDefinitions;

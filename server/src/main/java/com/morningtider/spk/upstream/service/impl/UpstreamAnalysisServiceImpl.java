@@ -375,7 +375,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 break;
             }
         }
-        return locations;
+        return locations.size() > MAX_BUILD_LOCATIONS
+            ? locations
+            : NativeSourcePlans.plan(locations, files, objectMapper);
     }
 
     private UpstreamAnalysisDto.BuildLocation describe(String folder,
@@ -491,7 +493,7 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
     }
 
     // 只推断常规、无条件的独立入口。遇到多行注释或原始字符串时不猜测其内外边界。
-    private static boolean goMain(String source) {
+    static boolean goMain(String source) {
         if (source == null) return false;
         boolean mainPackage = false;
         for (String value : source.lines().toList()) {

@@ -35,40 +35,44 @@ public class UpstreamCheckScheduler {
     private UpstreamWorkflowService workflows;
 
     /**
-     * 顺序检查到期项目。GitHub 客户端负责按身份退避，其他项目仍可继续检查。
+     * 按项目分组检查到期项目。GitHub 客户端负责按身份退避，其他项目仍可继续检查。
      */
     public void checkProjects() {
+        ProjectChecks batch = new ProjectChecks();
         for (UpstreamProjectDto project : projects.list()) {
-            try {
-                if (UpstreamCandidateDto.WORKSPACE.equals(project.source()) &&
-                    upstreamScheduleService
-                        .schedule(project.id())
-                        .intervalMinutes() > 0) {
-                    continue;
-                }
-                long scheduledAt = Instant.now().toEpochMilli();
-                if (!upstreamScheduleService.claim(project.id(), scheduledAt)) continue;
-                if (workflows.checkPlatformSchedule(project.id(), scheduledAt)) continue;
-                UpstreamCheckDto result = projects.check(project.id());
-                if (result.candidate().commitSha() != null &&
-                    !workflows.enqueueScheduled(project.id(), result)) {
-                    buildAutomation.queue(project.id(), result);
-                }
-                if (!"UNCHANGED".equals(result.change())) {
-                    log.info("上游项目 {} 检测状态 {}",
-                        project.id(),
-                        result.change());
-                }
-            } catch (ServiceException exception) {
-                String code = exception.getErrorCode();
-                log.warn("上游项目 {} 定时检测失败，错误码 {}",
-                    project.id(),
-                    code);
-            } catch (RuntimeException exception) {
-                log.warn("上游项目 {} 定时检测异常，类型 {}",
-                    project.id(),
-                    exception.getClass().getSimpleName());
+            batch.add(project.id(), () -> check(project));
+        }
+        batch.run();
+    }
+
+    private void check(UpstreamProjectDto project) {
+        try {
+            if (UpstreamCandidateDto.WORKSPACE.equals(project.source()) &&
+                upstreamScheduleService
+                    .schedule(project.id())
+                    .intervalMinutes() > 0) {
+                return;
             }
+            long scheduledAt = Instant.now().toEpochMilli();
+            if (!upstreamScheduleService.claim(project.id(), scheduledAt)) return;
+            if (workflows.checkPlatformSchedule(project.id(), scheduledAt)) return;
+            UpstreamCheckDto result = projects.check(project.id());
+            if (result.candidate().commitSha() != null &&
+                !workflows.enqueueScheduled(project.id(), result)) {
+                buildAutomation.queue(project.id(), result);
+            }
+            if (!"UNCHANGED".equals(result.change())) {
+                log.info("上游项目 {} 检测状态 {}",
+                    project.id(),
+                    result.change());
+            }
+        } catch (ServiceException exception) {
+            String code = exception.getErrorCode();
+            log.warn("上游项目 {} 定时检测失败，错误码 {}", project.id(), code);
+        } catch (RuntimeException exception) {
+            log.warn("上游项目 {} 定时检测异常，类型 {}",
+                project.id(),
+                exception.getClass().getSimpleName());
         }
     }
 }

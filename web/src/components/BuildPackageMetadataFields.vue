@@ -100,7 +100,10 @@ const minimumDsm = field("os_min_ver");
 const chineseDescription = field("description_chs");
 const changelog = field("changelog");
 const autoChangelog = computed(
-    () => props.changelogMode === "UPSTREAM" || props.changelogMode === "AI",
+    () =>
+        props.changelogMode === "UPSTREAM" ||
+        props.changelogMode === "COMMIT" ||
+        props.changelogMode === "AI",
 );
 const dependencies = field("install_dep_packages");
 const recommended = field("sspks_recommend_packages");

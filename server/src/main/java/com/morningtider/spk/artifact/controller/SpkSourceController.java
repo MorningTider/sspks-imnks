@@ -1,5 +1,6 @@
 package com.morningtider.spk.artifact.controller;
 
+import com.morningtider.spk.artifact.component.SpkReleaseEvidence;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkOriginSnapshot;
 import com.morningtider.spk.artifact.dto.SpkSourcePolicy;
@@ -32,6 +33,9 @@ public class SpkSourceController {
     @Resource
     private PackageStore packages;
 
+    @Resource
+    private SpkReleaseEvidence releaseEvidence;
+
     /**
      * 查看当前来源策略。
      *
@@ -57,7 +61,10 @@ public class SpkSourceController {
             policy.requireWorkflowBuild(),
             policy.rules(),
             policy.allowManualDraftUpload(),
-            policy.allowTrustedImports());
+            policy.allowTrustedImports(),
+            policy.releaseRules() == null
+                ? sources.current().releaseRules()
+                : policy.releaseRules());
         return ResultUtils.success(SpkSourcePolicyVo.from(sources.save(input, actor.getName())));
     }
 
@@ -74,6 +81,7 @@ public class SpkSourceController {
         boolean known = history.stream().anyMatch(SpkOriginSnapshot::initial);
         return ResultUtils.success(new SpkOriginVo(known,
                 history,
-                known ? null : artifact.getLegacyEvidence()));
+                known ? null : artifact.getLegacyEvidence(),
+                releaseEvidence.preview(artifact)));
     }
 }

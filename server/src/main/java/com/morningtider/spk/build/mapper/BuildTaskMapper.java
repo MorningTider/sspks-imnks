@@ -20,6 +20,30 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
+    /** 本次 HTTP 领取已协商执行许可。 */
+    void reserveExecution(@Param("attempt") String attempt);
+
+    /** 在当前有效租约下仅允许一次放行。 */
+    int grantExecution(@Param("id") String id,
+        @Param("lease") String lease,
+        @Param("now") long now);
+
+    /** 读取准确尝试的待放行证据。旧版 Worker 缺少记录，不能补试。 */
+    boolean executionPending(@Param("id") String id,
+        @Param("attempt") String attempt);
+
+    /** 包含此失败构建的运行与节点快照。 */
+    record FailureRun(String id,
+        String trigger,
+        long createdAt,
+        Long completedAt,
+        boolean separateInput,
+        int failures) {}
+
+    /** 最多取两条，存在多个使用方时不推测补试额度。 */
+    List<FailureRun> failureRuns(@Param("projectId") String projectId,
+        @Param("id") String id);
+
     /** 保存任务的附件校验快照。 */
     void saveReleaseAsset(@Param("id") String id,
         @Param("asset") BuildReleaseAssetDto asset);

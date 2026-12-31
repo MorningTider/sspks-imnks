@@ -40,6 +40,13 @@ export interface Subscription extends Target {
     policy: GuardPolicy;
     failureThreshold: number;
     lastAction: string | null;
+    guard?: {
+        feedback: string;
+        threshold: number;
+        members: number;
+        failed: number;
+        unknown: number;
+    } | null;
 }
 export interface ChangeRow extends Target {
     before: Subscription | null;

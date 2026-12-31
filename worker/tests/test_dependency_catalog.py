@@ -66,7 +66,8 @@ class DependencyCatalogTest(unittest.TestCase):
                     patch.object(worker, "request", return_value=None) as request, \
                     patch.object(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO())):
                 worker.run_task("test", self.root, 0)
-                self.assertEqual("dependencyCatalog=true" in request.call_args.args[-1], available)
+                fields, = [call.args[2] for call in request.call_args_list if call.args[1] == "/claim"]
+                self.assertEqual("dependencyCatalog=true" in fields, available)
                 worker.exchange_task(exchange, self.root, 0)
                 marker = exchange / "dependency-catalog"
                 self.assertEqual(marker.exists(), available)
@@ -129,6 +130,7 @@ class DependencyCatalogTest(unittest.TestCase):
                                                       dependency_sources=lease)
             self.assertIsNone(artifact)
             self.assertEqual(result["failureStage"], "prepare-workspace")
+            self.assertIn("[worker-cause] dependency-policy", (self.root / "prepare-workspace.log").read_text())
             build.assert_not_called()
 
     def test_unknown_fields_replaced_builtins_and_private_content_rejected(self):

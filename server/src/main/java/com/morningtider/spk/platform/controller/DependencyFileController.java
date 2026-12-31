@@ -8,6 +8,7 @@ import com.morningtider.spk.platform.dto.DependencySources.Route;
 import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.vo.DependencySourcesVo;
 import com.morningtider.spk.platform.vo.DependencyTimeoutVo;
+import com.morningtider.spk.platform.vo.DependencyVerificationVo;
 import jakarta.annotation.Resource;
 import jakarta.validation.Valid;
 import java.security.Principal;
@@ -83,12 +84,42 @@ public class DependencyFileController {
      * @return 任务标识及可用结果
      */
     @PostMapping("/verifications")
-    public Result<DependencyVerifications.Status> start(@RequestBody DependencySourcesVo.Probe probe,
+    public Result<DependencyVerificationVo.Status> start(@RequestBody DependencySourcesVo.Probe probe,
         Principal principal) {
         return ResultUtils.success(checks.start(principal.getName(),
                 probe.catalog(),
                 probe.ecosystem(),
                 new Route(probe.source(), probe.proxy())));
+    }
+
+    /**
+     * 按当前登录账号恢复检测进度，不触发样本下载。
+     *
+     * @param principal 当前管理员
+     * @return 当前配置下的有效任务与可用 Worker
+     */
+    @GetMapping("/verifications")
+    public Result<DependencyVerificationVo.History> recent(Principal principal) {
+        return ResultUtils.success(checks.recent(principal.getName()));
+    }
+
+    /**
+     * 仅向所选 Worker 提交一次单出口探测，不更新依赖源顺序。
+     *
+     * @param worker 可领取任务的 Worker 账号
+     * @param probe 生态、目录和指定出口
+     * @param principal 当前管理员
+     * @return 探测任务
+     */
+    @PostMapping("/verifications/workers/{worker}")
+    public Result<DependencyVerificationVo.Status> worker(@PathVariable String worker,
+        @RequestBody DependencySourcesVo.Probe probe,
+        Principal principal) {
+        return ResultUtils.success(checks.start(principal.getName(),
+                probe.catalog(),
+                probe.ecosystem(),
+                new Route(probe.source(), probe.proxy()),
+                worker));
     }
 
     /**
@@ -99,7 +130,7 @@ public class DependencyFileController {
      * @return 任务标识及可用结果
      */
     @GetMapping("/verifications/{id}")
-    public Result<DependencyVerifications.Status> poll(@PathVariable String id,
+    public Result<DependencyVerificationVo.Status> poll(@PathVariable String id,
         Principal principal) {
         return ResultUtils.success(checks.poll(principal.getName(), id));
     }

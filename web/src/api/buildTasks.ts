@@ -52,6 +52,12 @@ interface ProjectTestResult {
 
 export interface BuildProgress {
     failureReason?: string | null;
+    recovery?: {
+        message: string;
+        used: number | null;
+        limit: number | null;
+        earliestAt: number | null;
+    } | null;
     projectTests?: {
         stages: string[];
         currentAttemptId: string | null;
@@ -368,6 +374,7 @@ export function repairRecipe(
 
 export interface RecipeRepairRecord {
     id: string;
+    reusedFrom?: string | null;
     originalRevisionId: string;
     startedAt: number;
     status: "RUNNING" | "FAILED" | "NO_CHANGES" | "SUGGESTED" | "REDACTED";
@@ -380,6 +387,45 @@ export interface RecipeRepairRecord {
     approvedBy: string | null;
     gitBinding: "NONE" | "ACTIVE" | "STALE";
     changes: Record<string, { before: string | null; after: string }>;
+}
+
+export interface ReusableRepair {
+    id: string;
+    failedTask: string;
+    replayId: string;
+    originalRevisionId: string;
+    stage: string;
+    commitSha: string;
+    image: string;
+    platform: string;
+    approvedBy: string;
+    digest: string;
+    changes: RecipeRepairRecord["changes"];
+}
+
+export function matchingRepairs(project: string, taskId: string) {
+    return request<ReusableRepair[]>(
+        projectsPath +
+            "/" +
+            encodeURIComponent(project) +
+            "/recipe-repairs/" +
+            encodeURIComponent(taskId) +
+            "/candidates",
+    );
+}
+
+export function reuseRepair(project: string, taskId: string, source: string) {
+    return request<RecipeRepairRecord[]>(
+        projectsPath +
+            "/" +
+            encodeURIComponent(project) +
+            "/recipe-repairs/" +
+            encodeURIComponent(taskId) +
+            "/" +
+            encodeURIComponent(source) +
+            "/reuse",
+        { method: "POST" },
+    );
 }
 
 export function replayRecipe(
@@ -471,23 +517,31 @@ export async function analyzeCommit<T extends { commitSha: string }>(
     id: string,
     commit: string,
     parameters?: string[],
+    stored = false,
 ) {
-    const layout = await request<T>(
+    const endpoint =
         projectsPath +
-            "/" +
-            encodeURIComponent(id) +
-            "/analysis?" +
-            new URLSearchParams({ commitSha: commit }),
-        {
-            method: "POST",
-            ...(parameters?.length
-                ? {
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify(parameters),
-                  }
-                : {}),
-        },
-    );
+        "/" +
+        encodeURIComponent(id) +
+        "/analysis?" +
+        new URLSearchParams({ commitSha: commit });
+    if (stored && !parameters?.length) {
+        const saved = await request<{ analysis?: T; errorCode?: string }>(
+            endpoint,
+        );
+        if (saved?.analysis?.commitSha === commit && !saved.errorCode)
+            return saved.analysis;
+        throw new Error("后台分析已失效，请重新分析当前提交。");
+    }
+    const layout = await request<T>(endpoint, {
+        method: "POST",
+        ...(parameters?.length
+            ? {
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(parameters),
+              }
+            : {}),
+    });
     if (!layout || layout.commitSha !== commit)
         throw new Error("固定提交已变化，请重新获取候选。");
     return layout;

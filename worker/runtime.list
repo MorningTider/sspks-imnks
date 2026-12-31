@@ -22,6 +22,7 @@ sspks/build/sspks_auto_dependencies.py
 sspks/build/sspks_catalog.py
 sspks/build/sspks_containers.sh
 sspks/build/sspks_dependencies.py
+sspks/build/sspks_dependency_probe.py
 sspks/build/sspks_dependency_routes.py
 sspks/build/sspks_dockerfile.py
 sspks/build/sspks_environment.py

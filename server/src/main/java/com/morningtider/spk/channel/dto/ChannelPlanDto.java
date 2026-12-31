@@ -23,7 +23,15 @@ public record ChannelPlanDto(String fingerprint,
         String policy,
         int failureThreshold,
         String certificateSha256,
-        String lastAction) {}
+        String lastAction,
+        Guard guard) {}
+
+    /** 仅在已保存的受保护订阅中展示。缺反馈既不代表通过也不计入异常。 */
+    public record Guard(String feedback,
+        int threshold,
+        int members,
+        int failed,
+        int unknown) {}
 
     /** 单台设备的变化和阻断原因。 */
     public record Change(String deviceId,

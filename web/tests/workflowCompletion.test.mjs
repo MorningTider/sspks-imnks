@@ -85,7 +85,22 @@ async function editor(t, draft, { release = false, saved = monitor } = {}) {
     };
     const calls = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF", token: "test" },
+            });
         calls.push([url, options.method ?? "GET"]);
+        if (url === workflow + "/adaptation-preview")
+            return Response.json({
+                data: [
+                    {
+                        stepId: "build",
+                        revision: "abc",
+                        strategy: "CONTAINER",
+                        packages: ["package"],
+                    },
+                ],
+            });
         if (url === workflow) return Response.json({ data: saved });
         if (url === path) return Response.json({ data: [project] });
         if (url === "/api/admin/builds/projects/demo/pipelines")
@@ -270,4 +285,17 @@ test("补全成品流程必须选择校验目标，只有旧修订中原有的�
     assert.deepEqual(calls, [[workflow + "/template", "GET"]]);
     state.useConfiguration(template(true));
     assert.match(await render(), /旧修订未指定校验目标/);
+});
+
+test("保存时预览服务器判定的适配范围，显示应用归档绑定，取消不写入流程", async (t) => {
+    const config = template();
+    const { state, calls } = await editor(t, config, { saved: config });
+    const { pendingConfirmation, finishAdminConfirmation } =
+        await vite.ssrLoadModule("/src/utils/adminConfirmation.ts");
+    const promise = state.confirmAdaptation("demo", config);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(pendingConfirmation.value.message, /同步入口与组包.*package/);
+    finishAdminConfirmation(false);
+    assert.equal(await promise, false);
+    assert.deepEqual(calls, [[workflow + "/adaptation-preview", "POST"]]);
 });

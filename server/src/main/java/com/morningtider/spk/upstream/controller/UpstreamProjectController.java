@@ -4,6 +4,7 @@ import com.morningtider.spk.ai.dto.AiRecipePolicyDto;
 import com.morningtider.spk.ai.dto.AiRecipeRepairDto;
 import com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto;
 import com.morningtider.spk.ai.dto.AiRecipeSuggestionDto;
+import com.morningtider.spk.ai.dto.AiReusableRepairDto;
 import com.morningtider.spk.ai.service.AiProviderService;
 import com.morningtider.spk.ai.service.AiRecipeRepairService;
 import com.morningtider.spk.ai.vo.AiRecipeCallVo;
@@ -362,6 +363,36 @@ public class UpstreamProjectController {
         Principal principal) {
         aiRepairs.approveScript(id, taskId, repairId, principal.getName());
         return ResultUtils.success();
+    }
+
+    /**
+     * 查看同一项目可复核的历史差异，不发送日志或请求模型。
+     *
+     * @param id 项目标识
+     * @param taskId 当前失败任务
+     * @return 满足相同输入和错误条件的已审批记录
+     */
+    @GetMapping("/{id}/recipe-repairs/{taskId}/candidates")
+    public Result<List<AiReusableRepairDto>> candidates(@PathVariable String id,
+        @PathVariable String taskId) {
+        return ResultUtils.success(aiRepairs.candidates(id, taskId));
+    }
+
+    /**
+     * 从已审批历史修复创建一次新的独立试构建。
+     *
+     * @param id 项目标识
+     * @param taskId 当前失败任务
+     * @param repairId 原建议标识
+     * @param principal 操作者
+     * @return 当前任务的修复请求
+     */
+    @PostMapping("/{id}/recipe-repairs/{taskId}/{repairId}/reuse")
+    public Result<List<AiRecipeRepairRecordDto>> reuse(@PathVariable String id,
+        @PathVariable String taskId,
+        @PathVariable String repairId,
+        Principal principal) {
+        return ResultUtils.success(aiRepairs.reuse(id, taskId, repairId, principal.getName()));
     }
 
     @GetMapping("/{id}/recipe-repairs/{taskId}")

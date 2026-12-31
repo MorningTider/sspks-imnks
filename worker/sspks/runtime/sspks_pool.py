@@ -30,6 +30,46 @@ POLL_SECONDS = 5
 CONTROL_ERRORS = (WorkerApiError, OSError, ValueError, KeyError, subprocess.SubprocessError)
 
 
+def installed_revision():
+    """Capture this manager's installed release once, before any directory swap."""
+    try:
+        source = INSTALL_DIR / "revision"
+        if not source.is_symlink() and source.is_file() and source.stat().st_size <= 65:
+            value = source.read_text(encoding="ascii").strip()
+            if re.fullmatch(r"[a-f0-9]{40}", value):
+                return value
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def installed_manifest():
+    """Hash the installed runtime inventory in manifest order. Never scan credentials or workspace files."""
+    try:
+        manifest = INSTALL_DIR / "runtime.list"
+        if manifest.is_symlink() or not manifest.is_file() or manifest.stat().st_size > 128 * 1024:
+            return None
+        names = manifest.read_text(encoding="ascii").splitlines()
+        if not names or len(names) != len(set(names)):
+            return None
+        digest = hashlib.sha256()
+        for name in names:
+            if not re.fullmatch(r"(sspks/([a-z_]+/)?)?[a-zA-Z0-9_-]+[.](py|sh|json|png)", name):
+                return None
+            path = INSTALL_DIR / name
+            if not path.is_file() or path.resolve() != path or path.stat().st_size > 32 * 1024 ** 2:
+                return None
+            digest.update(hashlib.sha256(path.read_bytes()).hexdigest().encode("ascii"))
+            digest.update(b"  " + name.encode("ascii") + b"\n")
+        return digest.hexdigest()
+    except (OSError, UnicodeError, RuntimeError):
+        return None
+
+
+RUNTIME_REVISION = installed_revision()
+RUNTIME_MANIFEST = installed_manifest()
+
+
 def init_manager(directory, name):
     """Only the pool manager is registered at deployment time."""
     if not re.fullmatch(PREFIX, name) or name == "spk-worker" or INSTANCE.fullmatch(name):
@@ -344,6 +384,10 @@ class ManagedPool:
         fields = [f"hostId={host_id()}", "processes=" + ",".join(f"{k}:{v}" for k, v in sorted(running.items()))]
         fields.extend(f"{k}={v}" for k, v in values.items() if k != "resources")
         fields.append("resources=" + json.dumps(values["resources"], separators=(",", ":")))
+        if RUNTIME_REVISION:
+            fields.append("runtimeRevision=" + RUNTIME_REVISION)
+        if RUNTIME_MANIFEST:
+            fields.append("runtimeManifest=" + RUNTIME_MANIFEST)
         metrics = self.cleanup.metrics()
         metrics["failed"] = sorted(self.failed)
         fields.append("metrics=" + json.dumps(metrics, separators=(",", ":")))

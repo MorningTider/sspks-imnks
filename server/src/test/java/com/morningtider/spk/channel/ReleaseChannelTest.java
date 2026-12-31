@@ -587,6 +587,50 @@ class ReleaseChannelTest {
     }
 
     @Test
+    void aSmallerBatchStillProtectsTheRemainingMembersAndShowsMissingFeedback() throws Exception {
+        device("alpha", INTEL, "geminilake");
+        device("beta", INTEL, "geminilake");
+        device("gamma", INTEL, "geminilake");
+        SpkArtifactDto next = approved("9.0-4");
+        ObjectNode batch = assign("alpha", "TEST", next)
+            .put("policy", "PAUSE")
+            .put("failureThreshold", 3);
+        batch.putArray("deviceIds").add("alpha").add("beta").add("gamma");
+        apply(batch);
+        apply(action("gamma", "REVOKE"));
+        jdbc.update("UPDATE spk_release_guards SET started_at=started_at-1000");
+        sync("alpha", "9.0-4", "STOPPED");
+        sync("beta", "9.0-3", "STOPPED");
+        channels.guardReleases();
+        assertFalse(channels.list("fixture").getFirst().paused());
+        mvc.perform(get(ADMIN)
+                .param("packageId", "fixture")
+                .with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data[0].failureThreshold").value(3))
+            .andExpect(jsonPath("$.data[0].guard.threshold").value(2))
+            .andExpect(jsonPath("$.data[0].guard.members").value(2))
+            .andExpect(jsonPath("$.data[0].guard.failed").value(1))
+            .andExpect(jsonPath("$.data[0].guard.unknown").value(1))
+            .andExpect(jsonPath("$.data[1].guard.feedback").value("OTHER_VERSION"));
+        sync("beta", "9.0-4", "RUNNING");
+        assertEquals("RUNNING",
+            channels.list("fixture").getLast().guard().feedback());
+        sync("beta", "9.0-4", "STOPPED");
+        jdbc.update("UPDATE spk_devices SET last_sync_at=last_sync_at-310000 WHERE id='beta'");
+        session.clearCache();
+        channels.guardReleases();
+        assertEquals("STALE",
+            channels.list("fixture").getLast().guard().feedback());
+        sync("beta", "9.0-4", "STOPPED");
+        channels.guardReleases();
+        assertTrue(channels
+                .list("fixture")
+                .stream()
+                .allMatch(row -> row.paused()));
+    }
+
+    @Test
     void freshScopedAnomaliesRollBackGroupAndPauseTargetsWithoutHistory() throws Exception {
         device("alpha", INTEL, "geminilake");
         device("beta", INTEL, "geminilake");

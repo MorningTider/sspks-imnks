@@ -161,7 +161,7 @@ def _isolated(execute, stages, key, workspace, commit, metadata, environment, lo
             # Only host-authored evidence and bounded phase logs survive a failed pass.
             for index in range(1, len(stages) + 1):
                 for name in (f"custom-stage-{index}.log", f"stage-{index}-image-evidence",
-                             f"stage-{index}-image-evidence.preflight"):
+                             f"stage-{index}-image-evidence.preflight", f"stage-{index}-image-evidence.termination"):
                     file = root / name
                     if file.is_file() and not file.is_symlink():
                         file.replace(workspace / name)
@@ -199,7 +199,8 @@ def run(task, stages, key, workspace, commit, metadata, environment, lock_fd, lo
         except subprocess.CalledProcessError as failure:
             # Never retry tool preparation, a cancellation, integrity checks or an unchanged environment.
             observed = read_image_evidence(workspace / f"stage-{len(phases)}-image-evidence")
-            if (not 0 < failure.returncode < 125 or not session.can_retry(stages, len(phases))
+            if ((workspace / f"stage-{len(phases)}-image-evidence.termination").exists()
+                    or not 0 < failure.returncode < 125 or not session.can_retry(stages, len(phases))
                     or observed.get("actualImagePlatform") != worker_target_platform()
                     or observed.get("actualImageId") != selected[len(phases) - 1]["image"]):
                 raise

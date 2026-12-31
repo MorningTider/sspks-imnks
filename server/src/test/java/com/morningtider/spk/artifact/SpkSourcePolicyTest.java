@@ -27,6 +27,8 @@ import com.morningtider.spk.artifact.service.SpkSourceService;
 import com.morningtider.spk.repository.service.DsmAcceptanceSourceService;
 import com.morningtider.spk.repository.service.DsmRepositoryService;
 import com.morningtider.spk.signing.service.SpkSigningService;
+import com.morningtider.spk.upstream.component.WorkflowPublication;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
 import jakarta.annotation.Resource;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -84,6 +86,9 @@ class SpkSourcePolicyTest {
 
     @Resource
     private MockMvc mvc;
+
+    @Resource
+    private WorkflowPublication publication;
 
     @Resource
     private JdbcTemplate jdbc;
@@ -151,6 +156,147 @@ class SpkSourcePolicyTest {
                 .content(body)).andExpect(status().isConflict());
         assertThrows(ArtifactException.class, () ->
             packages.upload(file("1.0")));
+    }
+
+    @Test
+    void stableEvidenceDistinguishesFirstInstallAndCrossVersionAndKeepsOlderClientsSafe() throws Exception {
+        String config = """
+        {"version":0,"allowManualUpload":true,"requireWorkflowBuild":false,"rules":[],
+        "releaseRules":[{"packageId":"fixture","mode":"FIRST_OR_CROSS","device":false,"business":true,"backup":true},
+          {"packageId":"other","mode":"REPLAY_OR_CROSS","device":true,"business":false,"backup":false}]}
+        """;
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(config.replace("FIRST_OR_CROSS", "INVALID"))).andExpect(status().isBadRequest());
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(config))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.releaseRules.length()").value(2));
+        mvc.perform(put(PATH)
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                    {"version":1,"allowManualUpload":true,"requireWorkflowBuild":false,"rules":[]}
+                    """))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.releaseRules.length()").value(2));
+        workflow("first", "MANUAL");
+        SpkArtifactDto first = build("first", file("1.0"));
+        packages.state(first.getId(), "APPROVED", "admin");
+        assertThrows(ArtifactException.class, () ->
+            packages.state(first.getId(), "PUBLISHED", "admin"));
+        report("first", first, null, true);
+        packages.state(first.getId(), "PUBLISHED", "admin");
+        workflow("update", "CRON");
+        SpkArtifactDto next = build("update", file("2.0"));
+        packages.state(next.getId(), "APPROVED", "admin");
+        report("update", next, null, true);
+        mvc.perform(get(PACKAGES + "/" + next.getId() + "/origins").with(user("admin").roles("ADMIN")))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.releaseEvidence.scope").value("REPLAY"))
+            .andExpect(jsonPath("$.data.releaseEvidence.baseline").value("1.0"))
+            .andExpect(jsonPath("$.data.releaseEvidence.missing[0]").value("cross"));
+        assertThrows(ArtifactException.class, () ->
+            packages.state(next.getId(), "PUBLISHED", "admin"));
+        report("update", next, "1.0", false);
+        assertThrows(ArtifactException.class, () ->
+            packages.state(next.getId(), "PUBLISHED", "admin"));
+        report("update", next, "1.0", true);
+        packages.state(next.getId(), "PUBLISHED", "admin");
+        workflow("different", "CRON");
+        SpkArtifactDto other = build("different", file("other", "4.2"));
+        report("different", other, null, true);
+        packages.state(other.getId(), "APPROVED", "admin");
+        assertThrows(ArtifactException.class, () ->
+            packages.state(other.getId(), "PUBLISHED", "admin"));
+    }
+
+    @Test
+    void publishedNodeAcknowledgesLostResultButNeverPublishesAgainAfterOperatorAction() throws Exception {
+        workflow("receipt", "MANUAL");
+        SpkArtifactDto first = build("receipt", file("1.0"));
+        packages.state(first.getId(), "APPROVED", "admin");
+        report("receipt", first, null, true);
+        List<String> ids = List.of(first.getId());
+        List<Approval> approvals = List.of(new Approval(Approval.Mode.AUTO,
+                "fixture",
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                true));
+        assertNull(publication.publish("run-receipt",
+                "publish",
+                ids,
+                approvals,
+                List.of()));
+        assertEquals("PUBLISHED",
+            packages.find(first.getId(), false).getState());
+        assertEquals(1,
+            jdbc.queryForObject("SELECT count(*) FROM upstream_publication_receipts",
+                Integer.class));
+        // 模拟服务在发布事务已提交、节点成功状态尚未落盘时中断。后续证据过期仍能核对原回执。
+        jdbc.update("DELETE FROM spk_verification_reports");
+        session.clearCache();
+        assertNull(publication.publish("run-receipt",
+                "publish",
+                ids,
+                approvals,
+                List.of()));
+        assertTrue(publication
+                .publish("run-receipt",
+                    "publish",
+                    List.of("other"),
+                    approvals,
+                    List.of())
+                .contains("回执"));
+        packages.state(first.getId(), "UNLISTED", "admin");
+        assertTrue(publication
+                .publish("run-receipt", "publish", ids, approvals, List.of())
+                .contains("回执"));
+        assertEquals("UNLISTED",
+            packages.find(first.getId(), false).getState());
+        assertEquals(1,
+            jdbc.queryForObject("SELECT count(*) FROM spk_publication_events WHERE new_state='PUBLISHED'",
+                Integer.class));
+    }
+
+    private void report(String id,
+        SpkArtifactDto artifact,
+        String previous,
+        boolean business) {
+        String status = business ? "PASSED" : "UNCOVERED";
+        String report = """
+        {"schemaVersion":1,"packageId":"%s","version":"%s","sha256":"%s","status":"%s","scope":"%s","previousVersion":%s,
+        "checks":[{"id":"install","status":"PASSED"},{"id":"archive","status":"PASSED"},
+          {"id":"upgrade","status":"PASSED"},{"id":"process","status":"PASSED"},
+          {"id":"backup","status":"PASSED"},{"id":"restart","status":"PASSED"},
+          {"id":"business","status":"%s"}]}
+        """.formatted(artifact.getPackageId(),
+            artifact.getVersion(),
+            artifact.getSha256(),
+            status,
+            previous == null ? "REPLAY" : "CROSS",
+            previous == null ? "null" : "\"" + previous + "\"",
+            status);
+        jdbc.update("""
+            INSERT INTO spk_verification_reports(id,project_id,run_id,artifact_id,sha256,revision,actor,created_at,status,message,ai_status,report_json)
+            VALUES(lower(hex(randomblob(16))),'project',?,?,?,0,'admin',1,?,'','OFF',?)
+            """,
+            "run-" + id,
+            artifact.getId(),
+            artifact.getSha256(),
+            status,
+            report);
+        session.clearCache();
     }
 
     @Test

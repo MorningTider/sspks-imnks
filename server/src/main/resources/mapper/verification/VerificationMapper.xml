@@ -66,6 +66,24 @@
         ORDER BY created_at DESC LIMIT 1
     </select>
     <!-- 未入库的下载暂存包按运行和摘要绑定。独立重跑必须晚于本次运行且匹配同一制品。 -->
+    <sql id="matchingEvidence">
+        v.project_id=r.project_id AND v.revision=COALESCE(p.revision,0)
+          AND v.sha256=a.sha256 COLLATE NOCASE AND (v.artifact_id=a.id OR v.artifact_id IS NULL)
+          AND (v.run_id=r.id
+             OR (v.run_id IS NULL AND v.artifact_id=a.id AND v.created_at &gt;= r.created_at)
+             OR EXISTS (SELECT 1 FROM upstream_workflow_runs child
+                   WHERE child.id=v.run_id AND child.project_id=r.project_id AND child.state='SUCCEEDED'
+                     AND json_extract(child.candidate_json,'$.parentRunId')=r.id))
+    </sql>
+    <select id="releaseReport" resultType="com.morningtider.spk.verification.entity.VerificationReportDo">
+        SELECT v.id, v.status, v.report_json FROM upstream_workflow_runs r
+        JOIN spk_artifacts a ON a.id=#{artifact}
+        LEFT JOIN spk_verification_policies p ON p.project_id=r.project_id
+        JOIN spk_verification_reports v ON <include refid="matchingEvidence"/>
+        WHERE r.id=#{runId} AND r.state!='FAILED'
+          AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id=r.id)
+        ORDER BY v.created_at DESC,v.rowid DESC LIMIT 1
+    </select>
     <select id="blocked" resultType="boolean">
         WITH approved AS (
             SELECT package_id,MAX(revision) AS revision FROM spk_trusted_binding_revisions
@@ -87,13 +105,7 @@
                     WHEN v.status='UNCOVERED' AND v.report_json IS NULL AND NOT #{externalOnly}
                     THEN 'MISSING' ELSE v.status END
                 FROM spk_verification_reports v
-                WHERE v.project_id=r.project_id AND v.revision=COALESCE(p.revision,0)
-                  AND v.sha256=a.sha256 COLLATE NOCASE AND (v.artifact_id=a.id OR v.artifact_id IS NULL)
-                  AND (v.run_id=r.id
-                     OR (v.run_id IS NULL AND v.artifact_id=a.id AND v.created_at &gt;= r.created_at)
-                     OR EXISTS (SELECT 1 FROM upstream_workflow_runs child
-                           WHERE child.id=v.run_id AND child.project_id=r.project_id AND child.state='SUCCEEDED'
-                             AND json_extract(child.candidate_json,'$.parentRunId')=r.id))
+                WHERE <include refid="matchingEvidence"/>
                 ORDER BY v.created_at DESC,v.rowid DESC LIMIT 1
               ), CASE WHEN #{externalOnly} AND p.revision IS NULL THEN 'UNCOVERED' ELSE 'MISSING' END)
               NOT IN ('PASSED','UNCOVERED')

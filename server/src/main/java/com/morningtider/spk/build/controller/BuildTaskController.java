@@ -262,7 +262,8 @@ public class BuildTaskController {
                 progress.logTail(),
                 progress.claim(),
                 progress.projectTests(),
-                progress.failureReason()));
+                progress.failureReason(),
+                buildTaskService.recovery(progress.task())));
     }
 
     /**

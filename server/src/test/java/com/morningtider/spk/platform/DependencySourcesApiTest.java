@@ -16,10 +16,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.platform.component.DependencyVerifications;
 import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.DependencySources.Group;
 import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.dto.DependencyTimeout;
 import com.morningtider.spk.platform.service.DependencySourcesService;
+import com.morningtider.spk.platform.vo.DependencyVerificationVo.Claim;
 import jakarta.annotation.Resource;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -30,6 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 核对依赖源选择、策略修订、旧 Worker 及独立校验限制。 */
@@ -93,6 +97,47 @@ class DependencySourcesApiTest {
             .getContentAsByteArray();
         assertTrue(mapper.readTree(body).at("/data/result").asText().contains("Worker"));
         assertNull(policies.snapshot());
+    }
+
+    @Test
+    void nugetFilesAndMetadataRemainSeparateOnTheSameProxy() {
+        String summary = """
+        [dependency-summary] [{"origin":"api.nuget.org","source":"@official","proxy":"relay","requests":2,"successes":1,"transient":1,"bytes":123,"elapsedMillis":345,"cooling":true,"ecosystem":"nuget"},
+        {"origin":"api.nuget.org","source":"@official","proxy":"relay","requests":1,"successes":1,"transient":0,"bytes":250,"elapsedMillis":999,"cooling":false,"ecosystem":"nuget-files"}]
+        """;
+        policies.recordTransfers("task",
+            "bad",
+            summary.replace("nuget-files", "npm"));
+        policies.recordTransfers("task",
+            "wrong",
+            summary.replace("api.nuget.org", "registry.npmjs.org"));
+        assertTrue(policies.read().activity().isEmpty());
+        jdbc.update("INSERT INTO spk_build_attempt_logs(task_id,attempt_id,output) VALUES('task','valid','log')");
+        jdbc.update("""
+            INSERT INTO spk_build_tasks (id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at)
+            VALUES('task','project','repo','GIT','main','sha','image','FAILED','2026-01-01T00:00:00Z')
+            """);
+        jdbc.update("INSERT INTO spk_build_attempt_claims(attempt_id,task_id,claimed_at,queue_millis) VALUES ('valid','task',10,0)");
+        jdbc.update("INSERT INTO spk_attempt_policy(attempt_id,worker_name,policy_revision,build_seconds,hard_until,git_policy) VALUES ('valid','sample-worker',1,60,120,'{}')");
+        policies.recordTransfers("task", "valid", summary);
+        assertEquals("sample-worker",
+            policies.read().activity().getFirst().workerName());
+        assertEquals("nuget",
+            policies
+                .read()
+                .activity()
+                .getFirst()
+                .transfers()
+                .getFirst()
+                .ecosystem());
+        assertEquals("nuget-files",
+            policies
+                .read()
+                .activity()
+                .getFirst()
+                .transfers()
+                .getLast()
+                .ecosystem());
     }
 
     @Test
@@ -335,6 +380,108 @@ class DependencySourcesApiTest {
         assertEquals(defaults, readTimeout("nuget"));
         assertEquals(0, policies.read().revision());
         assertNull(policies.snapshot());
+    }
+
+    @Resource
+    private DependencyVerifications checks;
+
+    @Test
+    void workerProbeIsScopedToActorWorkerLeaseAndCurrentConfiguration() throws Exception {
+        String catalog = policies.read().catalog();
+        String path = API + "/verifications";
+        String claim = "/api/worker/builds/dependency-probes/claim";
+        RequestPostProcessor worker = user("test-worker").roles("WORKER");
+        mvc.perform(post(claim).with(worker).with(csrf())).andExpect(status().isOk());
+        assertTrue(checks.recent("one").workers().contains("test-worker"));
+        byte[] request = mapper.writeValueAsBytes(new Probe(catalog, "npm", "private", "@direct"));
+        String id = mapper
+            .readTree(mvc
+                    .perform(post(path + "/workers/test-worker")
+                            .with(csrf())
+                            .with(user("one").roles("ADMIN"))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(request))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .at("/data/id")
+            .asText();
+        assertEquals(id,
+            checks
+                .start("one",
+                    catalog,
+                    "npm",
+                    new Route("private", "@direct"),
+                    "test-worker")
+                .id());
+        assertTrue(checks.recent("one").jobs().getFirst().waiting());
+        assertTrue(checks.recent("two").jobs().isEmpty());
+        assertNull(checks.claim("second-worker"));
+        Claim lease = checks.claim("test-worker");
+        assertEquals(id, lease.id());
+        assertEquals("private",
+            lease
+                .dependencySources()
+                .groups()
+                .getFirst()
+                .routes()
+                .getFirst()
+                .source());
+        assertFalse(mapper.writeValueAsString(lease).contains("private.example"));
+        assertNull(checks.claim("test-worker"));
+        String finish =
+            "/api/worker/builds/dependency-probes/" + id + "/finish";
+        mvc.perform(post(finish)
+                .with(user("second-worker").roles("WORKER"))
+                .with(csrf())
+                .param("leaseId", lease.leaseId())
+                .param("outcome", "MISSING")
+                .param("bytes", "0")
+                .param("elapsedMillis", "15")).andExpect(status().isNotFound());
+        mvc.perform(post(finish)
+                .with(worker)
+                .with(csrf())
+                .param("leaseId", lease.leaseId())
+                .param("outcome", "VERIFIED")
+                .param("proxy", "@direct")
+                .param("digest", "0".repeat(64))
+                .param("bytes", "10")
+                .param("elapsedMillis", "15")).andExpect(status().isBadRequest());
+        mvc.perform(post(finish)
+                .with(worker)
+                .with(csrf())
+                .param("leaseId", lease.leaseId())
+                .param("outcome", "ACCESS")
+                .param("bytes", "0")
+                .param("elapsedMillis", "15")).andExpect(status().isOk());
+        mvc.perform(post(finish)
+                .with(worker)
+                .with(csrf())
+                .param("leaseId", lease.leaseId())
+                .param("outcome", "ACCESS")
+                .param("bytes", "0")
+                .param("elapsedMillis", "15")).andExpect(status().isNotFound());
+        JsonNode history = mapper.readTree(mvc
+                .perform(get(path).with(user("one").roles("ADMIN")))
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray());
+        assertEquals(id, history.at("/data/jobs/0/id").asText());
+        assertFalse(history.at("/data/jobs/0/report/ok").asBoolean(true));
+        assertFalse(history.toString().contains(lease.leaseId()));
+        policies.saveTimeout("npm", new DependencyTimeout(0, 5, 30), "admin");
+        assertTrue(checks.recent("one").jobs().isEmpty());
+        mvc.perform(get(path + "/" + id).with(user("one").roles("ADMIN"))).andExpect(status().isConflict());
+        checks.start("one",
+            catalog,
+            "npm",
+            new Route("@official", "@direct"),
+            "test-worker");
+        policies.save(new DependencySources(0, catalog, List.of()), "admin");
+        assertNull(checks.claim("test-worker"));
+        assertTrue(checks.recent("one").jobs().isEmpty());
     }
 
     @Test

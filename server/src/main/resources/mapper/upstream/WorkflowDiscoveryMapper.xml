@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.WorkflowDiscoveryMapper">
+    <insert id="submit">
+        INSERT INTO upstream_workflow_discovery
+            (project_id, id, actor, submitted_at, project_json, mode, state)
+        VALUES (#{projectId}, #{id}, #{actor}, #{submittedAt}, #{projectJson}, #{mode}, 'PENDING')
+        ON CONFLICT(project_id) DO UPDATE SET
+            id=excluded.id, actor=excluded.actor, submitted_at=excluded.submitted_at,
+            project_json=excluded.project_json, mode=excluded.mode, state='PENDING',
+            lease_until=0, commit_sha=NULL, message=NULL
+        WHERE state!='PENDING'
+    </insert>
+    <select id="receipt" resultType="com.morningtider.spk.upstream.dto.WorkflowDiscoveryDto">
+        SELECT id, state, commit_sha, message, submitted_at, mode
+        FROM upstream_workflow_discovery WHERE project_id=#{project}
+    </select>
+    <select id="next" resultType="com.morningtider.spk.upstream.entity.WorkflowDiscoveryDo">
+        SELECT project_id, id, actor, submitted_at, project_json, mode
+        FROM upstream_workflow_discovery
+        WHERE state='PENDING' AND lease_until &lt;= #{now}
+        ORDER BY submitted_at, id LIMIT 1
+    </select>
+    <update id="claim">
+        UPDATE upstream_workflow_discovery SET lease_until=#{until}
+        WHERE id=#{id} AND state='PENDING' AND lease_until &lt;= #{now}
+    </update>
+    <update id="finish">
+        UPDATE upstream_workflow_discovery
+        SET project_json=NULL, message=#{message}, commit_sha=#{commit}, lease_until=0,
+            state=<choose><when test="message == null">'READY'</when><otherwise>'FAILED'</otherwise></choose>
+        WHERE id=#{id} AND state='PENDING' AND lease_until=#{until}
+    </update>
+</mapper>

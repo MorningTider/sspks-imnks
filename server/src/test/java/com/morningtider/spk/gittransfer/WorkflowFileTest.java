@@ -49,7 +49,7 @@ class WorkflowFileTest {
         Files.write(seed.resolve(path), original);
         Files.createSymbolicLink(seed.resolve("linked.json"), Path.of(path));
         git(seed, "add", ".");
-        git(seed, "commit", "-qm", "first");
+        git(seed, "commit", "-qm", "first\ninternal details");
         String commit = git(seed, "rev-parse", "HEAD");
         git(seed, "tag", "-a", "v1", "-m", "annotated");
         String tag = git(seed, "rev-parse", "v1");
@@ -103,6 +103,13 @@ class WorkflowFileTest {
             assertArrayEquals(original,
                 reader.workflowFile(repository, commit, path, login, 1024));
             assertTrue(authorized.get() > 0);
+            // HEAD 已经前进到 second，组包只允许使用指定提交的首行。
+            assertEquals("first",
+                reader.commitTitle(repository, commit, login));
+            assertThrows(UpstreamException.class, () ->
+                reader.commitTitle(repository, tag, login));
+            assertThrows(UpstreamException.class, () ->
+                reader.commitTitle(repository, commit, null));
             assertThrows(UpstreamException.class, () ->
                 reader.workflowFile(repository, commit, path, login, 1));
             assertThrows(UpstreamException.class, () ->

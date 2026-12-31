@@ -48,5 +48,10 @@ public record DependencySources(long revision,
         String ecosystem,
         String kind,
         String base,
-        Boolean credential) {}
+        Boolean credential) {
+        /** 后台巡检只接受不需要凭证的公共镜像。 */
+        public boolean anonymousMirror() {
+            return "DOMESTIC".equals(kind) && Boolean.FALSE.equals(credential);
+        }
+    }
 }

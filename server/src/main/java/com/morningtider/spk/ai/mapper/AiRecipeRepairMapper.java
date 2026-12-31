@@ -1,6 +1,7 @@
 package com.morningtider.spk.ai.mapper;
 
 import com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto;
+import com.morningtider.spk.ai.dto.AiReusableRepairDto;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -10,6 +11,28 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface AiRecipeRepairMapper {
+    /**
+     * 筛选相同固定输入且有效的原始建议，调用方还要复核失败阶段日志。
+     *
+     * @param project 当前项目
+     * @param taskId 当前失败任务
+     * @return 具有审批和输出证据的候选
+     */
+    List<AiReusableRepairDto> candidates(@Param("project") String project,
+        @Param("taskId") String taskId);
+
+    /**
+     * 同一失败任务对同一历史建议只允许复用一次。
+     *
+     * @param repair 本次新建议
+     * @param taskId 当前失败任务
+     * @param source 原始建议标识
+     * @return 新增记录数
+     */
+    int reuse(@Param("repair") String repair,
+        @Param("taskId") String taskId,
+        @Param("source") String source);
+
     /**
      * 仅对仍为失败状态且有额度的任务预留一次修复。
      *

@@ -252,6 +252,7 @@ test("Worker 仅展示当前生态每个实际源和代理组合的最近记录�
         [
             {
                 reportedAt: Date.parse("2026-12-30T00:30:00Z"),
+                workerName: "worker-a",
                 transfers: [
                     transfer,
                     {
@@ -263,6 +264,7 @@ test("Worker 仅展示当前生态每个实际源和代理组合的最近记录�
             },
             {
                 reportedAt: Date.parse("2026-12-29T00:30:00Z"),
+                workerName: "worker-b",
                 transfers: [
                     { ...transfer, requests: 999 },
                     {
@@ -284,6 +286,11 @@ test("Worker 仅展示当前生态每个实际源和代理组合的最近记录�
     assert.match(html, /冷却中/);
     assert.match(html, /corp/);
     assert.doesNotMatch(html, /999|go-only|NaN|Infinity/);
+    state.activityWorker.value = "worker-b";
+    assert.match(await render(), /999/);
+    state.activityWorker.value = "worker-a";
+    assert.equal(state.recent.value.length, 1);
+    assert.equal(state.recent.value[0].workerName, "worker-a");
     state.active.value = "go";
     assert.match(await render(), /go-only/);
     state.current.value.activity = null;
@@ -460,6 +467,27 @@ test("NuGet 文件与元数据共用主机时不混入另一个源的记录", as
     assert.deepEqual(
         state.recent.value.map((item) => item.transfer.source),
         ["v3-cache", "@official"],
+    );
+    const common = state.current.value.activity[0].transfers[2];
+    state.current.value.activity[0].transfers = [
+        { ...common, ecosystem: "nuget", requests: 2, cooling: true },
+        { ...common, ecosystem: "nuget-files", requests: 5 },
+        {
+            ...common,
+            ecosystem: "nuget-files",
+            source: "v3-cache",
+            requests: 4,
+        },
+    ];
+    assert.deepEqual(
+        state.recent.value.map(({ transfer }) => transfer.requests),
+        [2],
+    );
+    assert.doesNotMatch(await render(), /官方源统计可能包含/);
+    state.active.value = "nuget-files";
+    assert.deepEqual(
+        state.recent.value.map(({ transfer }) => transfer.requests),
+        [5, 4],
     );
 });
 

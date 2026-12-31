@@ -90,6 +90,9 @@ public interface UpstreamVersionService {
      */
     String releaseNotesByTag(String repository, String tag);
 
+    /** 匿名读取指定完整 SHA 的公开标题，不访问分支头或使用平台的 API 凭证。 */
+    String publicCommitTitle(String repository, String commit);
+
     /**
      * 本地校验项目配置，不访问 GitHub。
      *

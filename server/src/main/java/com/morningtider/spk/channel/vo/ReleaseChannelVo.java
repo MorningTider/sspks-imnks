@@ -24,7 +24,8 @@ public record ReleaseChannelVo(String fingerprint,
         String policy,
         int failureThreshold,
         String certificateSha256,
-        String lastAction) {
+        String lastAction,
+        ChannelPlanDto.Guard guard) {
         /**
          * 转换单份订阅，未分配时留空。
          *
@@ -48,7 +49,8 @@ public record ReleaseChannelVo(String fingerprint,
                       item.policy(),
                       item.failureThreshold(),
                       item.certificateSha256(),
-                      item.lastAction());
+                      item.lastAction(),
+                      item.guard());
         }
     }
 

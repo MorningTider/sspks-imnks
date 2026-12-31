@@ -57,6 +57,81 @@ sudo systemctl enable --now sspks-backup.timer
 
 可在受限的 /etc/sspks-backup.env 中覆盖 SSPKS_BACKUP_DATABASE、SSPKS_BACKUP_ARTIFACTS、SSPKS_BACKUP_ROOT、SSPKS_BACKUP_KEEP。需要归档和通知时可设 SSPKS_BACKUP_OPTIONS="--dependencies /实际归档目录 --notify-program /实际通知程序"。变更备份根目录时须为服务配置对应的 ReadWritePaths。通过 systemctl edit sspks-backup.timer 修改执行时刻。其他系统的调度器可定时执行同一条 create 命令。
 
+## 不存管理员密码的定期复核
+
+先从独立记录取回清单摘要 `DIGEST` 和与备份配对的可信发行版 `JAR`，`BACKUP` 指向一份备份的子目录。涉及密文或签名时，仍需从受保护环境提供对应主密钥。为每次演练分配一个尚不存在、位于备份根目录之外的输出目录 `NEW_DRILL`。
+
+```bash
+python3 /opt/sspks-platform/sspks_backup.py verify \
+    --backup "$BACKUP" --jar "$JAR" --digest "$DIGEST"
+python3 /opt/sspks-platform/sspks_backup.py rehearse \
+    --backup "$BACKUP" --jar "$JAR" --digest "$DIGEST" --output "$NEW_DRILL"
+```
+
+`verify` 只读核对原始文件、数据库完整性和引用、可信 JAR、凭证及签名。缺少独立摘要、提供错误版本或校验失败时返回非零退出码。`rehearse` 会重复上述检查，将备份复制到隔离目录，复核副本，再通过平台离线下载逻辑逐条读取已发布的 SPK。两条命令均不启动服务或调度。
+
+复核成功后查看 `rehearsal-result.json` 的 `manifestSha256`、`completedAt` 和 `downloadsVerified`。空目录的下载计数为 0。此流程没有验证管理员登录，`offlineAdminVerified` 为 `false`。控制台切换仍需通过下述正式演练。保管好包含数据库和制品的隔离副本，按计划控制演练频率与磁盘容量。
+
+### 每周演练示例
+
+以下示例使用已有的 systemd 部署。单独创建仅演练账号可写的目录 `/var/lib/sspks-rehearsals`，权限设为 `0700`。把脚本保存为 `/opt/sspks-platform/check-recovery.sh`，由运维账号维护，禁止演练账号改写。
+
+```sh
+#!/bin/sh
+set -eu
+umask 077
+unset SSPKS_DRILL_PASSWORD
+stamp=$(date -u '+%Y%m%dT%H%M%SZ')
+exec /usr/bin/python3 /opt/sspks-platform/sspks_backup.py rehearse \
+    --backup "$BACKUP" --digest "$DIGEST" --jar "$JAR" \
+    --output "/var/lib/sspks-rehearsals/$stamp"
+```
+
+在权限为 `0600` 的 `/etc/sspks-rehearsal.env` 中设置 `BACKUP`、`DIGEST`、`JAR` 和校验所需的模块主密钥。由可信备份任务或运维人员在备份成功后同步更新这三个值。示例每周只验证这里指定的副本。不要临时从待验证目录读取 `manifest.sha256` 代替独立摘要。备份留存期须覆盖演练时间。
+
+将以下内容分别放入 `sspks-rehearsal.service` 和 `sspks-rehearsal.timer`。示例账号需可读备份和可信 JAR，无需生产目录写权限、管理员密码、服务控制命令或 Docker 套接字。
+
+```ini
+[Service]
+Type=oneshot
+User=sspks-platform
+EnvironmentFile=/etc/sspks-rehearsal.env
+ExecStart=/bin/sh /opt/sspks-platform/check-recovery.sh
+PrivateTmp=true
+PrivateNetwork=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sspks-rehearsals
+NoNewPrivileges=true
+TimeoutStartSec=6h
+```
+
+```ini
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+部署后先单次启动 `sspks-rehearsal.service` 并核对结果文件，再启用定时器。监控服务退出码、磁盘余量和最近成功时间。出现错误时保留原备份和历史成功结果，先复核版本和密钥。此任务不清理旧目录，也无权切换生产数据。
+
+## 回滚目录保护预览
+
+在没有进行升级的时段，传入实际安装目录和所有备份根目录。其他任务、离线演练、外部启动脚本仍在使用的目录或文件用 `--reference` 逐项声明。两种路径都可重复传入。
+
+```bash
+python3 /opt/sspks-platform/sspks_backup.py rollback-preview \
+    --install "$INSTALL" --backup-root "$BACKUP_ROOT" \
+    --reference "$PINNED_ROLLBACK" --protect-days 30 --keep 2
+```
+
+此命令只读盘点安装目录直属的 macOS `rollback.XXXXXX` 和 systemd `release.XXXXXX`，只输出 JSON，不提供删除操作。
+
+- `KEEP` 表示有保护原因。默认保留最近两份可识别的完整目录，时间并列时全部保留。目录树中任何文件在最近 30 天内变动也受保护。
+- 当前发行修订或 JAR 摘要、备份清单引用的 JAR、安装目录直属符号链接指向的位置和显式引用均受保护。systemd 目录同时核对旧版和 `incoming` 内的新版 JAR。目录异常、含非常规文件、硬链接或未完成的切换时保留该目录。任何备份清单无法核对时整批保留。
+- `REVIEW` 表示在本次检查范围内未发现保护原因，`reviewBytes` 是待复核文件的逻辑总字节数。脚本无法发现未传入的外部引用或外部备份。预览仅读取清单及数据库核对引用，完整文件校验应执行 `verify`。
+
 ## 预览和基础演练
 
 指定一个位于备份根目录之外、尚不存在的演练目标。下例使用 Bash，BACKUP、JAR 和 DIGEST 分别指向要验证的备份子目录、单独保管的原版 JAR 和先前另存的清单摘要。先从受保护环境载入该备份对应的主密钥。

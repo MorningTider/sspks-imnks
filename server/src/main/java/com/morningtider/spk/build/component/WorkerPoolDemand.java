@@ -206,7 +206,11 @@ public class WorkerPoolDemand {
                 String key = "build:" + task.getId();
                 if (excluded.contains(key) ||
                     Instant.parse(task.getQueuedAt()).toEpochMilli() <= cutoff) continue;
-                String block = admission.insufficient(settings,
+                String block = admission.cooldown(settings,
+                    task,
+                    check.resources().hostId(),
+                    now);
+                if (block == null) block = admission.insufficient(settings,
                     check,
                     check.resources(),
                     usage,

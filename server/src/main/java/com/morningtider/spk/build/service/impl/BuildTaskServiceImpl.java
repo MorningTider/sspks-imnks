@@ -32,6 +32,7 @@ import com.morningtider.spk.build.dto.BuildLogMetrics;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildRecoveryDto;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Content;
@@ -45,6 +46,7 @@ import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.build.mapper.BuildTaskMapper;
+import com.morningtider.spk.build.mapper.BuildTaskMapper.FailureRun;
 import com.morningtider.spk.build.scheduling.BuildQueueExpiry;
 import com.morningtider.spk.build.service.BuildDependencyArchiveService;
 import com.morningtider.spk.build.service.BuildEnvironmentService;
@@ -64,10 +66,12 @@ import com.morningtider.spk.platform.dto.RuntimePolicy.ExecutionBudget;
 import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import com.morningtider.spk.platform.service.ResourceFetchService;
+import com.morningtider.spk.upstream.component.WorkflowRecovery;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.mapper.UpstreamProjectMapper;
+import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper;
 import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
@@ -142,6 +146,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     @Resource
     private BuildTaskMapper buildTaskMapper;
+
+    @Resource
+    private UpstreamWorkflowScheduleCheckMapper scheduleChecks;
 
     @Resource
     private TrustedBindingService trustedBindings;
@@ -987,6 +994,94 @@ public class BuildTaskServiceImpl implements BuildTaskService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public BuildRecoveryDto recovery(BuildTaskDto task) {
+        if (!"FAILED".equals(task.state()) && !"TIMED_OUT".equals(task.state())) return null;
+        boolean unstarted = unstartedPreparation(task);
+        String blocked = WorkflowRecovery.blocked(task, unstarted);
+        if (blocked != null) return BuildRecoveryDto.stopped(blocked);
+        List<FailureRun> runs = buildTaskMapper.failureRuns(task.projectId(),
+            task.id());
+        if (runs.size() != 1) return BuildRecoveryDto.stopped("未关联唯一的失败运行，暂时无法确认补试额度。");
+        FailureRun run = runs.getFirst();
+        if (run.failures() != 1 ||
+            run.separateInput() ||
+            !("CRON".equals(run.trigger()) || "MANUAL".equals(run.trigger()))) return BuildRecoveryDto.stopped("运行存在多个失败节点、额外输入或不支持的触发方式，不自动补试。");
+        AutomationSettings policy = platformSettings.automation();
+        int used = scheduleChecks.recoveries(run.id(),
+            "CRON".equals(run.trigger()),
+            run.createdAt());
+        String reason = WorkflowRecovery.skipReason(task,
+            unstarted,
+            used,
+            run.completedAt(),
+            System.currentTimeMillis(),
+            policy);
+        Long earliest =
+            run.completedAt() != null && used < policy.scheduleRetries()
+                ? WorkflowRecovery.earliest(run.completedAt(), policy)
+                : null;
+        return new BuildRecoveryDto(reason == null
+                ? "间隔已满足。下次定时检查还会核对入口、版本和下游执行状态。"
+                : reason,
+            used,
+            policy.scheduleRetries(),
+            earliest);
+    }
+
+    @Override
+    @Transactional
+    public void reserveExecution(String leaseId) {
+        buildTaskMapper.reserveExecution(WorkerLease.token(leaseId));
+    }
+
+    @Override
+    @Transactional
+    public void grantExecution(String id, String leaseId) {
+        admission.lockQueue();
+        if (buildTaskMapper.grantExecution(id,
+                leaseId,
+                System.currentTimeMillis()) != 1) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean unstartedPreparation(BuildTaskDto task) {
+        if ("TIMED_OUT".equals(task.state())) return safeToRecoverTimeout(task.id());
+        if (!"FAILED".equals(task.state()) ||
+            !"resource-exhausted".equals(task.failureStage())) return false;
+        BuildTaskDo current = buildTaskMapper.findSnapshot(task.id());
+        return (current != null &&
+            "FAILED".equals(current.getState()) &&
+            "resource-exhausted".equals(current.getFailureStage()) &&
+            current.getArtifactId() == null &&
+            current.getLeaseId() != null &&
+            buildTaskMapper.executionPending(task.id(),
+                WorkerLease.token(current.getLeaseId())));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public boolean safeToRecoverTimeout(String id) {
+        BuildTaskDo task = buildTaskMapper.findSnapshot(id);
+        if (task == null || task.getArtifactId() != null) return false;
+        if (task.getLeaseId() == null) return "TIMED_OUT".equals(task.getState());
+        if (!("TIMED_OUT".equals(task.getState()) ||
+                "RUNNING".equals(task.getState())) ||
+            task.getLeaseUntil() == null ||
+            task.getLeaseUntil() > System.currentTimeMillis()) return false;
+        String attempt = WorkerLease.token(task.getLeaseId());
+        BuildClaimTimingDto timing = buildTaskMapper.claimTiming(id, attempt);
+        // 心跳租约先于本次硬时限过期才属于失联。耗尽整个任务时限不能靠转派续期。
+        return (timing != null &&
+            timing.hardUntil() != null &&
+            task.getLeaseUntil() < timing.hardUntil() &&
+            buildTaskMapper.executionPending(id, attempt));
+    }
+
+    @Override
     public boolean expiredInQueue(String id) {
         BuildTaskDo task = buildTaskMapper.findSnapshot(id);
         return (task != null &&
@@ -1162,6 +1257,10 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (leaseId == null ||
             task == null ||
             !leaseId.equals(task.getLeaseId())) {
+            throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
+        }
+        if ((file != null || scriptSucceeded || valuesOutput != null) &&
+            buildTaskMapper.executionPending(id, WorkerLease.token(leaseId))) {
             throw new BuildException(BuildErrorCode.BUILD_LEASE_LOST);
         }
         boolean replay = pipelineMapper.isReplay(id);

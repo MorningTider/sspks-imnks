@@ -261,12 +261,16 @@ sequenceDiagram
 
 [补试条件](scheduling-design.md#4-区分补查与补试)满足后，原运行保留已成功节点和固定输入。组包复用已绑定的应用归档，Worker 继续校验内容。缺失或校验失败的输入不能当作成功。构建步骤内部可以复用已验证的依赖和成功提交的层缓存，不从执行到一半的 shell 指令继续。审批、发布和设备操作仍按原授权执行。
 
+历史修复走[隔离试构建](../projects/recipe-replay.md)。`RepairReuseMatcher` 仅在当前项目、授权、固定输入、镜像、架构与失败阶段输出匹配时显示已验证且已审批的差异。`reuse` 在事务内复核，写入来源关系并创建新任务，结果须重新校验并审批。旧记录缺少匹配依据时返回空候选。回归入口为 `RestrictedRecipeReplayTest`。
+
 ## 验收与发布边界
 
 - 受管组包先校验脚本输入，再在[写入外层归档](../../worker/package-spk.py)时将 `scripts/` 及其直属脚本统一为 `0755`。不更改工作区、`package.tgz` 或私有配置。Worker 在[制品回传前](../../worker/sspks/packaging/sspks_package.py)复核目录、脚本类型、权限和已批准脚本的内容，覆盖自动补齐的钩子。权限异常在 `validate-spk` 阶段失败。不能用演练解包后的权限代替原文件检查。直接接收的完整 SPK 不适用受管组包规则。回归见[权限测试](../../worker/tests/test_package_permissions.py)。
 - `VERIFY_SPK` 检查文件、可选包标识与摘要、DSM 兼容性和部署限制，再调用自动验证。此节点接受 `PASSED` 和 `UNCOVERED`。后者说明缺少对应的验证覆盖，不能据此声称实际业务或设备验收已通过。
 - [审批逻辑](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowReviews.java)区分普通流程决定和安装包审批。发布必须有同一草稿的肯定审批，明确拒绝会阻止该草稿发布。自动审批仍检查文件、来源策略、矩阵和适用的验收证据。
 - [发布事务](../../server/src/main/java/com/morningtider/spk/upstream/component/WorkflowPublication.java)在准备依赖、核对文件后，再次确认取消状态、自动验证、矩阵和要求的实机证据。审批后证据过期仍会阻止发布。同批制品任一项发布失败，数据库事务回滚。事务不能撤销之前已发送的外部请求。
+- [稳定版证据](../platform/source-policy.md)由 `SpkReleaseEvidence` 在制品上架时按包复核。流程发布同事务写入 `upstream_publication_receipts`。节点重入先匹配原运行、节点、整批在架制品和文件摘要，确认后只补记执行结果，变更后转人工复核。历史数据不补造回执。回归入口为 `SpkSourcePolicyTest` 和 `DsmPublishingFlowTest`。
+- [灰度保护](../platform/release-channels.md)仅采纳加入批次后新鲜且可归属于当前制品的反馈。没有有效反馈的成员单独计数。阈值随可观察成员总数收窄，既有配置保持原值。回归入口为 `ReleaseChannelTest`。
 - [官方目录核验](../../server/src/main/java/com/morningtider/spk/source/component/SynologyDownloadCenter.java)按目标和出口隔离缓存。事务外按需取得版本目录，再逐项核对文件。只有 [SynologyProbe](../../server/src/main/java/com/morningtider/spk/source/component/SynologyProbe.java) 的 GET 和 HEAD 可在共享时限内重试。事务中仅使用仍然有效的证据，切换出口后须重新核验。回归入口为 [SynologyDownloadCenterTest](../../server/src/test/java/com/morningtider/spk/source/component/SynologyDownloadCenterTest.java)，覆盖断流、限流、证书、出口变更与失败不放行。
 
 ## 开发一个可复用的脚本节点

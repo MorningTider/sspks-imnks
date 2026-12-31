@@ -182,6 +182,36 @@ class GithubUpstreamVersionServiceTest {
     }
 
     @Test
+    void commitTitleUsesThePinnedShaWithoutCredentialsOrTheBody() {
+        PlatformSettingsService settings = mock(PlatformSettingsService.class,
+            RETURNS_DEEP_STUBS);
+        when(settings.automation().services().githubCredentialId()).thenReturn("configured");
+        ReflectionTestUtils.setField(service, "settings", settings);
+        upstream
+            .expect(requestTo(API + "/git/commits/" + SHA))
+            .andExpect(headerDoesNotExist("Authorization"))
+            .andRespond(withSuccess("""
+                    {"sha":"%s","message":"New menus\\r\\nnot public\\nextra details"}
+                    """.formatted(SHA),
+                    MediaType.APPLICATION_JSON));
+        upstream
+            .expect(requestTo(API + "/git/commits/" + SHA))
+            .andExpect(headerDoesNotExist("Authorization"))
+            .andRespond(withSuccess("""
+                    {"sha":"%s","message":"wrong commit"}
+                    """.formatted("d".repeat(40)),
+                    MediaType.APPLICATION_JSON));
+        assertEquals("New menus",
+            service.publicCommitTitle(REPO + ".git/", SHA));
+        assertEquals("", service.publicCommitTitle(REPO, SHA));
+        assertThrows(ServiceException.class, () ->
+            service.publicCommitTitle(REPO, "main"));
+        assertThrows(ServiceException.class, () ->
+            service.publicCommitTitle(REPO + "/extra", SHA));
+        upstream.verify();
+    }
+
+    @Test
     void neverReusesCredentialsOrPrivateReleaseCacheForPublicNotes() {
         PlatformSettingsService settings = mock(PlatformSettingsService.class,
             RETURNS_DEEP_STUBS);

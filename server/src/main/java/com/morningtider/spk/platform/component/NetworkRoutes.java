@@ -259,9 +259,47 @@ public class NetworkRoutes {
         Target target,
         URI endpoint,
         int timeoutMillis) {
+        return probe(test, target, endpoint, timeoutMillis, route(test), 2);
+    }
+
+    /** 仅供平台后台巡检，目标来自生效目录，不接受浏览器提交的地址。 */
+    record Watch(Test test, String host, URI endpoint, Proxy proxy) {}
+
+    Watch watch(Test test, URI endpoint) {
+        if (test.kind() == Kind.docker) return null;
+        Proxy proxy = route(test);
+        if (proxy == null || proxy.type() != Proxy.Type.HTTP) return null;
+        if (endpoint != null &&
+            (!"https".equals(endpoint.getScheme()) ||
+                endpoint.getHost() == null ||
+                endpoint.getUserInfo() != null ||
+                endpoint.getRawQuery() != null ||
+                endpoint.getRawFragment() != null)) return null;
+        Target target =
+            endpoint == null
+                ? target(test)
+                : new Target(endpoint.getRawAuthority());
+        if (target.managed() || target.host().isBlank()) return null;
+        return new Watch(test, target.host(), endpoint, proxy);
+    }
+
+    Check inspect(Watch watch) {
+        return probe(watch.test(),
+            new Target(watch.host()),
+            watch.endpoint(),
+            2500,
+            watch.proxy(),
+            1);
+    }
+
+    private Check probe(Test test,
+        Target target,
+        URI endpoint,
+        int timeoutMillis,
+        Proxy proxy,
+        int limit) {
         long started = System.nanoTime();
         String host = target.host();
-        Proxy proxy = route(test);
         int attempts = 0;
         String result = "未登记第三方目录主机";
         Integer status = null;
@@ -278,7 +316,7 @@ public class NetworkRoutes {
                 endpoint == null
                     ? URI.create("https://" + host + path)
                     : endpoint;
-            while (attempts < 2) {
+            while (attempts < limit) {
                 // 连接和读取分别计时。长时限的重试需要给页面与代理预留响应时间。
                 if (attempts > 0 &&
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) +

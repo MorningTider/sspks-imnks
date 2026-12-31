@@ -24,7 +24,7 @@ class UpstreamCheckSchedulerTest {
 
     @Test
     void continuesWithIndependentGitWhenGithubRateLimits() {
-        List<String> checked = new ArrayList<>();
+        List<String> checked = java.util.Collections.synchronizedList(new ArrayList<>());
         UpstreamProjectService projects = new UpstreamProjectService() {
             @Override
             public void delete(String id, boolean purgeHistory) {
@@ -149,7 +149,7 @@ class UpstreamCheckSchedulerTest {
 
         scheduler.checkProjects();
 
-        assertEquals(List.of("offline", "working", "limited", "later"),
-            checked);
+        assertEquals(List.of("later", "limited", "offline", "working"),
+            checked.stream().sorted().toList());
     }
 }

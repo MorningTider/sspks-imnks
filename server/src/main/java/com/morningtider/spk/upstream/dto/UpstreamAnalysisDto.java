@@ -78,9 +78,33 @@ public record UpstreamAnalysisDto(String commitSha,
         List<String> entries,
         List<String> outputs,
         List<String> checks,
-        List<ToolRequirement> tools) {
+        List<ToolRequirement> tools,
+        SourcePlan plan) {
+        public BuildLocation(String workDirectory,
+            List<String> templates,
+            List<String> dependencies,
+            List<String> entries,
+            List<String> outputs,
+            List<String> checks,
+            List<ToolRequirement> tools) {
+            this(workDirectory,
+                templates,
+                dependencies,
+                entries,
+                outputs,
+                checks,
+                tools,
+                null);
+        }
+
         public BuildLocation {
             tools = tools == null ? List.of() : List.copyOf(tools);
         }
     }
+
+    /** 结构化原生入口和嵌入式网页产物路径，不含仓库命令。 */
+    public record SourcePlan(String goTarget,
+        String nodeEntry,
+        String webDirectory,
+        String webOutput) {}
 }

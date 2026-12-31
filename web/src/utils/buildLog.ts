@@ -229,12 +229,72 @@ export function nextLogError(
 
 const diagnostics: [RegExp, string, string][] = [
     [
+        /\[worker-cause\] network-policy|无法核验本次任务的网络配置/i,
+        "网络配置校验失败",
+        "在「服务连接与代理」核对已登记出口和平台与 Worker 的共享目录。",
+    ],
+    [
+        /\[worker-cause\] dependency-policy|无法核验依赖源，请检查 Worker 授权清单/i,
+        "依赖源配置校验失败",
+        "在「依赖源」核对目录修订、仓库授权和代理。",
+    ],
+    [
+        /\[worker-cause\] acceptance-policy|无法核验平台验收参数/i,
+        "验收配置校验失败",
+        "核对 Worker 验收基线和已审批的规则修订。",
+    ],
+    [
+        /\[worker-cause\] dependency-after-command/i,
+        "后续步骤依赖传输中断",
+        "已有命令执行，请确认已完成步骤的影响后再手动重试。",
+    ],
+    [
+        /\[worker-cause\] process-timeout/i,
+        "执行超时",
+        "检查失败步骤的耗时和超时设置。",
+    ],
+    [
+        /environment download: no_match|requires a compatible approved image/i,
+        "没有匹配的可信工具版本",
+        "同步可信目录，核对目标架构、版本范围和镜像变体。",
+    ],
+    [
+        /environment download: timeout/i,
+        "可信工具镜像下载超时",
+        "核对镜像仓库的连接和下载时限，使用已授权来源再次预热。",
+    ],
+    [
+        /environment download: rejected/i,
+        "候选镜像下载或验证失败",
+        "检查候选镜像的授权、摘要和架构，不放宽校验。",
+    ],
+    [
+        /environment mismatch:|no compatible approved environment|incompatible tools:|requires-python|unsupported engine|requires a different python|invalid target release:|is not supported by the currently active rustc/i,
+        "构建工具版本不兼容",
+        "核对当前提交的工具声明、已锁版本和项目允许升级的范围。",
+    ],
+    [
+        /command not found|no c compiler found|no make program found|cannot find compiler|executable file not found in \$path/i,
+        "构建工具缺失",
+        "检查执行镜像中的命令和 PATH，添加含所需编译器或解释器的候选。",
+    ],
+    [
+        /cannot find -l|error while loading shared libraries|was not found in the pkg-config search path|fatal error:.*[.]h: no such file/i,
+        "系统库或头文件缺失",
+        "在候选环境中提供开发库，检查 pkg-config、头文件及链接路径。",
+    ],
+    [
+        /ModuleNotFoundError:|cannot find module|no module named /i,
+        "项目依赖缺失",
+        "核对项目锁文件、依赖归档和当前解释器的依赖目录。",
+    ],
+    [
         /(?:unknown (?:option|switch)|未知选项).{0,20}mtime=/i,
         "Git 归档参数不兼容",
         "检查 Worker 宿主机的 Git 版本和固定时间戳导出能力，容器内的 Git 版本不影响此步骤。",
     ],
     [
-        /bind source path does not exist|Docker cannot see the bind source/i,
+        /bind source path does not exist|Docker cannot see the bind source|mounts denied|invalid mount config for type "bind"/i,
         "Docker 挂载失败",
         "检查 Docker 文件共享范围是否包含 Worker 的实际临时目录，确认目录对 Docker 服务可见。",
     ],
@@ -254,14 +314,14 @@ const diagnostics: [RegExp, string, string][] = [
         "在「项目构建环境」核对锁定镜像和目标平台，检查 Worker 拉取权限、网络出口和镜像缓存。",
     ],
     [
-        /ENOSPC|no space left|disk quota exceeded|磁盘空间不足/i,
-        "磁盘空间",
+        /\[worker-cause\] disk-full|ENOSPC|no space left|disk quota exceeded|磁盘空间不足/i,
+        "磁盘不足",
         "检查 Worker 临时目录和 BuildKit 缓存可用空间。",
     ],
     [
-        /out of memory|oomkilled|cannot allocate memory|内存不足/i,
+        /\[worker-cause\] memory-full|out of memory|cannot allocate memory|内存不足/i,
         "内存不足",
-        "核对容器内存上限、构建并发和主机可用内存。",
+        "核对宿主机和进程可用内存。",
     ],
     [
         /\b(?:EACCES|EPERM)\b|permission denied|read-only file system|权限不足/i,
@@ -319,13 +379,54 @@ const diagnostics: [RegExp, string, string][] = [
         "核对锁文件、依赖源、离线归档和运行时版本。",
     ],
     [
-        /compilation (?:failed|error)|syntaxerror|undefined reference|cannot find symbol|error TS\d+|:\d+:\d+: (?:fatal )?error|编译错误/i,
+        /compilation (?:failed|error)|syntaxerror|undefined reference|cannot find symbol|error (?:TS|CS)\d+|error\[E\d+\]|:\d+(?::\d+)?: (?:fatal )?error|\.go:\d+:\d+: (?:undefined:|cannot use |syntax error)|编译错误/i,
         "编译错误",
         "查看该行指向的源文件、编译参数和工具链版本。",
     ],
 ];
 
-export function diagnoseLog(lines: string[], start: number, end: number) {
+export function diagnoseLog(
+    lines: string[],
+    start: number,
+    end: number,
+    stage?: string,
+) {
+    if (stage === "resource-exhausted") {
+        for (let i = end - 1; i > start; i--) {
+            if (
+                lines[i]?.trim() === "[worker-cause] docker-disk-full" &&
+                lines[i - 1]?.includes(
+                    " stage=resource-exhausted failed (CalledProcessError)",
+                )
+            ) {
+                return {
+                    line: i,
+                    category: "Docker 存储空间不足",
+                    suggestion:
+                        "请核对 Docker 引擎的磁盘限额和可回收构建资源。",
+                };
+            }
+            const evidence = /^\[worker-cause\] (container|builder)-oom$/.exec(
+                lines[i]?.trim() ?? "",
+            );
+            if (
+                !evidence ||
+                !lines[i - 1]?.includes(
+                    " stage=resource-exhausted failed (CalledProcessError)",
+                )
+            )
+                continue;
+            return {
+                line: i,
+                category:
+                    evidence[1] === "container"
+                        ? "构建容器内存超限"
+                        : "BuildKit 容器内存超限",
+                suggestion:
+                    "Docker 已确认 OOMKilled。请核对容器额度，降低构建并发或改用内存充足的 Worker 后再手动重试。",
+            };
+        }
+    }
     for (let i = start; i < end; i++) {
         const line = lines[i];
         if (!line) continue;

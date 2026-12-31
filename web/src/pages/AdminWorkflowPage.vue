@@ -110,6 +110,7 @@ import {
     type WorkflowValuePort,
     retryWorkflow,
     saveWorkflow,
+    previewAdaptation,
     saveWorkflowNodeTemplate,
     startWorkflow,
     startWorkflowWithApplication,
@@ -2518,6 +2519,48 @@ function backToProjects() {
     void loadProjectPage();
 }
 
+async function confirmAdaptation(id: string, draft: WorkflowConfiguration) {
+    if (
+        !draft.steps.some(
+            (step) =>
+                step.kind === "BUILD_APPLICATION" || step.kind === "BUILD_SPK",
+        )
+    )
+        return true;
+    const coverage = await previewAdaptation(id, draft);
+    if (!coverage) throw new Error("未收到新提交适配范围，请重新预览。");
+    const name = (key: string) =>
+        draft.steps.find((step) => step.id === key)?.name || key;
+    const labels = {
+        FIXED: "保留原配方，工具与入口不随新提交自动改写",
+        UNAVAILABLE: "缺少已审批修订，需重新绑定",
+        MATRIX: "矩阵不自动改写容器入口",
+        UNBOUND: "容器入口不自动改写，需绑定同一修订的应用归档和组包节点",
+        TOOLCHAIN: "重读项目声明，按已授权范围重算工具和受支持的入口",
+        CONTAINER: "重读容器声明，兼容时同步入口与组包",
+    };
+    const descriptions = coverage.map((item) => {
+        const consumers = item.packages.map(name).join("、");
+        return (
+            name(item.stepId) +
+            "（" +
+            item.revision.slice(0, 10) +
+            "）" +
+            labels[item.strategy] +
+            (consumers ? " → " + consumers : "") +
+            "。"
+        );
+    });
+    if (!descriptions.length) return true;
+    return confirmAdmin({
+        title: "新提交适配范围",
+        message:
+            descriptions.join(" ") +
+            " 预览仅检查当前画布的构建节点。实际运行按入口和固定提交复核，保留已审批的原修订。",
+        confirmLabel: "确认保存流水线",
+    });
+}
+
 function saveConfiguration() {
     return operation(async () => {
         if (!configuration.value) return;
@@ -2643,10 +2686,23 @@ function saveConfiguration() {
                 );
             }
         }
-        const saved = await saveWorkflow(projectId.value, {
-            ...configuration.value,
-            calendar,
-        });
+        const id = projectId.value;
+        const body = JSON.stringify({ ...configuration.value, calendar });
+        const draft: WorkflowConfiguration = JSON.parse(body);
+        if (!(await confirmAdaptation(id, draft))) return;
+        if (
+            projectId.value !== id ||
+            !configuration.value ||
+            JSON.stringify({
+                ...configuration.value,
+                calendar: configuration.value.scheduled
+                    ? configuration.value.calendar
+                    : null,
+            }) !== body
+        ) {
+            throw new Error("预览后画布已变更，请重新保存流水线。");
+        }
+        const saved = await saveWorkflow(id, draft);
         if (saved) useConfiguration(saved);
         editingDraftId.value = "";
         notice.value = "流水线已保存。";

@@ -7,10 +7,13 @@ import {
     approveScriptRepair,
     listBuildPhases,
     listRecipeRepairs,
+    matchingRepairs,
     replayRecipe,
+    reuseRepair,
     type BuildTask,
     type BuildAttemptPhase,
     type RecipeRepairRecord,
+    type ReusableRepair,
 } from "../api/buildTasks";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import RecipeRepairRequest from "./RecipeRepairRequest.vue";
@@ -26,6 +29,16 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ changed: [] }>();
 const records = ref<RecipeRepairRecord[]>(props.history ?? []);
+const matches = ref<ReusableRepair[]>();
+const canRepair = computed(
+    () =>
+        props.failedTask?.state === "FAILED" &&
+        !props.failedTask.replay &&
+        Boolean(
+            props.failedTask.pipelineRevisionId ||
+            props.failedTask.scriptRepairable,
+        ),
+);
 const busy = ref(false);
 const generatedId = ref("");
 function generated(id: string) {
@@ -126,6 +139,34 @@ function submit(record: RecipeRepairRecord) {
     if (!canSubmit(record)) return;
     return refresh(() => replayRecipe(props.project, props.taskId, record.id));
 }
+async function findMatches() {
+    if (busy.value || !canRepair.value) return;
+    busy.value = true;
+    message.value = "";
+    matches.value = undefined;
+    try {
+        matches.value =
+            (await matchingRepairs(props.project, props.taskId)) ?? [];
+    } catch (error) {
+        message.value =
+            error instanceof Error ? error.message : "未能核对历史修复记录";
+    } finally {
+        busy.value = false;
+    }
+}
+function reuse(source: ReusableRepair) {
+    if (!canRepair.value) return;
+    return refresh(async () => {
+        matches.value = undefined;
+        const result = await reuseRepair(
+            props.project,
+            props.taskId,
+            source.id,
+        );
+        generatedId.value =
+            result?.find((item) => item.reusedFrom === source.id)?.id ?? "";
+    });
+}
 function passed(record: RecipeRepairRecord) {
     return (
         record.status === "SUGGESTED" &&
@@ -173,13 +214,54 @@ onUnmounted(() => {
                 刷新
             </button>
         </div>
+        <section v-if="canRepair" class="reuse" aria-label="隔离修复方案">
+            <button
+                type="button"
+                class="secondary"
+                :disabled="busy"
+                @click="findMatches"
+            >
+                查找相同故障的已批准修复
+            </button>
+            <p v-if="matches && !matches.length">
+                未找到可复用的记录。需在相同输入、授权和镜像下保留一致的失败阶段输出，以及已审批的成功试构建。
+            </p>
+            <details v-for="source in matches" :key="source.id">
+                <summary>
+                    {{ phaseLabel(source.stage) }} · {{ source.platform }} ·
+                    {{ source.approvedBy }} 已批准原修复
+                </summary>
+                <p>
+                    原任务 <code>{{ source.failedTask }}</code> · 成功试构建
+                    <code>{{ source.replayId }}</code>
+                </p>
+                <p>
+                    锁定提交 <code>{{ source.commitSha }}</code> · 执行镜像
+                    <code>{{ source.image }}</code>
+                </p>
+                <p>
+                    历史验证摘要 <code>{{ source.digest }}</code>
+                </p>
+                <div v-for="(change, field) in source.changes" :key="field">
+                    <h5>{{ fields[field] ?? field }}</h5>
+                    <TraceCode
+                        :text="change.before ?? '未设置'"
+                        label="原值"
+                        wrap
+                    />
+                    <TraceCode :text="change.after" label="试构建值" wrap />
+                </div>
+                <p>
+                    仅复用差异，不调用模型。Worker
+                    会重新隔离验证。通过后仍需人工审批，不写回仓库、不切换流水线、不发布。
+                </p>
+                <button type="button" :disabled="busy" @click="reuse(source)">
+                    复用差异并重新试构建
+                </button>
+            </details>
+        </section>
         <RecipeRepairRequest
-            v-if="
-                failedTask &&
-                failedTask.state === 'FAILED' &&
-                !failedTask.replay &&
-                (failedTask.pipelineRevisionId || failedTask.scriptRepairable)
-            "
+            v-if="canRepair && failedTask"
             :task="failedTask"
             @generated="generated"
         />
@@ -208,6 +290,10 @@ onUnmounted(() => {
             </summary>
             <p>
                 原修订 <code>{{ record.originalRevisionId }}</code>
+            </p>
+            <p v-if="record.reusedFrom">
+                复用自修复记录
+                <code>{{ record.reusedFrom }}</code>。当前试构建单独验证和审批。
             </p>
             <p v-if="isScript(record)">
                 仅调整工作目录，保留原命令和固定镜像。审批后请在流水线脚本节点中核对并应用目录。

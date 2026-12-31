@@ -77,6 +77,27 @@ public class SpkAcceptanceRelease {
     }
 
     /**
+     * 显式要求实机证据时，即使没有绑定验收节点也必须拦截。
+     *
+     * @param id 目标制品
+     * @param runId 待发布的流水线运行
+     * @param preview 预览允许展示已完成运行的有效记录
+     * @return 本次运行具有适用且有效的实机证据
+     */
+    public boolean devicePassed(String id, String runId, boolean preview) {
+        if (runId == null || !runId.equals(sources.latestAcceptance(id))) return false;
+        try {
+            UpstreamWorkflowRunDo run = runs.selectById(runId);
+            verify(id,
+                runId,
+                preview && run != null && "SUCCEEDED".equals(run.getState()));
+            return true;
+        } catch (ServiceException invalid) {
+            return false;
+        }
+    }
+
+    /**
      * 允许完成验收但尚未公开的制品在证据有效期内进入私有渠道。
      *
      * @param artifact 渠道候选

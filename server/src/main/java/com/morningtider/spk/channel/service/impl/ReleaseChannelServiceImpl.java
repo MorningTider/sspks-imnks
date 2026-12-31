@@ -8,9 +8,11 @@ import com.morningtider.spk.channel.component.ChannelAccess;
 import com.morningtider.spk.channel.component.ChannelAccess.Verified;
 import com.morningtider.spk.channel.dto.ChannelPlanDto;
 import com.morningtider.spk.channel.dto.ChannelPlanDto.Change;
+import com.morningtider.spk.channel.dto.ChannelPlanDto.Guard;
 import com.morningtider.spk.channel.dto.ChannelPlanDto.Pin;
 import com.morningtider.spk.channel.dto.ChannelUpdateDto;
 import com.morningtider.spk.channel.dto.ChannelUpdateDto.Action;
+import com.morningtider.spk.channel.entity.GuardFeedbackDo;
 import com.morningtider.spk.channel.entity.ReleaseSubscriptionDo;
 import com.morningtider.spk.channel.exception.ChannelErrorCode;
 import com.morningtider.spk.channel.exception.ChannelException;
@@ -73,6 +75,10 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
     @Override
     @Transactional(readOnly = true)
     public List<Pin> list(String packageId) {
+        Map<String, GuardFeedbackDo> feedback = subscriptions
+            .feedback(packageId, System.currentTimeMillis())
+            .stream()
+            .collect(Collectors.toMap(GuardFeedbackDo::deviceId, Function.identity()));
         Map<String, DeviceDto> known = devices
             .list()
             .stream()
@@ -81,7 +87,10 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
             .list(packageId)
             .stream()
             .filter(row -> known.containsKey(row.getDeviceId()))
-            .map(row -> pin(known.get(row.getDeviceId()), row))
+            .map(row ->
+                pin(known.get(row.getDeviceId()),
+                    row,
+                    feedback.get(row.getDeviceId())))
             .toList();
     }
 
@@ -443,13 +452,15 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
         return new Change(device.id(),
             device.name(),
             device.groupName(),
-            pin(device, row.before()),
-            pin(device, row.after()),
+            pin(device, row.before(), null),
+            pin(device, row.after(), null),
             row.problem(),
             address);
     }
 
-    private Pin pin(DeviceDto device, ReleaseSubscriptionDo row) {
+    private Pin pin(DeviceDto device,
+        ReleaseSubscriptionDo row,
+        GuardFeedbackDo feedback) {
         return row == null
             ? null
             : new Pin(device.id(),
@@ -466,7 +477,15 @@ public class ReleaseChannelServiceImpl implements ReleaseChannelService {
                   row.getPolicy(),
                   row.getFailureThreshold(),
                   row.getCertificateSha256(),
-                  row.getLastAction());
+                  row.getLastAction(),
+                  feedback == null
+                      ? null
+                      : new Guard(feedback.feedback(),
+                            Math.min(row.getFailureThreshold(),
+                                feedback.members()),
+                            feedback.members(),
+                            feedback.failed(),
+                            feedback.unknown()));
     }
 
     private record Batch(String fingerprint,

@@ -57,6 +57,7 @@ import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowEntryMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleMapper;
+import com.morningtider.spk.upstream.service.RecipeGrantService;
 import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamResourceService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
@@ -144,6 +145,9 @@ class WorkflowDefinitions {
 
     @Resource
     private UpstreamProjectService setupProjects;
+
+    @Resource
+    private RecipeGrantService recipeGrants;
 
     UpstreamWorkflowDto configuration(String projectId) {
         UpstreamProjectDto project = flowSnapshots.project(projectId);
@@ -387,6 +391,13 @@ class WorkflowDefinitions {
             throw new ArtifactException(ArtifactErrorCode.SPK_RUNTIME_CHECK_STALE);
         }
         String verificationArchitecture = target == null ? null : target.arch();
+        if (setup.reuse() != null &&
+            (setup.recipe() != null ||
+                setup.release() != null ||
+                setup.fallback() != null ||
+                setup.approvalMode() == null)) {
+            throw new UpstreamException(UpstreamErrorCode.RECIPE_GRANT_INVALID);
+        }
         if (setup.release() != null) {
             if (setup.recipe() != null || setup.fallback() != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_INVALID);
@@ -396,7 +407,10 @@ class WorkflowDefinitions {
                 setup.release());
             packageId = setup.release().packageId();
         } else {
-            BuildPipelineDto recipe = setup.recipe();
+            BuildPipelineDto recipe =
+                setup.reuse() == null
+                    ? setup.recipe()
+                    : recipeGrants.bind(projectId, setup.reuse());
             if (releasePattern(project) != null ||
                 UpstreamCandidateDto.WORKSPACE.equals(project.source()) ||
                 recipe == null ||

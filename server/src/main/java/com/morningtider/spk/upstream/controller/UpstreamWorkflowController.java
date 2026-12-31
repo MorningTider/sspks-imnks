@@ -5,6 +5,7 @@ import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.ListPage;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.AdaptationScope;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
@@ -12,11 +13,13 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ResourcePreview;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.RunSummary;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ScheduleCheck;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
+import com.morningtider.spk.upstream.dto.WorkflowDiscoveryDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
+import com.morningtider.spk.upstream.service.WorkflowOnboardingService;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo;
 import com.morningtider.spk.upstream.vo.UpstreamWorkflowVo.Run;
 import jakarta.annotation.Resource;
@@ -26,6 +29,7 @@ import java.io.InputStream;
 import java.security.Principal;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -50,10 +54,18 @@ public class UpstreamWorkflowController {
     @Resource
     private WorkflowNotificationService notifications;
 
+    @Resource
+    private WorkflowOnboardingService onboarding;
+
+    @Value("${platform.upstream.workflow-runner.enabled:true}")
+    private boolean runner;
+
     /** 读取流程节点和调度配置。 */
     @GetMapping
     public Result<UpstreamWorkflowVo> configuration(@PathVariable String projectId) {
-        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.configuration(projectId)));
+        return ResultUtils.success(UpstreamWorkflowVo.from(workflow.configuration(projectId),
+                onboarding.receipt(projectId),
+                runner ? onboarding.discovery(projectId) : null));
     }
 
     /**
@@ -65,6 +77,19 @@ public class UpstreamWorkflowController {
     @GetMapping("/template")
     public Result<UpstreamWorkflowVo> template(@PathVariable String projectId) {
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.completionTemplate(projectId)));
+    }
+
+    /**
+     * 读取画布对应的提交适配范围，不保存、不执行。
+     *
+     * @param projectId 项目标识
+     * @param configuration 当前草稿
+     * @return 适配范围
+     */
+    @PostMapping("/adaptation-preview")
+    public Result<List<AdaptationScope>> adaptationCoverage(@PathVariable String projectId,
+        @RequestBody UpstreamWorkflowVo configuration) {
+        return ResultUtils.success(workflow.adaptationCoverage(projectId, configuration.toDraft()));
     }
 
     /** 校验并保存项目的可视化流程。 */
@@ -110,20 +135,23 @@ public class UpstreamWorkflowController {
         UpstreamWorkflowSetupDto.Release release,
         Integer minute,
         DsmTarget.Profile target,
-        UpstreamWorkflowSetupDto.ApprovalMode approvalMode) {}
+        UpstreamWorkflowSetupDto.ApprovalMode approvalMode,
+        UpstreamWorkflowSetupDto.Reuse reuse) {}
 
     /**
      * 根据已确认的源码配方或发行附件启用定时发布流程。
      *
      * @param projectId 项目标识
      * @param setup 当前提交及管理员确认的接入配置
+     * @param preference 客户端请求服务端后台受理时使用 respond-async
      * @param principal 操作人
      * @return 已启用的流程
      */
     @PostMapping("/initialize")
     public Result<UpstreamWorkflowVo> initialize(@PathVariable String projectId,
         @RequestBody Setup setup,
-        Principal principal) {
+        Principal principal,
+        @RequestHeader(value = "Prefer", required = false) String preference) {
         UpstreamWorkflowSetupDto draft = new UpstreamWorkflowSetupDto(setup.commitSha(),
             setup.recipe() == null ? null : setup.recipe().toDraft(projectId),
             setup.fallback() == null
@@ -134,8 +162,41 @@ public class UpstreamWorkflowController {
             setup.release(),
             setup.minute(),
             setup.target(),
-            setup.approvalMode());
+            setup.approvalMode(),
+            setup.reuse());
+        if (runner && "respond-async".equals(preference)) {
+            return ResultUtils.success(UpstreamWorkflowVo.from(workflow.configuration(projectId),
+                    onboarding.submit(projectId, draft, principal.getName())));
+        }
         return ResultUtils.success(UpstreamWorkflowVo.from(workflow.initialize(projectId, draft, principal.getName())));
+    }
+
+    /**
+     * 只查询版本与声明，不创建流水线或签发审批。
+     *
+     * @param projectId 项目标识
+     * @param mode 识别来源
+     * @param principal 提交人
+     * @return 后台识别回执，未开启运行器时为空
+     */
+    @PostMapping("/discovery")
+    public Result<WorkflowDiscoveryDto> discover(@PathVariable String projectId,
+        @RequestParam(defaultValue = "auto") String mode,
+        Principal principal) {
+        return ResultUtils.success(runner
+                ? onboarding.discover(projectId, mode, principal.getName())
+                : null);
+    }
+
+    /**
+     * 获取当前项目的识别进度与提交。
+     *
+     * @param projectId 项目标识
+     * @return 最近一次识别回执
+     */
+    @GetMapping("/discovery")
+    public Result<WorkflowDiscoveryDto> discovery(@PathVariable String projectId) {
+        return ResultUtils.success(runner ? onboarding.discovery(projectId) : null);
     }
 
     /** 读取运行失败时的通知目标。 */

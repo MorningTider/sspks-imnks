@@ -17,6 +17,7 @@ import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy;
 import jakarta.annotation.Resource;
+import java.time.Instant;
 import java.util.List;
 import java.util.function.IntFunction;
 import org.springframework.stereotype.Component;
@@ -122,9 +123,10 @@ public class BuildAdmission {
             for (int i = 0; i < (image ? 1 : batch.size()); i++) {
                 BuildTaskDo task = image ? null : batch.get(i);
                 Demand demand = estimate(task, capacity, settings.runtime());
-                String reason = settings.resourceScheduling()
-                    ? insufficient(settings, check, host, usage, demand)
-                    : null;
+                String reason = cooldown(settings, task, hostId, now);
+                if (reason == null && settings.resourceScheduling()) {
+                    reason = insufficient(settings, check, host, usage, demand);
+                }
                 if (reason == null) {
                     BuildReservationDo budget = new BuildReservationDo(hostId,
                         demand.memory(),
@@ -151,6 +153,21 @@ public class BuildAdmission {
             first == null
                 ? status(settings, usage, null, "等待匹配任务", false)
                 : first);
+        return null;
+    }
+
+    /** 执行前资源耗尽时，重新入队后先留出一个轮询窗口给其他宿主。 */
+    String cooldown(AutomationSettings settings,
+        BuildTaskDo task,
+        String hostId,
+        long now) {
+        if (settings.resourceScheduling() &&
+            task != null &&
+            hostId != null &&
+            hostId.equals(task.getResourcePressureHost()) &&
+            Instant.parse(task.getQueuedAt()).toEpochMilli() > now - 30000L) {
+            return "本机上次执行前资源不足，重新排队后 30 秒内优先由其他宿主领取";
+        }
         return null;
     }
 

@@ -72,6 +72,14 @@ public interface UpstreamWorkflowScheduleCheckMapper {
     /** 按时间读取待补查记录。 */
     List<Pending> due(@Param("now") long now);
 
+    /** 领取时保存配置指纹和已用补查额度。 */
+    void track(@Param("id") String id,
+        @Param("revision") String revision,
+        @Param("attempt") int attempt);
+
+    /** 只恢复有输入指纹且未完成交接的检查。 */
+    List<Pending> interrupted(@Param("cutoff") long cutoff);
+
     /** 手动补查、自动领取或调度失效后移除待办。 */
     int removePending(@Param("checkId") String checkId);
 

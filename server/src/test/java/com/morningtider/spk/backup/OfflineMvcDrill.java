@@ -25,6 +25,8 @@ import com.morningtider.spk.build.component.BuildEnvironmentMonitor;
 import com.morningtider.spk.common.component.FileDownloadResponse;
 import com.morningtider.spk.device.service.DeviceService;
 import com.morningtider.spk.platform.component.DeploymentOperations;
+import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.service.NetworkCatalogService;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.platform.service.impl.PlatformSettingsServiceImpl;
@@ -327,6 +329,7 @@ public final class OfflineMvcDrill {
         SpkSourceServiceImpl.class,
         PlatformSettingsServiceImpl.class,
         DeploymentOperations.class,
+        DeploymentProxies.class,
         ResourceFetchServiceImpl.class,
         DsmArtifactIndex.class,
         FileDownloadResponse.class,
@@ -370,6 +373,11 @@ public final class OfflineMvcDrill {
         @Bean
         TrustedBindingService trustedBindings() {
             return blocked(TrustedBindingService.class);
+        }
+
+        @Bean
+        NetworkCatalogService networkCatalogs() {
+            return blocked(NetworkCatalogService.class);
         }
 
         @Bean

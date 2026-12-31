@@ -111,12 +111,28 @@ public class SpkSourceServiceImpl implements SpkSourceService {
                 throw new ArtifactException(ArtifactErrorCode.SPK_POLICY_INVALID);
             }
         }
+        Set<String> protectedPackages = new HashSet<>();
+        if (policy.releaseRules().size() > 256) throw new ArtifactException(ArtifactErrorCode.SPK_POLICY_INVALID);
+        for (SpkSourcePolicy.ReleaseRule rule : policy.releaseRules()) {
+            if (rule == null ||
+                rule.packageId() == null ||
+                !validId(rule.packageId()) ||
+                !protectedPackages.add(rule.packageId()) ||
+                rule.mode() == null ||
+                !Set.of("FIRST_OR_CROSS", "CROSS", "REPLAY_OR_CROSS").contains(rule.mode()) ||
+                rule.device() == null ||
+                rule.backup() == null ||
+                rule.business() == null) {
+                throw new ArtifactException(ArtifactErrorCode.SPK_POLICY_INVALID);
+            }
+        }
         SpkSourcePolicy updated = new SpkSourcePolicy(policy.version() + 1,
             policy.allowManualUpload(),
             policy.requireWorkflowBuild(),
             policy.rules(),
             policy.allowManualDraftUpload(),
-            policy.allowTrustedImports());
+            policy.allowTrustedImports(),
+            policy.releaseRules());
         try {
             if (sources.append(policy.version(),
                     json.writeValueAsString(updated),

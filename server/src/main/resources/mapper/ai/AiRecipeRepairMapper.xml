@@ -61,6 +61,81 @@
                 AND dest.work_directory=json_extract(a.changes,'$.workDirectory.after')
           )
     </update>
+    <insert id="reuse">
+        INSERT INTO spk_ai_repair_reuse(repair_id,task_id,source_repair_id)
+        VALUES(#{repair},#{taskId},#{source}) ON CONFLICT(task_id,source_repair_id) DO NOTHING
+    </insert>
+    <!-- 固定输入采用双向差集，避免只匹配一部分同名文件。 -->
+    <select id="candidates" resultType="com.morningtider.spk.ai.dto.AiReusableRepairDto">
+        WITH inputs AS (
+            SELECT t.id AS task, 'archive' AS kind, a.input_name AS name, a.sha256 AS digest, 0 AS bytes
+            FROM spk_build_tasks t JOIN spk_build_task_archives a ON a.task_id=t.id
+            WHERE t.project_id=#{project} AND a.input_name!='@application-output'
+            UNION ALL
+            SELECT t.id,'asset',a.name,a.digest,a.size
+            FROM spk_build_tasks t JOIN spk_build_release_assets a ON a.task_id=t.id WHERE t.project_id=#{project}
+            UNION ALL
+            SELECT t.id,'version','',a.application_version,0
+            FROM spk_build_tasks t JOIN spk_build_application_versions a ON a.task_id=t.id WHERE t.project_id=#{project}
+        )
+        SELECT a.id,o.id AS failedTask,b.id AS replayId,a.revision_id AS originalRevisionId,
+            f.failure_stage AS stage,t.commit_sha AS commitSha,t.image,
+            <include refid="com.morningtider.spk.build.mapper.BuildTaskMapper.taskPlatform"/> AS platform,
+            COALESCE(p.approved_by,s.approved_by) AS approvedBy,COALESCE(x.result_sha256,s.result_sha256) AS digest,
+            a.changes
+        FROM spk_build_tasks t
+        JOIN upstream_projects project ON project.id=t.project_id AND project.repository=t.repository
+        JOIN spk_build_failures f ON f.task_id=t.id AND f.lease_id=t.lease_id
+        JOIN spk_build_tasks o ON o.project_id=t.project_id AND o.id!=t.id AND o.state='FAILED'
+            AND o.repository=t.repository AND o.commit_sha=t.commit_sha AND o.source=t.source AND o.ref_name=t.ref_name
+            AND o.pipeline_revision_id IS t.pipeline_revision_id AND o.package_version IS t.package_version
+            AND o.recipe_sha256 IS t.recipe_sha256 AND o.image=t.image AND o.https_git_required=t.https_git_required
+            AND o.git_credential_id IS t.git_credential_id
+        JOIN spk_build_failures old ON old.task_id=o.id AND old.lease_id=o.lease_id AND old.failure_stage=f.failure_stage
+        JOIN spk_ai_recipe_repairs a ON a.task_id=o.id AND a.status='SUGGESTED'
+        LEFT JOIN spk_build_replays x ON x.repair_id=a.id
+        LEFT JOIN spk_script_replays s ON s.repair_id=a.id
+        JOIN spk_build_tasks b ON b.id=COALESCE(x.task_id,s.task_id)
+            AND b.state='SUCCEEDED' AND b.artifact_id IS NULL AND b.project_id=t.project_id
+            AND b.repository=t.repository AND b.commit_sha=t.commit_sha AND b.source=t.source AND b.ref_name=t.ref_name
+            AND b.image=t.image AND b.package_version IS t.package_version
+            AND b.https_git_required=t.https_git_required AND b.git_credential_id IS t.git_credential_id
+        LEFT JOIN spk_build_pipeline_revisions p ON p.id=x.revision_id AND p.id=b.pipeline_revision_id
+            AND p.project_id=t.project_id AND p.image=t.image
+        LEFT JOIN spk_build_image_evidence et ON et.task_id=t.id AND et.lease_id=t.lease_id
+        LEFT JOIN spk_build_image_evidence eo ON eo.task_id=o.id AND eo.lease_id=o.lease_id
+        LEFT JOIN spk_build_image_evidence eb ON eb.task_id=b.id AND eb.lease_id=b.lease_id
+        WHERE t.id=#{taskId} AND t.project_id=#{project} AND t.state='FAILED' AND a.changes IS NOT NULL
+            AND NOT <include refid="com.morningtider.spk.build.mapper.BuildTaskMapper.replay"/>
+            AND ((t.git_credential_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM upstream_project_credentials c WHERE c.project_id=t.project_id))
+                  OR <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.activeReplayGit"/>)
+            AND COALESCE((SELECT platform FROM spk_build_targets WHERE task_id=o.id),'linux/amd64')=platform
+            AND COALESCE((SELECT platform FROM spk_build_targets WHERE task_id=b.id),'linux/amd64')=platform
+            AND eo.image_id IS et.image_id AND eo.image_platform IS et.image_platform
+            AND (et.image_id IS NULL OR et.image_id=t.image OR t.image LIKE '%@sha256:%')
+            AND (et.image_platform IS NULL OR et.image_platform=platform)
+            AND NOT EXISTS (SELECT 1 FROM spk_replay_git_revocations z WHERE z.task_id IN (o.id,b.id))
+            AND (eb.image_id IS NULL OR eb.image_id=t.image OR eb.image_id=et.image_id)
+            AND (eb.image_platform IS NULL OR eb.image_platform=platform)
+            AND NOT EXISTS (SELECT 1 FROM spk_task_environment_plans WHERE task_id IN (t.id,o.id,b.id))
+            AND NOT EXISTS (SELECT 1 FROM spk_build_task_info WHERE task_id IN (t.id,o.id,b.id))
+            AND NOT EXISTS (SELECT kind,name,digest,bytes FROM inputs WHERE task=t.id
+                            EXCEPT SELECT kind,name,digest,bytes FROM inputs WHERE task=o.id)
+            AND NOT EXISTS (SELECT kind,name,digest,bytes FROM inputs WHERE task=o.id
+                            EXCEPT SELECT kind,name,digest,bytes FROM inputs WHERE task=t.id)
+            AND NOT EXISTS (SELECT 1 FROM spk_ai_repair_reuse u WHERE u.repair_id=a.id
+                            OR (u.task_id=t.id AND u.source_repair_id=a.id))
+            AND ((s.task_id IS NULL AND p.approved_by IS NOT NULL AND a.revision_id=t.pipeline_revision_id
+                    AND EXISTS (SELECT 1 FROM spk_build_pipeline_revisions r WHERE r.id=t.pipeline_revision_id
+                        AND r.project_id=t.project_id AND r.image=t.image AND r.approved_by IS NOT NULL))
+                OR (x.task_id IS NULL AND s.approved_by IS NOT NULL AND a.revision_id='script:'||o.id
+                    AND <include refid="com.morningtider.spk.build.mapper.BuildTaskMapper.scriptRepairable"/>
+                    AND EXISTS (SELECT 1 FROM spk_build_scripts src JOIN spk_build_scripts dst
+                        ON src.image=dst.image AND src.command=dst.command AND src.work_directory=dst.work_directory
+                        WHERE src.task_id=o.id AND dst.task_id=t.id)))
+        ORDER BY a.started_at DESC,a.id DESC LIMIT 20
+    </select>
     <select id="list" resultType="com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto">
         SELECT r.id, r.revision_id AS originalRevisionId, r.started_at AS startedAt,
             r.status, COALESCE(r.changes, '{}') AS changes,
@@ -72,8 +147,9 @@
             COALESCE(p.approved_by,s.approved_by) AS approvedBy,
             CASE WHEN t.git_credential_id IS NULL THEN 'NONE'
                 WHEN <include refid="com.morningtider.spk.build.mapper.BuildPipelineMapper.activeReplayGit"/>
-                THEN 'ACTIVE' ELSE 'STALE' END AS gitBinding
+                THEN 'ACTIVE' ELSE 'STALE' END AS gitBinding, u.source_repair_id AS reusedFrom
         FROM spk_ai_recipe_repairs r JOIN spk_build_tasks t ON t.id = r.task_id
+        LEFT JOIN spk_ai_repair_reuse u ON u.repair_id=r.id
         LEFT JOIN spk_build_replays x ON x.repair_id=r.id
         LEFT JOIN spk_script_replays s ON s.repair_id=r.id
         LEFT JOIN spk_build_tasks b ON b.id=COALESCE(x.task_id,s.task_id)

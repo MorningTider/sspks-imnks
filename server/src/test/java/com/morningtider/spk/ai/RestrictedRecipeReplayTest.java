@@ -27,6 +27,7 @@ import jakarta.annotation.Resource;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -65,6 +66,9 @@ class RestrictedRecipeReplayTest {
 
     @Resource
     private JdbcTemplate db;
+
+    @Resource
+    private SqlSession session;
 
     @Resource
     private ObjectMapper json;
@@ -182,6 +186,105 @@ class RestrictedRecipeReplayTest {
             null);
         BuildPipelineDto saved = pipelines.create("p", request);
         return pipelines.approve("p", saved.id(), "admin");
+    }
+
+    private void matchingFailures() {
+        db.update("""
+            INSERT INTO spk_build_tasks(id,project_id,repository,source,ref_name,commit_sha,image,state,queued_at,pipeline_revision_id)
+            SELECT 'next',project_id,repository,source,ref_name,commit_sha,image,state,queued_at,pipeline_revision_id
+            FROM spk_build_tasks WHERE id='failed'
+            """);
+        for (String id : List.of("failed", "next")) {
+            db.update("UPDATE spk_build_tasks SET lease_id=? WHERE id=?",
+                id,
+                id);
+            db.update("INSERT INTO spk_build_failures VALUES(?,?,'custom-stage-1')",
+                id,
+                id);
+            db.update("""
+                INSERT INTO spk_build_attempt_phases(attempt_id,task_id,position,stage,elapsed_millis,finished_at)
+                VALUES(?,?,1,'custom-stage-1',5,?),(?,?,-1,'attempt-failed',5,?)
+                """,
+                id,
+                id,
+                Instant.now().toString(),
+                id,
+                id,
+                Instant.now().toString());
+            db.update("INSERT INTO spk_build_attempt_logs VALUES(?,?,?)",
+                id,
+                id,
+                "SPK build stage logs " +
+                    id +
+                    "\n{\"custom-stage-1\":\"output directory missing\"}");
+        }
+    }
+
+    @Test
+    void reuseOnlyWithSameApprovalInputsStageAndOutputCreatesAnotherIsolatedReplay() {
+        BuildPipelineDto approved = recipe(false);
+        failed(approved.id());
+        matchingFailures();
+        proposed("first", approved.id(), "artifactPath", "dist", "output");
+        AiRecipeRepairRecordDto prior = repairs
+            .replay("p", "failed", "first", "original")
+            .getFirst();
+        db.update("UPDATE spk_build_tasks SET state='SUCCEEDED' WHERE id=?",
+            prior.replayId());
+        db.update("UPDATE spk_build_replays SET result_sha256=? WHERE repair_id='first'",
+            "d".repeat(64));
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        pipelines.approve("p", prior.revisionId(), "reviewer");
+        assertEquals("first", repairs.candidates("p", "next").getFirst().id());
+        assertTrue(repairs.candidates("other", "next").isEmpty());
+        db.update("INSERT INTO spk_replay_git_revocations(task_id) VALUES('failed')");
+        session.clearCache();
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("DELETE FROM spk_replay_git_revocations WHERE task_id='failed'");
+        for (String task : List.of("failed", "next")) {
+            db.update("INSERT INTO spk_build_image_evidence VALUES(?,?,?,'linux/amd64')",
+                task,
+                task,
+                "sha256:" + "a".repeat(64));
+        }
+        session.clearCache();
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("DELETE FROM spk_build_image_evidence WHERE task_id IN ('failed','next')");
+        db.update("INSERT INTO spk_build_task_archives VALUES('next','input',?)",
+            "b".repeat(64));
+        session.clearCache();
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("DELETE FROM spk_build_task_archives WHERE task_id='next'");
+        db.update("INSERT INTO spk_build_targets VALUES('next','linux/arm64')");
+        session.clearCache();
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("DELETE FROM spk_build_targets WHERE task_id='next'");
+        db.update("UPDATE spk_build_attempt_logs SET output=replace(output,'missing','invalid') WHERE task_id='next'");
+        session.clearCache();
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("UPDATE spk_build_attempt_logs SET output=replace(output,'invalid','missing') WHERE task_id='next'");
+        db.update("UPDATE spk_build_tasks SET commit_sha=? WHERE id='next'",
+            "c".repeat(40));
+        session.clearCache();
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("UPDATE spk_build_tasks SET commit_sha=? WHERE id='next'",
+            COMMIT);
+        session.clearCache();
+        AiRecipeRepairRecordDto submitted = repairs
+            .reuse("p", "next", "first", "user")
+            .getFirst();
+        assertEquals("first", submitted.reusedFrom());
+        assertNull(submitted.approvedBy());
+        assertNull(submitted.digest());
+        assertEquals("QUEUED", submitted.replayState());
+        assertTrue(claim(true, 16).task().replay());
+        assertThrows(BuildException.class, () ->
+            pipelines.approve("p", submitted.revisionId(), "user"));
+        assertThrows(AiException.class, () ->
+            repairs.reuse("p", "next", "first", "user"));
+        assertEquals(0,
+            db.queryForObject("SELECT count(*) FROM spk_artifacts",
+                Integer.class));
     }
 
     @Test
@@ -333,6 +436,20 @@ class RestrictedRecipeReplayTest {
             .history("p", "failed")
             .getFirst();
         assertEquals("reviewer", reviewed.approvedBy());
+        matchingFailures();
+        db.update("INSERT INTO spk_build_scripts VALUES('next',?,'.','echo unrelated')",
+            IMAGE);
+        assertTrue(repairs.candidates("p", "next").isEmpty());
+        db.update("UPDATE spk_build_scripts SET command='echo sample' WHERE task_id='next'");
+        session.clearCache();
+        assertEquals(fix.repairId(),
+            repairs.candidates("p", "next").getFirst().id());
+        AiRecipeRepairRecordDto reused = repairs
+            .reuse("p", "next", fix.repairId(), "admin")
+            .getFirst();
+        assertEquals("script:next", reused.originalRevisionId());
+        assertNull(reused.approvedBy());
+        assertNull(reused.digest());
         assertEquals(64, reviewed.digest().length());
         assertEquals("SUCCEEDED", reviewed.replayState());
         assertEquals(0,

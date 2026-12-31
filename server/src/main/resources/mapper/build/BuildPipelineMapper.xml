@@ -14,6 +14,7 @@
             JOIN upstream_git_credentials gc ON gc.id = gb.credential_id
             WHERE gp.id = t.project_id AND gp.repository = t.repository
               AND gc.id = t.git_credential_id AND gc.enabled = 1
+              AND NOT EXISTS (SELECT 1 FROM spk_replay_git_revocations r WHERE r.task_id=t.id)
               AND t.https_git_required = 1 AND t.source IN ('BRANCH', 'TAG')
               AND gc.origin != 'https://api.github.com'
               AND (instr(lower(t.repository), gc.origin || '/') = 1

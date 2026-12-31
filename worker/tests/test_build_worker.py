@@ -986,10 +986,15 @@ esac
                 self.assertEqual("start --attach" in events, mode != "mismatch")
                 if mode == "mismatch":
                     self.assertEqual(ran.returncode, 43)
+                marker = Path(folder) / "image.termination"
                 if mode == "slow":
                     self.assertIn("exceeded", ran.stderr)
-                if mode == "fail":
+                    self.assertEqual(marker.read_text(), "process-timeout\n")
+                elif mode == "fail":
                     self.assertIn("excess memory use", ran.stderr)
+                    self.assertEqual(marker.read_text(), "container-oom\n")
+                else:
+                    self.assertFalse(marker.exists())
 
     def test_builder_and_client_have_separate_cleanup(self):
         for mode in ("builder-error", "fail", "slow", "ok"):

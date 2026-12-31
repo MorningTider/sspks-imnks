@@ -12,6 +12,7 @@ import java.util.regex.Pattern;
  * @param category 固定的诊断类别，未识别时为空
  */
 public record BuildLogMetrics(int hits, int total, String category) {
+    private static final Pattern COMPILATION = Pattern.compile("compilation (?:failed|error)|syntaxerror|undefined reference|cannot find symbol|error (?:ts|cs)[0-9]+|error\\[e[0-9]+]|:[0-9]+(?::[0-9]+)?: (?:fatal )?error|[.]go:[0-9]+:[0-9]+: (?:undefined:|cannot use |syntax error)|编译错误");
     private static final Pattern STEP = Pattern.compile("(?m)^[ \\t]*#\\d+[ \\t]+(CACHED|DONE)(?=\\s|$)");
 
     /**
@@ -50,7 +51,19 @@ public record BuildLogMetrics(int hits, int total, String category) {
             case "dependency-auth" -> "依赖源授权或 TLS 校验失败";
             case "dependency-missing" -> "已授权依赖源未找到所需文件";
             case "docker-mount" -> "Docker 挂载失败";
-            case "resource-exhausted" -> "构建资源不足";
+            case "resource-exhausted" -> {
+                String message =
+                    detail == null
+                        ? ""
+                        : detail.phaseOutputs().getOrDefault(stage, preview);
+                String cause = message.stripTrailing();
+                if (cause.endsWith("\n[worker-cause] container-oom")) yield "构建容器内存超限";
+                if (cause.endsWith("\n[worker-cause] builder-oom")) yield "BuildKit 容器内存超限";
+                if (cause.endsWith("\n[worker-cause] docker-disk-full")) yield "Docker 存储空间不足";
+                if (message.contains("[worker-cause] disk-full")) yield "磁盘不足";
+                if (message.contains("[worker-cause] memory-full")) yield "内存不足";
+                yield "构建资源不足";
+            }
             default -> {
                 String output =
                     detail == null || detail.phaseOutputs().isEmpty()
@@ -74,6 +87,15 @@ public record BuildLogMetrics(int hits, int total, String category) {
     }
 
     private static String diagnose(String text) {
+        // 新版 Worker 记录固定原因码。历史预览保留了中文说明，也可用于提示。
+        if (text.contains("[worker-cause] network-policy") ||
+            text.contains("无法核验本次任务的网络配置")) return "网络配置校验失败";
+        if (text.contains("[worker-cause] dependency-policy") ||
+            text.contains("无法核验依赖源，请检查 worker 授权清单")) return "依赖源配置校验失败";
+        if (text.contains("[worker-cause] acceptance-policy") ||
+            text.contains("无法核验平台验收参数")) return "验收配置校验失败";
+        if (text.contains("[worker-cause] dependency-after-command")) return "后续步骤依赖传输中断";
+        if (text.contains("[worker-cause] process-timeout")) return "执行超时";
         if (text.contains("environment download: timeout")) return "可信工具镜像下载超时";
         if (text.contains("environment download: rejected")) return "候选镜像下载或验证失败";
         if (text.contains("environment download: no_match") ||
@@ -106,10 +128,11 @@ public record BuildLogMetrics(int hits, int total, String category) {
             (text.contains("unrecognized option") && text.contains("--mtime"))) return "Git 归档参数不受支持";
         if (text.contains("no matching distribution found for") ||
             text.contains("could not find a version that satisfies the requirement")) return "Python 依赖无匹配版本";
-        if (text.contains("no space left on device") ||
+        if (text.contains("[worker-cause] disk-full") ||
+            text.contains("no space left on device") ||
             text.contains("disk quota exceeded")) return "磁盘不足";
-        if (text.contains("out of memory") ||
-            text.contains("oomkilled") ||
+        if (text.contains("[worker-cause] memory-full") ||
+            text.contains("out of memory") ||
             text.contains("cannot allocate memory")) return "内存不足";
         if (text.contains("eintegrity") ||
             text.contains("checksum mismatch") ||
@@ -123,6 +146,7 @@ public record BuildLogMetrics(int hits, int total, String category) {
             text.contains("resolutionimpossible") ||
             text.contains("incompatible dependencies") ||
             text.contains("frozen-lockfile is out of date")) return "依赖冲突";
+        if (COMPILATION.matcher(text).find()) return "编译错误";
         if (text.contains("too many requests") ||
             text.contains("rate limit exceeded")) return "请求限流";
         if (text.contains("timed out") ||

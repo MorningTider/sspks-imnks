@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.scheduling;
 
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
+import com.morningtider.spk.upstream.service.WorkflowOnboardingService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
@@ -27,8 +28,11 @@ public class UpstreamWorkflowRunner {
     @Resource
     private WorkflowNotificationService notifications;
 
+    @Resource
+    private WorkflowOnboardingService onboarding;
+
     private final ScheduledExecutorService executor =
-        Executors.newScheduledThreadPool(4,
+        Executors.newScheduledThreadPool(6,
             Thread.ofPlatform()
                 .name("spk-upstream-workflow-", 0)
                 .daemon()
@@ -37,6 +41,8 @@ public class UpstreamWorkflowRunner {
     /** 启动持久化更新队列的后台轮询。 */
     @PostConstruct
     public void start() {
+        executor.scheduleWithFixedDelay(this::discover, 2, 2, TimeUnit.SECONDS);
+        executor.scheduleWithFixedDelay(this::onboard, 2, 2, TimeUnit.SECONDS);
         executor.scheduleWithFixedDelay(this::execute, 5, 3, TimeUnit.SECONDS);
         executor.scheduleWithFixedDelay(this::deliver, 5, 3, TimeUnit.SECONDS);
         executor.scheduleWithFixedDelay(this::dispatch, 5, 5, TimeUnit.SECONDS);
@@ -75,6 +81,24 @@ public class UpstreamWorkflowRunner {
             notifications.deliverNext();
         } catch (RuntimeException failure) {
             log.warn("无法处理流水线通知队列（{}）",
+                failure.getClass().getSimpleName());
+        }
+    }
+
+    private void discover() {
+        try {
+            onboarding.discoverNext();
+        } catch (RuntimeException failure) {
+            log.warn("无法处理接入识别队列（{}）",
+                failure.getClass().getSimpleName());
+        }
+    }
+
+    private void onboard() {
+        try {
+            onboarding.applyNext();
+        } catch (RuntimeException failure) {
+            log.warn("无法处理后台接入队列（{}）",
                 failure.getClass().getSimpleName());
         }
     }

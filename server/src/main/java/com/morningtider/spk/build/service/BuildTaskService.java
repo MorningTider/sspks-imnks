@@ -7,6 +7,7 @@ import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildDependencyArchiveDto;
 import com.morningtider.spk.build.dto.BuildHistoryDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
+import com.morningtider.spk.build.dto.BuildRecoveryDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
 import com.morningtider.spk.build.dto.BuildScriptValuesDto;
@@ -253,6 +254,45 @@ public interface BuildTaskService {
      * @return 当前状态及步骤名称
      */
     BuildProgressDto progress(String id);
+
+    /**
+     * 在构建详情中显示补试的已知条件与剩余额度，不执行调度。
+     *
+     * @param task 当前任务快照
+     * @return 失败或超时任务的补试说明，其他状态为空
+     */
+    BuildRecoveryDto recovery(BuildTaskDto task);
+
+    /**
+     * 在领取事务中登记新协议的执行许可。
+     *
+     * @param leaseId 已由平台签发的租约
+     */
+    void reserveExecution(String leaseId);
+
+    /**
+     * 有效租约仅可在执行前取得一次许可。提交后即使响应丢失也不再自动转派。
+     *
+     * @param id 任务标识
+     * @param leaseId 绑定执行账号的租约
+     */
+    void grantExecution(String id, String leaseId);
+
+    /**
+     * 用当前任务和所属尝试的执行许可判断是否在放行前因资源不足或失联而中止。
+     *
+     * @param task 本次构建状态
+     * @return 当前尝试确定没有执行项目命令
+     */
+    boolean unstartedPreparation(BuildTaskDto task);
+
+    /**
+     * 失效任务只有在未领取或当前尝试缺少放行许可时才进入补试判断。
+     *
+     * @param id 任务标识
+     * @return 经平台记录确认仍处在准备阶段
+     */
+    boolean safeToRecoverTimeout(String id);
 
     /**
      * 判断本轮尝试是否在领取前就因排队超时结束。

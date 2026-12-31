@@ -1,18 +1,37 @@
 """Only host preflight evidence can make a failed attempt eligible for recovery."""
 
+import errno
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from sspks.build import sspks_steps, sspks_auto_dependencies as dependencies
-from sspks.runtime import worker, sspks_core
+from sspks.runtime import worker, sspks_core, sspks_workspace
 
 
 class BuildPreparationTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js required to run the bundled header check")
+    def test_offline_native_build_only_reuses_exact_node_headers(self):
+        script = (Path(__file__).resolve().parents[1] / "build-application.sh").read_text()
+        probe = script.split("use_node_headers() {", 1)[1].split("<<'NODE'\n", 1)[1].split("\nNODE", 1)[0]
+        probe = "Object.defineProperty(process, 'execPath', {value:process.cwd()+'/bin/node'});\n" + probe
+        version = subprocess.check_output(["node", "-p", "process.versions.node"], text=True).strip().split(".")
+        with tempfile.TemporaryDirectory() as folder:
+            header = Path(folder) / "include/node/node_version.h"
+            header.parent.mkdir(parents=True)
+            for test, expected in [(version, True), (version[:2] + ["99999"], False), (version[:2], False)]:
+                header.write_text("".join(f"#define NODE_{key}_VERSION {v}\n"
+                                          for key, v in zip(("MAJOR", "MINOR", "PATCH"), test)))
+                result = subprocess.run(["node", "-"], cwd=folder, input=probe, text=True, capture_output=True)
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                self.assertEqual(result.stdout, str(Path(folder).resolve()) if expected else "")
+
     def test_http_and_local_workers_declare_input_support_before_claiming_a_job(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "worker_schema_version", return_value=worker.BUILDKIT_TOOLS_SCHEMA), \
                 patch.object(worker, "worker_capacity", return_value={}), patch.object(worker, "run_image_preparation", return_value=False), \
@@ -20,7 +39,9 @@ class BuildPreparationTest(unittest.TestCase):
             root = Path(tmp)
             stdin.buffer = io.BytesIO()
             worker.run_task("", root, 0)
-            self.assertIn("pythonWheels=true", request.call_args.args[2])
+            fields = next(call.args[2] for call in request.call_args_list if call.args[1] == "/claim")
+            self.assertIn("pythonWheels=true", fields)
+            self.assertIn("executionPermit=true", fields)
             worker.exchange_task(root, root, 0)
             self.assertEqual((root / "python-wheels").read_text(), "1")
 
@@ -55,6 +76,80 @@ class BuildPreparationTest(unittest.TestCase):
                 with self.assertRaises(sspks_core.DependencyArchiveError):
                     prepare(script, {"SPK_WORKER_CACHE_SCOPE":"x", **env} if script != declaration or env else {})
             fetch.assert_not_called()
+
+    def test_negotiated_execution_permit_is_consumed_once_and_lost_response_never_runs_a_command(self):
+        identifier = "a"*36
+        for negotiated, response, expected in ((True,True,2), (True,False,0), (True,"true",0), (True,OSError(),0),
+                                               (False,None,2)):
+            job = {"task":{"id":identifier}, "leaseId":"b"*36}
+            if negotiated:
+                job["executionPermit"] = True
+            started = []
+            def execute(*args):
+                for i in range(2):
+                    sspks_core.require_execution_permit()
+                    started.append(i)
+            with self.subTest(result=response), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(worker, "worker_schema_version", return_value=0), \
+                    patch.object(worker, "worker_capacity", return_value={}), \
+                    patch.object(worker, "run_image_preparation", return_value=False), \
+                    patch.object(worker, "request", side_effect=[job,response]) as request, \
+                    patch.object(worker, "run_claimed_task", side_effect=execute):
+                worker.run_task("", Path(tmp), 0)
+                self.assertEqual(len(started), expected)
+                self.assertIsNone(sspks_core.EXECUTION_PERMIT.get())
+                self.assertEqual(request.call_count, 2 if negotiated else 1)
+                if negotiated:
+                    self.assertEqual(request.call_args.args[1], f"/{identifier}/execution-permit")
+
+    def test_execution_reserve_never_weakens_the_worker_or_platform_memory_floor(self):
+        for local, policy in ((1024, 2048), (2048, 1024), (0, 2048)):
+            with patch.dict(os.environ, SPK_WORKER_MIN_AVAILABLE_MEMORY_BYTES=str(local)), \
+                    patch.object(sspks_workspace, "available_memory_bytes", return_value=2047) as measured:
+                with self.assertRaises(worker.PreflightFailure) as stopped:
+                    sspks_workspace.check_memory_capacity(policy)
+                self.assertEqual(stopped.exception.check["minimumAvailableMemoryBytes"], 2048)
+                measured.return_value = 2048
+                self.assertEqual(sspks_workspace.check_memory_capacity(policy)["availableMemoryBytes"],2048)
+
+    def test_final_capacity_check_never_grants_or_runs_a_low_resource_attempt(self):
+        for status, cause in (("DISK_LOW", "disk-full"), ("MEMORY_LOW", "memory-full")):
+            failure = worker.PreflightFailure(status, "low")
+            with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "request") as request, \
+                    patch.object(worker, "check_workspace_capacity", side_effect=failure if status=="DISK_LOW" else None), \
+                    patch.object(worker, "check_memory_capacity", side_effect=failure if status=="MEMORY_LOW" else None) as check:
+                with self.assertRaises(OSError) as stopped:
+                    worker.obtain_execution_permit("", "job", "lease", Path(tmp), 512)
+                if status == "MEMORY_LOW":
+                    check.assert_called_once_with(512 * 1024**2)
+                self.assertEqual(worker.resource_cause(stopped.exception), cause)
+                self.assertEqual(self.attempt(stopped.exception), "resource-exhausted")
+                request.assert_not_called()
+
+    def test_wrapped_local_write_failure_is_never_a_transport_retry(self):
+        error = dependencies.DependencyArchiveError("write failed")
+        error.__cause__ = OSError(errno.ENOSPC, "full")
+        self.assertEqual(self.attempt(error), "resource-exhausted")
+        self.assertEqual(worker.resource_cause(error), "disk-full")
+        error.__cause__ = OSError(errno.EIO, "I/O")
+        self.assertEqual(self.attempt(error), "custom-stage-1")
+
+    def test_container_termination_needs_host_evidence_not_exit_137_or_script_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            error = subprocess.CalledProcessError(1,["build-spk.sh"])
+            stage = "custom-stage-1"
+            (root / "custom-stage-1.log").write_text("[worker-cause] container-oom")
+            marker = root / "stage-1-image-evidence.termination"
+            marker.write_text("container-oom\n")
+            self.assertIsNone(worker.container_termination(error, root, stage))
+            (root / "stage-1-image-evidence").touch()
+            self.assertIsNone(worker.container_termination(subprocess.CalledProcessError(137,[]), root, stage))
+            for cause in ("container-oom","builder-oom","process-timeout"):
+                marker.write_text(cause + "\n")
+                self.assertEqual(worker.container_termination(error, root, stage),cause)
+            marker.write_text("OOMKilled=false\n")
+            self.assertIsNone(worker.container_termination(error, root, stage))
 
     def attempt(self, failure, *, marker=None, second=False):
         def run(task, root, phase, *args, **kwargs):

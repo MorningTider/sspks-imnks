@@ -633,6 +633,27 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         return body.isTextual() ? body.textValue() : "";
     }
 
+    @Override
+    public String publicCommitTitle(String repository, String commit) {
+        if (commit == null || !commit.matches("[a-f0-9]{40}")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        validate(repository, "BRANCH", commit, "");
+        Matcher address = REPOSITORY.matcher(repository.strip());
+        address.matches();
+        JsonNode metadata = fetchPayload(null,
+            JsonNodeType.OBJECT,
+            true,
+            "/repos/{owner}/{repo}/git/commits/{sha}",
+            address.group(1),
+            address.group(2).replaceFirst("[.]git$", ""),
+            commit);
+        if (metadata == null ||
+            !commit.equals(metadata.path("sha").asText()) ||
+            !metadata.path("message").isTextual()) return "";
+        return metadata.path("message").textValue().split("\\R", 2)[0];
+    }
+
     private record TaggedRelease(String owner, String repo, JsonNode data) {}
 
     // prettier-ignore
@@ -668,7 +689,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         }
         String tag = release.path("tag_name").asText();
         if (tag.isBlank()) {
-            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE).atPhase("发行记录缺少标签");
         }
         return new UpstreamCandidateDto("RELEASE",
             tag,
@@ -781,7 +802,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             }
             target = tag.path("object");
         }
-        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE).atPhase("引用指向无效提交或标签链过深");
     }
 
     private void requireRef(String ref) {
@@ -815,64 +836,92 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
             , boolean publicNotes
             , String path
             , Object... variables) {
-        GithubRequests scope = publicNotes ? publicNotesRequests : scope(access);
+        try {
+            return queryGithub(access,expectedType,publicNotes,path,variables);
+        } catch (UpstreamException failure) {
+            throw failure.atPhase(queryPhase(path));
+        }
+    }
+
+    static String queryPhase(String path) {
+        if (path.contains("/assets")) return "GitHub 发行附件";
+        if (path.contains("/releases")) return "GitHub 发行记录";
+        if (path.contains("/git/ref")) return "GitHub 引用解析";
+        if (path.contains("/tags")) return "GitHub 标签查询";
+        if (path.contains("/commits") || path.contains("/compare")) return "GitHub 提交查询";
+        if (path.contains("/contents") || path.contains("/git/trees")) return "GitHub 文件查询";
+        return "GitHub 仓库查询";
+    }
+
+    private JsonNode queryGithub(GitRepositoryAccessDto access,
+        JsonNodeType expectedType,
+        boolean publicNotes,
+        String path,
+        Object... variables) {
+        GithubRequests scope = publicNotes
+            ? publicNotesRequests
+            : scope(access);
         if (publicNotes) scope.check();
         RestClient route = currentClient();
         try {
-            return scope.read(() -> route
-                .get()
-                .uri(path, variables)
-                .headers(headers -> authorize(headers, access))
-                .httpRequest(request -> {
-                    GithubRequests.Cached cached = scope.cached(request.getURI());
-                    if (cached != null) request
-                        .getHeaders()
-                        .setIfNoneMatch(cached.etag());
-                })
-                .exchange((request, response) -> {
-                    URI uri = request.getURI();
-                    byte[] bytes;
-                    InputStream remainder = null;
-                    if (response.getStatusCode().value() == 304) {
-                        GithubRequests.Cached cached = scope.cached(uri);
-                        if (cached == null ||
-                            !cached
-                                .etag()
-                                .equals(request
-                                        .getHeaders()
-                                        .getFirst(HttpHeaders.IF_NONE_MATCH))) {
-                            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
-                        }
-                        bytes = cached.json();
-                    } else {
-                        if (!githubResponseAvailable(response, scope)) return null;
-                        InputStream body = response.getBody();
-                        bytes = body.readNBytes(GithubRequests.MAX_BYTES + 1);
-                        if (bytes.length > GithubRequests.MAX_BYTES) {
-                            if (publicNotes) {
+            return scope.read(() ->
+                route
+                    .get()
+                    .uri(path, variables)
+                    .headers(headers -> authorize(headers, access))
+                    .httpRequest(request -> {
+                        GithubRequests.Cached cached = scope.cached(request.getURI());
+                        if (cached != null) request
+                            .getHeaders()
+                            .setIfNoneMatch(cached.etag());
+                    })
+                    .exchange((request, response) -> {
+                        URI uri = request.getURI();
+                        byte[] bytes;
+                        InputStream remainder = null;
+                        if (response.getStatusCode().value() == 304) {
+                            GithubRequests.Cached cached = scope.cached(uri);
+                            if (cached == null ||
+                                !cached
+                                    .etag()
+                                    .equals(request
+                                            .getHeaders()
+                                            .getFirst(HttpHeaders.IF_NONE_MATCH))) {
                                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
                             }
-                            remainder = body;
+                            bytes = cached.json();
+                        } else {
+                            if (!githubResponseAvailable(response, scope)) return null;
+                            InputStream body = response.getBody();
+                            bytes = body.readNBytes(GithubRequests.MAX_BYTES + 1);
+                            if (bytes.length > GithubRequests.MAX_BYTES) {
+                                if (publicNotes) {
+                                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                                }
+                                remainder = body;
+                            }
                         }
-                    }
-                    JsonNode payload;
-                    try {
-                        payload =
-                            remainder == null
-                                ? json.readTree(bytes)
-                                : json.readTree(new SequenceInputStream(new ByteArrayInputStream(bytes),
-                                          remainder));
-                    } catch (JsonProcessingException failure) {
-                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
-                    }
-                    if (payload == null || payload.getNodeType() != expectedType) {
-                        throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
-                    }
-                    if (response.getStatusCode().value() != 304) {
-                        scope.save(uri, response.getHeaders().getETag(), bytes);
-                    }
-                    return payload;
-                }));
+                        JsonNode payload;
+                        try {
+                            payload =
+                                remainder == null
+                                    ? json.readTree(bytes)
+                                    : json.readTree(new SequenceInputStream(new ByteArrayInputStream(bytes),
+                                              remainder));
+                        } catch (JsonProcessingException failure) {
+                            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                        }
+                        if (payload == null ||
+                            payload.getNodeType() != expectedType) {
+                            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+                        }
+                        if (response.getStatusCode().value() != 304) {
+                            scope.save(uri,
+                                response.getHeaders().getETag(),
+                                bytes);
+                        }
+                        return payload;
+                    }));
         } catch (RestClientException exception) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                 exception);

@@ -2,6 +2,15 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper">
+    <select id="receipts" resultType="com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper$PublicationReceipt">
+        SELECT r.artifact_id,r.sha256,EXISTS(SELECT 1 FROM spk_artifacts a
+            WHERE a.id=r.artifact_id AND a.state='PUBLISHED' AND a.sha256=r.sha256 COLLATE NOCASE) AS active
+        FROM upstream_publication_receipts r WHERE r.run_id=#{runId} AND r.node_id=#{nodeId}
+    </select>
+    <insert id="receipt">
+        INSERT INTO upstream_publication_receipts(run_id,node_id,artifact_id,sha256)
+        VALUES(#{runId},#{nodeId},#{artifact},#{sha256})
+    </insert>
     <sql id="reservationTable">
         <choose>
             <when test="tagRevision > 0">spk_tag_versions</when>

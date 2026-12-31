@@ -2,6 +2,20 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
     "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.build.mapper.BuildTaskMapper">
+    <select id="failureRuns" resultType="com.morningtider.spk.build.mapper.BuildTaskMapper$FailureRun">
+        SELECT r.id, json_extract(r.candidate_json, '$.entry.trigger') AS trigger,
+               r.created_at, json_extract(node.value, '$.completedAt') AS completed_at,
+               (json_extract(r.candidate_json, '$.parentRunId') IS NOT NULL OR
+                EXISTS (SELECT 1 FROM json_each(r.candidate_json, '$.parameters') WHERE key IS NOT NULL)) AS separate_input,
+               (SELECT count(*) FROM json_each(rt.nodes_json) s WHERE json_extract(s.value, '$.state') = 'FAILED') AS failures
+        FROM upstream_workflow_runs r
+        JOIN upstream_workflow_runtime rt ON rt.run_id = r.id
+        CROSS JOIN json_each(rt.nodes_json) node
+        WHERE r.project_id = #{projectId} AND r.state = 'FAILED'
+          AND json_extract(node.value, '$.state') = 'FAILED'
+          AND json_extract(node.value, '$.buildId') = #{id}
+        LIMIT 2
+    </select>
     <delete id="deleteFinished">
         DELETE FROM spk_build_tasks WHERE id = #{id}
           AND state IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'TIMED_OUT', 'OUTPUT_DELETED')
@@ -106,7 +120,14 @@
            OR (state='QUEUED' AND julianday(queued_at) &lt;= julianday(#{cutoff}/1000.0,'unixepoch'))
     </update>
     <sql id="claimable">
-        SELECT t.*, v.application_version, <include refid="replay"/> AS replay, <include refid="taskPlatform"/> AS target_platform FROM spk_build_tasks t
+        SELECT t.*, v.application_version, <include refid="replay"/> AS replay, <include refid="taskPlatform"/> AS target_platform,
+               (SELECT reservation.host_id FROM spk_build_failures f
+                JOIN spk_build_heartbeats h ON h.task_id = f.task_id AND h.lease_id = f.lease_id
+                JOIN spk_build_execution_permits permit ON permit.attempt_id = substr(f.lease_id, -36)
+                JOIN spk_build_reservations reservation ON reservation.attempt_id = permit.attempt_id
+                WHERE f.task_id = t.id AND f.failure_stage = 'resource-exhausted' AND permit.granted_at IS NULL
+               ) AS resource_pressure_host
+        FROM spk_build_tasks t
         LEFT JOIN spk_build_application_versions v ON v.task_id = t.id
         LEFT JOIN spk_build_pipeline_revisions r ON r.id = t.pipeline_revision_id
         WHERE t.state = 'QUEUED' AND <include refid="taskPlatform"/> = #{platform}
@@ -290,6 +311,27 @@
         INSERT INTO spk_build_attempt_claims (attempt_id, task_id, claimed_at, queue_millis)
         VALUES (#{attempt}, #{id}, #{claimedAt}, #{queueMillis})
     </insert>
+    <insert id="reserveExecution">
+        INSERT INTO spk_build_execution_permits(attempt_id) VALUES(#{attempt})
+    </insert>
+    <update id="grantExecution">
+        UPDATE spk_build_execution_permits SET granted_at = #{now}
+        WHERE granted_at IS NULL AND attempt_id = substr(#{lease}, -36)
+          AND EXISTS (
+            SELECT 1 FROM spk_build_tasks t
+            JOIN spk_build_heartbeats h ON h.task_id = t.id AND h.lease_id = t.lease_id
+            JOIN spk_build_attempt_claims c ON c.task_id = t.id AND c.attempt_id = spk_build_execution_permits.attempt_id
+            WHERE t.id = #{id} AND t.state = 'RUNNING' AND t.lease_id = #{lease}
+                AND t.lease_until &gt; #{now} AND h.hard_until &gt; #{now}
+          )
+    </update>
+    <select id="executionPending" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM spk_build_execution_permits p
+            JOIN spk_build_attempt_claims c ON c.attempt_id = p.attempt_id
+            WHERE c.task_id = #{id} AND p.attempt_id = #{attempt} AND p.granted_at IS NULL
+        )
+    </select>
     <insert id="saveAttemptPolicy">
         INSERT INTO spk_attempt_policy(attempt_id, worker_name, policy_revision, build_seconds, hard_until, git_policy)
         VALUES (#{attempt}, #{worker}, #{revision}, #{seconds}, #{hardUntil}, #{git})

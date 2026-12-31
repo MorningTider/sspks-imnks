@@ -14,6 +14,7 @@ import { formatDateTime } from "../utils/dateTime";
 import { formatFileSize } from "../utils/packageFile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 
+import DependencyVerificationHistory from "./DependencyVerificationHistory.vue";
 import DependencyTimeoutDialog from "./DependencyTimeoutDialog.vue";
 import DependencyCatalogDialog from "./DependencyCatalogDialog.vue";
 import NetworkCatalogDialog from "./NetworkCatalogDialog.vue";
@@ -215,15 +216,38 @@ const sharedOrigin = computed(() =>
             entry.origin === ecosystem.value?.origin,
     ),
 );
+const activityWorker = ref("");
+const observedWorkers = computed(() =>
+    [
+        ...new Set(
+            (current.value?.activity ?? []).flatMap((item) =>
+                item.workerName ? [item.workerName] : [],
+            ),
+        ),
+    ].sort(),
+);
+watch(observedWorkers, (names) => {
+    if (activityWorker.value && !names.includes(activityWorker.value))
+        activityWorker.value = "";
+});
 const recent = computed(() => {
     // Worker 上报实际采用的代理，继承策略可能已解析成直连或一个具体别名。
     const seen = new Set<string>();
-    const rows: { reportedAt: number; transfer: DependencyTransfer }[] = [];
+    const rows: {
+        reportedAt: number;
+        workerName?: string | null;
+        transfer: DependencyTransfer;
+    }[] = [];
     for (const report of current.value?.activity ?? []) {
+        if (activityWorker.value && report.workerName !== activityWorker.value)
+            continue;
         for (const transfer of report.transfers ?? []) {
             if (transfer.origin !== ecosystem.value?.origin) continue;
+            if (transfer.ecosystem && transfer.ecosystem !== active.value)
+                continue;
             if (
                 sharedOrigin.value &&
+                !transfer.ecosystem &&
                 transfer.source !== "@official" &&
                 !choices.value.some((row) => row.id === transfer.source)
             )
@@ -231,7 +255,11 @@ const recent = computed(() => {
             const key = transfer.source + "/" + transfer.proxy;
             if (seen.has(key)) continue;
             seen.add(key);
-            rows.push({ reportedAt: report.reportedAt, transfer });
+            rows.push({
+                reportedAt: report.reportedAt,
+                workerName: report.workerName,
+                transfer,
+            });
         }
     }
     return rows;
@@ -568,10 +596,43 @@ onMounted(() => sync());
                     >
                 </p>
             </section>
+            <DependencyVerificationHistory
+                v-if="ecosystem && current"
+                :directory="current"
+                :ecosystem="active"
+                :routes="inheritNuget ? routesFor('nuget') : routes"
+                :disabled="
+                    checking ||
+                    !!selectedIssue ||
+                    conflicted ||
+                    (inheritNuget && !!validation)
+                "
+                :refresh="checking || timeoutNotice"
+            />
             <section v-if="ecosystem && !metadata" class="report">
                 <h3>Worker 实际下载 · {{ ecosystem.label }}</h3>
-                <p v-if="sharedOrigin" class="muted">
-                    多个依赖类型共用此域名。自定义源按来源标识显示，官方源统计可能包含其他类型的请求。
+                <label v-if="observedWorkers.length">
+                    筛选执行实例
+                    <select v-model="activityWorker">
+                        <option value="">全部实例</option>
+                        <option
+                            v-for="name in observedWorkers"
+                            :key="name"
+                            :value="name"
+                        >
+                            {{ name }}
+                        </option>
+                    </select>
+                </label>
+                <p
+                    v-if="
+                        sharedOrigin &&
+                        recent.some((row) => !row.transfer.ecosystem)
+                    "
+                    class="muted"
+                >
+                    旧版 Worker
+                    按域名汇总，官方源统计可能包含其他类型的请求。新版按元数据和包文件分别统计。
                 </p>
                 <p v-if="!recent.length">
                     暂无该生态的 Worker 下载记录。旧版 Worker 可能没有上报统计。
@@ -586,6 +647,7 @@ onMounted(() => sync());
                             <thead>
                                 <tr>
                                     <th>来源与代理</th>
+                                    <th>执行实例</th>
                                     <th>上报时间（北京）</th>
                                     <th>成功率（成功/请求）</th>
                                     <th>临时失败</th>
@@ -595,7 +657,11 @@ onMounted(() => sync());
                             </thead>
                             <tbody>
                                 <tr
-                                    v-for="{ transfer, reportedAt } in recent"
+                                    v-for="{
+                                        transfer,
+                                        reportedAt,
+                                        workerName,
+                                    } in recent"
                                     :key="
                                         transfer.source + '/' + transfer.proxy
                                     "
@@ -603,6 +669,7 @@ onMounted(() => sync());
                                     <th scope="row">
                                         {{ routeLabel(transfer) }}
                                     </th>
+                                    <td>{{ workerName || "未记录" }}</td>
                                     <td>{{ formatDateTime(reportedAt) }}</td>
                                     <td>{{ successRate(transfer) }}</td>
                                     <td>{{ transfer.transient ?? "—" }}</td>

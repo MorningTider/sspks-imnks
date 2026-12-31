@@ -48,28 +48,53 @@
     <select id="batch" resultType="com.morningtider.spk.channel.entity.ReleaseSubscriptionDo">
         <include refid="pins"/> WHERE g.batch_id=#{id} AND s.paused=0 ORDER BY s.device_id
     </select>
-    <select id="failingBatches" resultType="string">
-        SELECT g.batch_id FROM spk_release_guards g
-        JOIN spk_release_subscriptions s USING(device_id,package_id)
-        JOIN spk_devices d ON d.id=s.device_id
-        JOIN spk_artifacts a ON a.id=s.artifact_id
-        WHERE g.batch_id IS NOT NULL AND g.policy!='OFF' AND s.paused=0
-        AND (
-            EXISTS(SELECT 1 FROM spk_acceptance_tasks t
-                WHERE t.device_id=s.device_id AND t.artifact_id=s.artifact_id AND t.sha256=s.sha256
-                  AND t.state IN ('FAILED','REVIEW') AND t.created_at >= g.started_at
-                  AND t.completed_at BETWEEN g.started_at AND #{now})
-            OR (d.enabled=1 AND d.error IS NULL AND d.last_sync_at > g.started_at
-                AND d.last_sync_at BETWEEN #{now}-300000 AND #{now}
-                AND json_extract(d.snapshot_json,'$.model')=s.model
-                AND json_extract(d.snapshot_json,'$.architecture')=s.architecture
-                AND EXISTS(SELECT 1 FROM json_each(d.snapshot_json,'$.packages') p
-                    WHERE json_extract(p.value,'$.packageId')=s.package_id
-                      AND json_extract(p.value,'$.version')=a.version
-                      AND json_extract(p.value,'$.status')='STOPPED'))
+    <!-- 一台设备只产生一种观察结果。先看同一制品的实机异常，再看分配后的完整快照。 -->
+    <sql id="guardObservations">
+        WITH snapshots AS (
+            SELECT s.device_id,g.batch_id,g.started_at,g.failure_threshold,
+                CASE WHEN EXISTS(SELECT 1 FROM spk_acceptance_tasks t
+                    WHERE t.device_id=s.device_id AND t.artifact_id=s.artifact_id AND t.sha256=s.sha256
+                      AND t.state IN ('FAILED','REVIEW') AND t.created_at &gt;= g.started_at
+                      AND t.completed_at BETWEEN g.started_at AND #{now}) THEN 'ACCEPTANCE_FAILED'
+                    WHEN d.enabled!=1 OR d.error IS NOT NULL OR d.last_sync_at IS NULL
+                        OR d.last_sync_at &lt;= g.started_at OR d.last_sync_at NOT BETWEEN #{now}-300000 AND #{now}
+                        OR json_extract(d.snapshot_json,'$.model') IS NOT s.model
+                        OR json_extract(d.snapshot_json,'$.architecture') IS NOT s.architecture
+                    THEN 'STALE' END AS result,
+                (SELECT MAX(CASE WHEN json_extract(p.value,'$.version') IS NOT a.version THEN 0
+                        WHEN json_extract(p.value,'$.status')='STOPPED' THEN 3
+                        WHEN json_extract(p.value,'$.status')='RUNNING' THEN 2 ELSE 1 END)
+                    FROM json_each(d.snapshot_json,'$.packages') p
+                    WHERE json_extract(p.value,'$.packageId')=s.package_id) AS observed_status
+            FROM spk_release_guards g
+            JOIN spk_release_subscriptions s USING(device_id,package_id)
+            JOIN spk_devices d ON d.id=s.device_id
+            JOIN spk_artifacts a ON a.id=s.artifact_id
+            WHERE g.batch_id IS NOT NULL AND g.policy!='OFF' AND s.paused=0
+            <if test="_parameter.containsKey('packageId')">AND s.package_id=#{packageId}</if>
+        ), observed AS (
+            SELECT device_id,batch_id,started_at,failure_threshold,
+                CASE WHEN result IS NOT NULL THEN result
+                    WHEN observed_status IS NULL THEN 'MISSING'
+                    WHEN observed_status=0 THEN 'OTHER_VERSION'
+                    WHEN observed_status=3 THEN 'STOPPED'
+                    WHEN observed_status=2 THEN 'RUNNING'
+                    ELSE 'UNKNOWN' END AS feedback
+            FROM snapshots
+        ), totals AS (
+            SELECT batch_id,COUNT(*) AS members,MIN(started_at) AS started,MAX(failure_threshold) AS configured,
+                SUM(feedback IN ('ACCEPTANCE_FAILED','STOPPED')) AS failed,
+                SUM(feedback NOT IN ('ACCEPTANCE_FAILED','STOPPED','RUNNING')) AS missing
+            FROM observed GROUP BY batch_id
         )
-        GROUP BY g.batch_id HAVING COUNT(DISTINCT s.device_id) >= MAX(g.failure_threshold)
-        ORDER BY MIN(g.started_at),g.batch_id
+    </sql>
+    <select id="failingBatches" resultType="string">
+        <include refid="guardObservations"/>
+        SELECT batch_id FROM totals WHERE failed &gt;= MIN(members,configured) ORDER BY started,batch_id
+    </select>
+    <select id="feedback" resultType="com.morningtider.spk.channel.entity.GuardFeedbackDo">
+        <include refid="guardObservations"/>
+        SELECT device_id,feedback,members,failed,missing FROM observed JOIN totals USING(batch_id)
     </select>
     <delete id="revoke">
         DELETE FROM spk_release_subscriptions WHERE device_id=#{deviceId} AND package_id=#{packageId}

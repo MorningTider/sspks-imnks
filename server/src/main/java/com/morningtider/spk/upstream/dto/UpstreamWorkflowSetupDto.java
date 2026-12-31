@@ -14,7 +14,33 @@ public record UpstreamWorkflowSetupDto(String commitSha,
     Release release,
     Integer minute,
     DsmTarget.Profile target,
-    ApprovalMode approvalMode) {
+    ApprovalMode approvalMode,
+    Reuse reuse) {
+    /** 兼容旧的接入请求。 */
+    public UpstreamWorkflowSetupDto(String commitSha,
+        BuildPipelineDto recipe,
+        BuildPipelineDto fallback,
+        boolean startNow,
+        String expectedRevision,
+        Release release,
+        Integer minute,
+        DsmTarget.Profile target,
+        ApprovalMode approvalMode) {
+        this(commitSha,
+            recipe,
+            fallback,
+            startNow,
+            expectedRevision,
+            release,
+            minute,
+            target,
+            approvalMode,
+            null);
+    }
+
+    /** 完整配方使用授权标识，目标重新指定套件信息。 */
+    public record Reuse(String grantId, String packageInfo) {}
+
     /** 旧客户端省略此字段时沿用原自动审批方式。 */
     public enum ApprovalMode {
         AUTO,

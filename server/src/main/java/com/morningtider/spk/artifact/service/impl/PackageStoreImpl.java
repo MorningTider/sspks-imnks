@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.morningtider.spk.artifact.component.PublicationTargets;
 import com.morningtider.spk.artifact.component.SpkAcceptanceRelease;
 import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
+import com.morningtider.spk.artifact.component.SpkReleaseEvidence;
 import com.morningtider.spk.artifact.component.SpkUpgradeRelease;
 import com.morningtider.spk.artifact.dto.PreparedSpk;
 import com.morningtider.spk.artifact.dto.PublicationTargetDto;
@@ -106,6 +107,10 @@ public class PackageStoreImpl implements PackageStore {
     @Lazy
     @Resource
     private SpkAcceptanceRelease acceptanceRelease;
+
+    @Lazy
+    @Resource
+    private SpkReleaseEvidence releaseEvidence;
 
     @Resource
     @Lazy
@@ -1141,6 +1146,7 @@ public class PackageStoreImpl implements PackageStore {
         if (previous.equals(state)) {
             return;
         }
+        if ("PUBLISHED".equals(state)) releaseEvidence.require(artifact, runId);
         if ("ARCHIVED".equals(previous) &&
             artifactMapper.recoverable(id, archiveRecoveryCutoff()) != 1) {
             throw new ArtifactException(ArtifactErrorCode.SPK_RESTORE_EXPIRED);

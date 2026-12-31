@@ -67,7 +67,17 @@ sequenceDiagram
 
 ## 从本次运行生成更新日志
 
-在「流水线编排 → 生成 SPK」选择[更新日志生成方式](../platform/publishing.md)。GitLab 从匹配本次标签的公开发行记录读取 `description`，Gitee 和 Forgejo 读取 `body`。平台匿名查询登记的来源，并复核标签仍指向本次提交。不会为读取说明而下载附件。正文缺失、标签漂移或查询失败时使用本次上游名称和标签。只有选用 AI 模式且取得有效公开正文时才请求摘要。通用 Git、工作区和使用 Git 凭证的项目使用套件名称和版本。
+在「流水线编排 → 生成 SPK」选择[更新日志生成方式](../platform/publishing.md#群晖更新日志)。平台按本次运行快照中的仓库和提交 SHA 读取标题，不跟随分支最新提交。
+
+选择「使用本次提交标题（含私有仓库）」（`COMMIT`）后，平台跳过 Release 查询，直接读取锁定提交的信息首行。可使用项目为该仓库绑定的 Git 凭证。**标题会随 SPK 公开，且不会发送给 AI。** 如果无法读取标题，平台使用套件名称和实际打包版本。
+
+「自动提取公开发行说明或提交标题」（`UPSTREAM`）与两种 AI 模式（`AI`、`AI_CUSTOM`）按以下顺序处理公开的 GitHub、GitLab、Gitee 和 Forgejo 仓库。
+
+1. 标签构建优先读取对应 Release 的公开正文。GitLab 使用 `description`，Gitee 和 Forgejo 使用 `body`。这三个来源沿用匿名查询并复核标签仍指向本次提交。平台无需下载发行附件。
+2. 分支构建直接尝试读取本次提交标题。标签构建在正文缺失、标签漂移或发行查询失败时也尝试读取锁定提交的标题。只有两种 AI 模式会将取得的公开正文或公开标题发给 AI 生成摘要。
+3. 仍未取得内容时，标签构建使用上游名称和标签，分支构建使用分支和短提交号。
+
+这三种模式对通用 Git、工作区和绑定 Git 凭证的项目继续使用套件名称和实际打包版本，不读取私有提交标题，也不将私有内容发送给 AI。
 
 ## 批量初始化与开发定位
 
@@ -78,4 +88,5 @@ sequenceDiagram
 | GET、PUT `/api/admin/upstream/forges` | [目录服务](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/GitForgeCatalogImpl.java)只允许在授权来源内切换协议，保存时检查 revision |
 | 保存、预览、定时检测 | [项目服务](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/UpstreamProjectServiceImpl.java)协调 Git 引用、凭证和检测快照 |
 | 新增协议 | [API 路径](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/GitForge.java)、[发行选择](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/ForgeReleases.java)、[版本比较](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/GitVersions.java)、[附件边界](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/ForgeAssets.java) |
+| 组包日志 | [锁定提交与回退顺序](../../server/src/main/java/com/morningtider/spk/upstream/service/impl/WorkflowChangelogs.java)、[模式回归](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/WorkflowChangelogsTest.java)、[本机 HTTPS Git 测试](../../server/src/test/java/com/morningtider/spk/gittransfer/WorkflowFileTest.java) |
 | 回归测试 | [固定发行响应](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/ForgeReleasesTest.java)、[批量清单](../../deploy/tests/test_monitors.py)、[管理端交互](../../web/tests/upstreamMonitors.test.mjs) |

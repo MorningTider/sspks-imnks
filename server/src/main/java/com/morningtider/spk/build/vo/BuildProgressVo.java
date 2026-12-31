@@ -1,6 +1,7 @@
 package com.morningtider.spk.build.vo;
 
 import com.morningtider.spk.build.dto.BuildClaimTimingDto;
+import com.morningtider.spk.build.dto.BuildRecoveryDto;
 import com.morningtider.spk.build.dto.BuildTestReportDto;
 
 /**
@@ -12,4 +13,5 @@ public record BuildProgressVo(BuildTaskVo task,
     String logTail,
     BuildClaimTimingDto claim,
     BuildTestReportDto projectTests,
-    String failureReason) {}
+    String failureReason,
+    BuildRecoveryDto recovery) {}

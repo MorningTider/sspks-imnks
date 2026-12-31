@@ -26,6 +26,23 @@ TWO = "wi-" + "b" * 20
 
 
 class ManagedPoolTest(unittest.TestCase):
+    def test_release_digest_covers_file_bytes_and_ignores_unlisted_files(self):
+        with patch.object(pool, "INSTALL_DIR", self.root):
+            (self.root / "revision").write_text("a" * 40 + "\n")
+            self.assertEqual(pool.installed_revision(), "a" * 40)
+            self.assertIsNone(pool.installed_manifest())
+            (self.root / "runtime.list").write_text("sample.py\n")
+            (self.root / "sample.py").write_text("1")
+            first = pool.installed_manifest()
+            self.assertRegex(first, "^[a-f0-9]{64}$")
+            (self.root / "unrelated").write_text("ignored")
+            self.assertEqual(first, pool.installed_manifest())
+            (self.root / "sample.py").write_text("2")
+            self.assertNotEqual(first, pool.installed_manifest())
+            (self.root / "runtime.list").write_text("../file.py\n")
+            self.assertIsNone(pool.installed_manifest())
+
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

@@ -129,4 +129,13 @@
         <include refid="rows"/> SELECT * FROM history <include refid="filter"/>
         ORDER BY <if test="entry != null">coalesce(scheduled_at, checked_at) DESC,</if> checked_at DESC, id LIMIT #{limit} OFFSET #{offset}
     </select>
+    <insert id="track">
+        INSERT INTO upstream_schedule_inputs(check_id,revision,attempt) VALUES(#{id},#{revision},#{attempt})
+    </insert>
+    <select id="interrupted" resultType="com.morningtider.spk.upstream.mapper.UpstreamWorkflowScheduleCheckMapper$Pending">
+        SELECT c.id AS check_id,c.project_id,i.attempt+1 AS attempt,i.revision
+        FROM upstream_workflow_schedule_checks c JOIN upstream_schedule_inputs i ON i.check_id=c.id
+        WHERE c.outcome='CHECKING' AND c.checked_at &lt; #{cutoff}
+        ORDER BY c.checked_at,c.id LIMIT 16
+    </select>
 </mapper>

@@ -64,7 +64,13 @@ export function onboardingReview(
                 .filter(Boolean),
         ),
     );
-    if (stacks.size > 1)
+    if (recipe?.nodeEntry && !recipe.dependency)
+        issues.push(
+            "检测到 Node.js 独立入口 " +
+                recipe.nodeEntry +
+                "。请核实 DSM 启动环境能直接运行 node，或填写套件内的 Node.js 路径并重新分析。",
+        );
+    if (stacks.size > 1 && !recipe?.web)
         issues.push(
             "发现多种技术栈（" +
                 [...stacks].join("、") +

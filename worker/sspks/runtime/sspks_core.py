@@ -67,6 +67,7 @@ GIT_TRANSIENT_ERROR = re.compile(
     re.IGNORECASE,
 )
 ATTEMPT_DEADLINE = ContextVar("attempt_deadline", default=None)
+EXECUTION_PERMIT = ContextVar("execution_permit", default=None)
 BUILD_CANCELLED = ContextVar("build_cancelled", default=None)
 BUILD_TRANSCRIPT = ContextVar("build_transcript", default=None)
 LIVE_PROGRESS = ContextVar("live_progress", default=None)
@@ -105,6 +106,16 @@ class BuildLeaseRevoked(Exception):
 
 class DependencyArchiveError(ValueError):
     """The requested dependency archive cannot be mounted safely."""
+
+
+def require_execution_permit():
+    """Obtain the negotiated, single-use server fence before the first project command."""
+    require_active_attempt()
+    grant = EXECUTION_PERMIT.get()
+    if grant is not None:
+        grant()
+        EXECUTION_PERMIT.set(None)
+        require_active_attempt()
 
 
 def require_active_attempt():

@@ -1,4 +1,5 @@
 import { request } from "./request";
+import type { NetworkCheck } from "./automation";
 
 export type PlatformSample = {
     sampledAt: string;
@@ -27,7 +28,9 @@ export type PlatformSample = {
 };
 
 export function readPlatformMonitor() {
-    return request<{ intervalSeconds: number; samples: PlatformSample[] }>(
-        "/api/admin/platform/monitor",
-    );
+    return request<{
+        intervalSeconds: number;
+        samples: PlatformSample[];
+        proxyChecks?: NetworkCheck[];
+    }>("/api/admin/platform/monitor");
 }

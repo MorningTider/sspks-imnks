@@ -73,7 +73,9 @@ public interface DependencySourcesMapper {
     int bindCatalog(@Param("digest") String digest);
 
     /** 一次构建回传的各出口汇总。 */
-    record ActivityRow(long reportedAt, String samplesJson) {}
+    record ActivityRow(long reportedAt,
+        String samplesJson,
+        String workerName) {}
 
     /** 读取最近的下载统计。 */
     List<ActivityRow> activity();

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import RecipeGrants from "./RecipeGrants.vue";
+import type { RecipeReuse } from "../api/recipeGrants";
 import { readAutomation, type Environment } from "../api/automation";
 import {
     resolveToolchain,
@@ -15,6 +17,7 @@ import {
 } from "../api/buildTasks";
 import {
     readWorkflow,
+    workflowDiscovery,
     initializeWorkflow,
     type ReleaseSetup,
 } from "../api/upstreamWorkflow";
@@ -35,6 +38,7 @@ import {
     analyzeCandidate,
     type RecipeCandidate,
 } from "../utils/recipeCandidates";
+import { webStage } from "../utils/sourcePlans";
 import { chooseRecipe, recoveryPlan } from "../utils/recipeSelection";
 import {
     composeService,
@@ -73,6 +77,78 @@ const emit = defineEmits<{
 const open = ref(true);
 let disposed = false;
 const busy = ref(false);
+const pending = ref("");
+const discovering = ref(false);
+let continueQuick = false;
+const lastAttempt = ref("");
+const backgroundEnabled = ref(false);
+let poll: ReturnType<typeof setTimeout> | undefined;
+
+function stopPolling() {
+    clearTimeout(poll);
+    pending.value = "";
+    discovering.value = false;
+    continueQuick = false;
+}
+
+function followReceipt(id: string) {
+    pending.value = id;
+    clearTimeout(poll);
+    if (!disposed && open.value) poll = setTimeout(checkOnboarding, 2000);
+}
+
+async function checkOnboarding() {
+    const expected = pending.value;
+    if (!expected || disposed || !open.value) return;
+    clearTimeout(poll);
+    try {
+        if (discovering.value) {
+            const progress = await workflowDiscovery(props.project.id);
+            if (disposed || !open.value || expected !== pending.value) return;
+            if (!progress || progress.id !== expected)
+                throw new Error("后台识别记录已更新，请重新打开接入设置。");
+            if (progress.state === "PENDING") {
+                followReceipt(expected);
+                return;
+            }
+            if (progress.state !== "READY" || !progress.commitSha)
+                throw new Error(
+                    progress.message || "后台识别未成功，请重新检查。",
+                );
+            const quick = continueQuick && progress.mode === props.mode;
+            stopPolling();
+            await load(quick, progress.commitSha);
+            return;
+        }
+        const status = await readWorkflow(props.project.id);
+        if (disposed || !open.value || expected !== pending.value) return;
+        if (!status || status.onboarding?.id !== expected)
+            throw new Error("后台接入记录已更新，请重新打开接入设置。");
+        if (status.onboarding.state === "PENDING") {
+            followReceipt(expected);
+            return;
+        }
+        if (status.onboarding.state === "FAILED")
+            throw new Error(
+                status.onboarding.message ||
+                    "后台接入未成功，请重新检查当前提交。",
+            );
+        if (!status.scheduled || !status.revision || status.monitorOnly)
+            throw new Error("项目流水线已发生变化，请重新检查当前配置。");
+        stopPolling();
+        const mode = status.steps?.find((step) => step.kind === "APPROVAL")
+            ?.settings?.approval?.mode;
+        emit("saved", mode ? mode === "MANUAL" : manualApproval.value);
+    } catch (failure) {
+        if (expected !== pending.value || disposed || !open.value) return;
+        stopPolling();
+        error.value =
+            failure instanceof Error
+                ? failure.message
+                : "接入状态查询失败，请重新检查。";
+    }
+}
+
 const error = ref("");
 const executable = ref("");
 const parameters = ref("");
@@ -124,6 +200,7 @@ const needsConfirmation = computed(
 const reason = ref("");
 const alternatives = ref<RecipeCandidate[]>([]);
 const matched = ref<ToolchainResolution>();
+const webMatch = ref<ToolchainResolution>();
 const matchError = ref("");
 const presets = ref<Environment[]>([]);
 const localEnvironment = ref<Environment>();
@@ -200,6 +277,7 @@ function clearEnvironment() {
     resolving.value = false;
     preset.value = "";
     matched.value = undefined;
+    webMatch.value = undefined;
     matchError.value = "";
     fallback.value = "";
     localEnvironment.value = undefined;
@@ -272,13 +350,23 @@ async function selectEnvironment(recipe: RecipeCandidate) {
         ) {
             throw new Error("工具链与执行器或镜像摘要不一致。");
         }
+        if (recipe.web) {
+            const web = await resolveToolchain(
+                recipe.web.template,
+                targetPlatform.value,
+                recipe.web.tools ?? [],
+            );
+            if (current !== resolutionId) return;
+            webStage(recipe.web, web, targetPlatform.value);
+            webMatch.value = web;
+        }
         matched.value = match;
         selectMatched();
     } catch (e) {
         if (current !== resolutionId) return;
         matchError.value =
             e instanceof Error ? e.message : "未找到符合要求的构建环境。";
-        if (!managedTool(recipe.template)) pinImage();
+        if (!managedTool(recipe.template) && !recipe.web) pinImage();
     } finally {
         if (current === resolutionId) resolving.value = false;
     }
@@ -331,12 +419,14 @@ async function chooseTemplate(event: Event) {
 }
 watch(open, (value) => {
     if (!value) {
+        stopPolling();
         clearEnvironment();
         emit("close");
     }
 });
 onBeforeUnmount(() => {
     disposed = true;
+    stopPolling();
     clearEnvironment();
 });
 function resetRecipe() {
@@ -361,8 +451,10 @@ watch(
     { deep: true },
 );
 
-async function load(quick = false) {
-    if (busy.value) return;
+async function load(quick = false, discoveredCommit = "", retry = false) {
+    if (busy.value || pending.value) return;
+    lastAttempt.value = "";
+    backgroundEnabled.value = false;
     resetRecipe();
     busy.value = true;
     blocked.value = false;
@@ -377,8 +469,19 @@ async function load(quick = false) {
         const { id, source, releaseAssetSuffix } = props.project;
         const workflow = await readWorkflow(id);
         if (!workflow) throw new Error("无法读取项目流水线。");
+        if (workflow.onboarding?.state === "PENDING") {
+            manualApproval.value = !!workflow.monitorOnly;
+            followReceipt(workflow.onboarding.id);
+            return;
+        }
+        if (workflow.onboarding?.state === "FAILED") {
+            lastAttempt.value =
+                workflow.onboarding.message || "配置未启用，请复核配方。";
+            quick = false;
+        }
         if (workflow.revision && !workflow.monitorOnly) {
             blocked.value = true;
+            backgroundEnabled.value = workflow.onboarding?.state === "ENABLED";
             return;
         }
         manualApproval.value = !!workflow.monitorOnly;
@@ -406,7 +509,38 @@ async function load(quick = false) {
             throw new Error(
                 "获取成品 SPK 需要以正式 Release 为版本来源，请编辑项目或编排流水线。",
             );
-        const candidate = await latestBuildCandidate(id, true);
+        const detection = workflow.discovery;
+        if (detection && !discoveredCommit) {
+            if (detection.state === "PENDING" && detection.id) {
+                discovering.value = true;
+                followReceipt(detection.id);
+                return;
+            }
+            if (!retry && !quick && detection.state === "FAILED")
+                throw new Error(
+                    detection.message || "上次识别未完成，请重新检测版本。",
+                );
+            if (
+                !retry &&
+                !quick &&
+                detection.state === "READY" &&
+                detection.commitSha &&
+                detection.mode === props.mode
+            ) {
+                discoveredCommit = detection.commitSha;
+            } else {
+                const task = await workflowDiscovery(id, props.mode);
+                if (!task?.id || task.state !== "PENDING")
+                    throw new Error("后台识别未受理，请稍后重试。");
+                discovering.value = true;
+                continueQuick = quick;
+                followReceipt(task.id);
+                return;
+            }
+        }
+        const candidate = await latestBuildCandidate(id, !discoveredCommit);
+        if (discoveredCommit && candidate?.commitSha !== discoveredCommit)
+            throw new Error("识别后当前版本发生变化，请重新检测。");
         if (!candidate?.commitSha)
             throw new Error("未发现符合项目条件的上游版本。");
         if (
@@ -441,7 +575,11 @@ async function load(quick = false) {
         busy.value = false;
     }
     if (commit.value && !releaseMode.value)
-        await analyze(quick && !expectedRevision.value);
+        await analyze(
+            quick && !expectedRevision.value,
+            undefined,
+            !!discoveredCommit,
+        );
 }
 
 function switchSource() {
@@ -451,7 +589,11 @@ function switchSource() {
     releaseMode.value = true;
 }
 
-async function analyze(quick = false, chosen?: RecipeCandidate) {
+async function analyze(
+    quick = false,
+    chosen?: RecipeCandidate,
+    stored = false,
+) {
     if (
         busy.value ||
         !commit.value ||
@@ -511,11 +653,11 @@ async function analyze(quick = false, chosen?: RecipeCandidate) {
             }
             architecture.value = target.architecture;
         }
-        const result = await analyzeCandidate(
-            props.project.id,
-            commit.value,
-            input,
-        );
+        const result = await analyzeCandidate(props.project.id, commit.value, {
+            ...input,
+            sourcePlans: true,
+            stored,
+        });
         analyzedSource.value = result.layout;
         const nodes = result.nodes.filter(
             (entry) =>
@@ -748,6 +890,11 @@ function draft(name: string, override?: string): PipelineDraft {
     };
     for (const [key] of stageLimits) main[key] = env[key] ?? null;
     const stages = [main];
+    if (selected.web) {
+        const frontend = webStage(selected.web, webMatch.value, platform);
+        main.inputSteps = ["web"];
+        stages.unshift(frontend);
+    }
     let serviceScript = "";
     if (selected.compose) {
         stages.push({
@@ -779,16 +926,31 @@ function draft(name: string, override?: string): PipelineDraft {
         packageStep: stages[stages.length - 1].stepKey,
         stages,
         packageInfo: info.value,
-        serviceScript,
+        serviceScript:
+            selected.nodeEntry && start.value === selected.launch
+                ? serviceScript.replace(
+                      "#!/bin/sh\n",
+                      "#!/bin/sh\n# sspks-node=" + selected.nodeEntry + "\n",
+                  )
+                : serviceScript,
         ...(!selected.compose && {
             upgradePolicy: nativeUpgradePolicy(dataDirectory.value),
             cleanupAfterUpgrade: false,
         }),
     };
 }
-async function initialize(release?: ReleaseSetup) {
+function applyRecipe(reuse: RecipeReuse, automatic = false) {
+    return initialize(undefined, reuse, automatic);
+}
+
+async function initialize(
+    release?: ReleaseSetup,
+    reuse?: RecipeReuse,
+    automatic = false,
+) {
     if (
         disposed ||
+        pending.value ||
         !open.value ||
         busy.value ||
         resolving.value ||
@@ -800,6 +962,7 @@ async function initialize(release?: ReleaseSetup) {
         return;
     if (
         !release &&
+        !reuse &&
         (!item.value ||
             fixedTargetMismatch.value ||
             (needsConfirmation.value && !confirmed.value))
@@ -824,22 +987,34 @@ async function initialize(release?: ReleaseSetup) {
             expectedRevision: expectedRevision.value,
             minute: expectedRevision.value ? undefined : props.minute,
         };
-        const setup = release
-            ? { ...base, release }
-            : {
+        const setup = reuse
+            ? {
                   ...base,
-                  recipe: draft(preset.value),
-                  fallback: recovery.value
-                      ? draft(
-                            recovery.value.environment,
-                            recovery.value.command,
-                        )
-                      : null,
-              };
+                  reuse,
+                  approvalMode: automatic
+                      ? ("AUTO" as const)
+                      : ("MANUAL" as const),
+              }
+            : release
+              ? { ...base, release }
+              : {
+                    ...base,
+                    recipe: draft(preset.value),
+                    fallback: recovery.value
+                        ? draft(
+                              recovery.value.environment,
+                              recovery.value.command,
+                          )
+                        : null,
+                };
         const result = await initializeWorkflow(props.project.id, setup);
+        if (result?.onboarding?.state === "PENDING") {
+            followReceipt(result.onboarding.id);
+            return;
+        }
         if (!result?.scheduled || !result.revision)
             throw new Error("没有收到调度启用结果，请刷新后核对。");
-        emit("saved", manualApproval.value);
+        emit("saved", reuse ? !automatic : manualApproval.value);
     } catch (e) {
         error.value = e instanceof Error ? e.message : "创建失败。";
     } finally {
@@ -854,11 +1029,44 @@ onMounted(() => load(props.quick));
         :title="project.name + (quick ? ' · 自动接入' : ' · 接入设置')"
         :busy="busy"
     >
-        <div class="automation">
+        <div v-if="pending" class="automation" role="status">
+            <p v-if="discovering">
+                服务器正在后台检测版本并识别仓库声明。可以关闭页面，稍后在「接入设置」查看结果。关页后只保存识别结果，待确认的配方不会自动启用。
+            </p>
+            <p v-else>
+                服务器已接收本次配置，正在后台检查并启用流水线。现在可以关闭页面，稍后在项目的「接入设置」查看结果。
+            </p>
+            <button type="button" class="secondary" @click="open = false">
+                关闭，后台继续
+            </button>
+        </div>
+        <div v-else class="automation">
+            <p v-if="lastAttempt" class="error" role="alert">
+                上次后台接入未完成。{{ lastAttempt }}
+            </p>
             <p v-if="busy" role="status">正在处理，请稍候…</p>
+            <p v-if="backgroundEnabled" role="status">
+                上次后台接入已完成。构建、验收和发布结果请查看运行记录。
+            </p>
             <p v-if="blocked" role="status">
                 项目已有流水线，自动接入不会覆盖现有配置。请在编排中调整触发时间和发布步骤。
             </p>
+            <RecipeGrants
+                v-if="blocked || (commit && !releaseMode && mode !== 'release')"
+                :key="[project.id, commit, profileKey].join('/')"
+                :project="project"
+                :commit="commit"
+                :version="tagged ? revisionVersion || version : '1.0-1'"
+                :allow-receive="
+                    !blocked &&
+                    !!commit &&
+                    !targetMissing &&
+                    !releaseMode &&
+                    !project.releaseAssetSuffix
+                "
+                :disabled="busy || resolving"
+                @apply="applyRecipe"
+            />
             <template v-if="!blocked && commit">
                 <p>
                     <code>{{ project.repository }}</code>
@@ -1065,6 +1273,27 @@ onMounted(() => load(props.quick));
                         <p v-if="adapt">
                             新提交会重新分析入口、端口和挂载目标。权限或数据来源变化时停止自动适配。
                         </p>
+                        <section v-if="item.web" class="tool-requirements">
+                            <strong>先构建前端，再嵌入 Go 服务</strong>
+                            <p>
+                                在 {{ item.web.workDirectory }} 用
+                                {{ item.web.template }} 构建
+                                dist，再将只读产物复制到
+                                {{ item.workDirectory }} 下的
+                                {{ item.webOutput }}。目标已存在时停止。
+                            </p>
+                            <p v-if="webMatch">
+                                {{ webMatch.platform }} ·
+                                {{
+                                    Object.entries(webMatch.versions)
+                                        .map(
+                                            ([key, value]) => key + " " + value,
+                                        )
+                                        .join("、")
+                                }}
+                            </p>
+                            <code v-if="webMatch">{{ webMatch.image }}</code>
+                        </section>
                         <p v-if="item.convert">
                             指定的只读文件和持久目录初始内容会随包分发。未指定的相对目录须为空，将转成命名卷。
                         </p>
@@ -1392,10 +1621,10 @@ onMounted(() => load(props.quick));
             <p v-if="error" role="alert" class="error">{{ error }}</p>
             <div v-if="!busy" class="config-row-actions">
                 <button
-                    v-if="error"
+                    v-if="error || (!blocked && commit)"
                     type="button"
                     class="secondary"
-                    @click="load()"
+                    @click="load(false, '', true)"
                 >
                     重新检测版本
                 </button>

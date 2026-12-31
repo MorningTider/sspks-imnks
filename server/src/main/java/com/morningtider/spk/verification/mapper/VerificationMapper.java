@@ -110,4 +110,14 @@ public interface VerificationMapper extends BaseMapper<VerificationReportDo> {
     boolean blocked(@Param("runId") String runId,
         @Param("artifacts") List<String> artifacts,
         @Param("externalOnly") boolean externalOnly);
+
+    /**
+     * 读取与发布复核完全相同的最近一份报告，包含失败和未完成记录。
+     *
+     * @param runId 流水线运行标识
+     * @param artifact 目标制品
+     * @return 最近一次匹配的验收记录
+     */
+    VerificationReportDo releaseReport(@Param("runId") String runId,
+        @Param("artifact") String artifact);
 }

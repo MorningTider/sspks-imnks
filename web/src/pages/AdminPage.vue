@@ -7,6 +7,7 @@ import {
 } from "../utils/adminNavigation";
 import { automationSections } from "../utils/automationSections";
 import { computed, nextTick, ref, onMounted, defineAsyncComponent } from "vue";
+import { frontendRevision } from "../utils/revision";
 import { version as platformVersion } from "../../package.json";
 import { request } from "../api/request";
 import { confirmAdmin } from "../utils/adminConfirmation";
@@ -430,7 +431,12 @@ onMounted(() =>
                 <span class="brand-mark">SPK</span>
                 <strong
                     >套件工作台<small class="platform-version"
-                        >v{{ platformVersion }}</small
+                        >v{{ platformVersion
+                        }}{{
+                            frontendRevision
+                                ? " · " + frontendRevision.slice(0, 8)
+                                : ""
+                        }}</small
                     ></strong
                 >
                 <button

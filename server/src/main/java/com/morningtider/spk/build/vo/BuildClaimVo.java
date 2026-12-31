@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.morningtider.spk.artifact.dto.ManagedAcceptance;
 import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
@@ -35,4 +36,6 @@ public record BuildClaimVo(BuildTaskVo task,
     ExecutionBudget executionBudget,
     ManagedAcceptance managedAcceptance,
     DependencySources dependencySources,
-    BuildEnvironmentPlan environmentPlan) {}
+    BuildEnvironmentPlan environmentPlan,
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT) boolean executionPermit,
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT) int executionReserveMiB) {}

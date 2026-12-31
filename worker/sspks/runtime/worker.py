@@ -32,6 +32,7 @@ from sspks.runtime.sspks_core import (
     ARCHIVE_LOG_NAME,
     BUILDKIT_SCHEMA_VERSION,
     BUILD_CANCELLED,
+    EXECUTION_PERMIT,
     BUILD_TRANSCRIPT,
     BuildLeaseRevoked,
     BuildTranscript,
@@ -50,12 +51,14 @@ from sspks.runtime.sspks_core import (
     read_image_evidence,
     record_build_output,
     require_active_attempt,
+    require_execution_permit,
     run_build_command,
     stage_log_report,
 )
 from sspks.config.registry import installed_hashes
 from sspks.build import sspks_auto_dependencies as dependencies
 from sspks.build import sspks_dependency_routes as dependency_routes
+from sspks.build import sspks_dependency_probe as dependency_probe
 from sspks.build import sspks_project_trial as project_trial
 from sspks.upgrade.sspks_upgrade_contract import UpgradeError, managed_attempt, prepare_finished_upgrade
 from sspks.acceptance.sspks_accept_discovery import remember
@@ -103,6 +106,7 @@ from sspks.runtime.sspks_workspace import (
     PreflightFailure,
     check_build_environment,
     check_memory_capacity,
+    check_workspace_capacity,
     in_worker_workspace,
     minimum_workspace_bytes,
     remove_scoped_containers,
@@ -210,6 +214,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
             raise ValueError("Packaging revision does not match the claimed task")
         deadline = attempt_deadline
         log_stage("prepare-archive")
+        require_execution_permit()
         payload = stage_dependency_directory(workspace, "application", application_archive, environment, deadline)
         metadata = prepare_package_metadata(workspace, pipeline, package_version)
         if pipeline["template"] == "package":
@@ -379,6 +384,7 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         check_pipeline_images([task["image"]], environment, workspace, log_stage, deadline=deadline)
         command.append(str(recipe_digest))
     log_stage("build-spk")
+    require_execution_permit()
     set_build_timeout(environment, deadline)
     try:
         run_build_command(command, environment, lock_fd, log_path)
@@ -551,6 +557,32 @@ def pool_capacity():
             "offlineImages": str(bool(offline_image_root())).lower()}
 
 
+class ExecutionPermitUnavailable(RuntimeError):
+    """Never start a command when the server may have reassigned this attempt."""
+
+
+def obtain_execution_permit(password, identifier, lease, workspace, reserve_mib):
+    # Input preparation may have filled the disk or exhausted memory after the initial preflight.
+    if type(reserve_mib) is not int or not 0 <= reserve_mib <= 65536:
+        raise ValueError("Invalid execution memory reserve")
+    try:
+        check_workspace_capacity(workspace)
+        check_memory_capacity(reserve_mib * 1024**2)
+    except PreflightFailure as error:
+        state = error.check["state"]
+        if state == "DISK_LOW":
+            raise OSError(errno.ENOSPC, "Workspace reserve reached before execution") from None
+        if state == "MEMORY_LOW":
+            raise OSError(errno.ENOMEM, "Memory reserve reached before execution") from None
+        raise ValueError("Cannot recheck execution resources") from None
+    try:
+        allowed = request(password, f"/{identifier}/execution-permit", [f"leaseId={lease}"], timeout=8)
+    except (WorkerApiError, subprocess.SubprocessError, OSError, ValueError):
+        raise ExecutionPermitUnavailable() from None
+    if allowed is not True:
+        raise ExecutionPermitUnavailable()
+
+
 def run_task(password, workspace, lock_fd, active=None):
     """Claim a task only after the filesystem workspace is available."""
     if active and not active():
@@ -563,7 +595,8 @@ def run_task(password, workspace, lock_fd, active=None):
             maintain_builder()
     schema = worker_schema_version()
     extensions, contracts = installed_hashes()
-    capabilities = [f"dependencySourcesSha256={dependency_routes.catalog_hash()}", "httpsGit=true", "heartbeat=true", "managedAcceptance=true",
+    capabilities = [f"dependencySourcesSha256={dependency_routes.catalog_hash()}", "httpsGit=true", "heartbeat=true",
+                    "executionPermit=true", "managedAcceptance=true",
                     f"acceptanceExtensionsSha256={extensions}", f"acceptanceContractsSha256={contracts}"]
     if catalog_available():
         capabilities.append("dependencyCatalog=true")
@@ -577,6 +610,8 @@ def run_task(password, workspace, lock_fd, active=None):
         return
     claim = request(password, "/claim", capabilities)
     if claim is None:
+        if not active or active():
+            dependency_probe.poll(request, password)
         return
 
     task = claim["task"]
@@ -603,7 +638,18 @@ def run_task(password, workspace, lock_fd, active=None):
         def report_phase(phase):
             progress[0] = phase
 
-        run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_phase)
+        grant = None
+        if claim.get("executionPermit") is True:
+            grant = lambda: obtain_execution_permit(password, task["id"], lease, workspace,
+                                                     claim.get("executionReserveMiB", 0))
+        permission = EXECUTION_PERMIT.set(grant)
+        try:
+            run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_phase)
+        finally:
+            EXECUTION_PERMIT.reset(permission)
+    except ExecutionPermitUnavailable:
+        # No finish on an ambiguous response. Only the server knows whether it committed a grant.
+        print("Execution permit unavailable. No project command started.", flush=True)
     except BuildLeaseRevoked:
         finish_cancelled_attempt(password, workspace, task, lease)
     except WorkerApiError as error:
@@ -653,10 +699,43 @@ def execute_attempt(workspace, task, pipeline, package_version, fetch_access, lo
             BUILD_TRANSCRIPT.reset(token)
 
 
+def container_termination(error, workspace, stage):
+    """Only accept the host wrapper's bounded, private record alongside the image evidence."""
+    if not isinstance(error, subprocess.CalledProcessError) or error.returncode != 1:
+        return None
+    step = re.fullmatch(r"custom-stage-([1-9]|1[0-2])", stage)
+    if not step and stage != "build-spk":
+        return None
+    name = f"stage-{step[1]}-image-evidence" if step else "image-evidence"
+    evidence = workspace / name
+    marker = workspace / (name + ".termination")
+    with suppress(OSError):
+        info = marker.lstat()
+        if (marker.is_file() and not marker.is_symlink() and info.st_nlink == 1 and info.st_uid == os.getuid()
+                and info.st_size <= 32 and evidence.is_file() and not evidence.is_symlink()):
+            return {b"container-oom\n": "container-oom", b"builder-oom\n": "builder-oom",
+                    b"process-timeout\n": "process-timeout"}.get(marker.read_bytes())
+    return None
+
+
+def resource_cause(error):
+    if isinstance(error, dependencies.DependencySpaceError):
+        return "disk-full"
+    # A failed destination write is wrapped to prevent a fallback to another registry.
+    if isinstance(error, dependencies.DependencyArchiveError):
+        error = error.__cause__
+    if isinstance(error, OSError):
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            return "disk-full"
+        if error.errno == errno.ENOMEM:
+            return "memory-full"
+    return None
+
+
 def preparation_failure(error, workspace, phases, stage):
     """Trust host-side transfer types and creation evidence, never project output."""
     first = not any(phase.startswith(("custom-stage-", "build-spk:")) for phase in phases[:-1])
-    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT, errno.ENOMEM):
+    if resource_cause(error):
         return "resource-exhausted"
     if isinstance(error, dependencies.DependencyAccessError):
         return "dependency-auth"
@@ -740,9 +819,14 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             stage = "prepare-workspace"
             log_stage(stage)
         original = stage
+        termination = container_termination(error, workspace, stage)
         if task.get("executionBudget") and not verification_rejected:
-            if stage == "fetch-source" and (not source_archive or isinstance(error, SourceIntegrityError)):
+            if resource_cause(error):
+                stage = "resource-exhausted"
+            elif stage == "fetch-source" and (not source_archive or isinstance(error, SourceIntegrityError)):
                 stage = source_failure(error)
+            elif termination in ("container-oom", "builder-oom"):
+                stage = "resource-exhausted"
             elif stage != "claimed":
                 stage = preparation_failure(error, workspace, phases, stage)
         if stage != original:
@@ -751,13 +835,28 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
             with suppress(OSError):
                 (workspace / f"{original}.log").replace(workspace / f"{stage}.log")
         diagnostic = f"Build {task['id']} stage={stage} failed ({type(error).__name__})"
+        # Keep the existing phase protocol. These fixed codes only explain a failure, never authorize replay.
+        cause = termination
         if verification_rejected:
             if isinstance(error, NetworkCatalogError):
+                cause = "network-policy"
                 diagnostic += " - 无法核验本次任务的网络配置，请检查平台与 Worker 的共享目录和授权。"
             elif dependency_sources is not None and isinstance(error, dependency_routes.DependencyArchiveError):
+                cause = "dependency-policy"
                 diagnostic += " - 无法核验依赖源，请检查 Worker 授权清单和代理。"
             else:
+                cause = "acceptance-policy"
                 diagnostic += " - 无法核验平台验收参数，请检查 Worker 基线和审批修订。"
+        elif stage == "resource-exhausted" and not termination:
+            cause = resource_cause(error)
+            if isinstance(error, subprocess.CalledProcessError) and error.returncode == 47:
+                cause = "docker-disk-full"
+        elif isinstance(error, dependencies.DependencyFetchUnavailable) and stage.startswith("custom-stage-"):
+            cause = "dependency-after-command"
+        elif isinstance(error, subprocess.TimeoutExpired):
+            cause = "process-timeout"
+        if cause:
+            diagnostic += f"\n[worker-cause] {cause}"
         if stage in ("assemble-spk", "validate-spk") and type(error) is UpgradeError:
             diagnostic += f" - {error}"
         if stage == "validate-spk" and (reason := spk_validation_diagnostic(error)):

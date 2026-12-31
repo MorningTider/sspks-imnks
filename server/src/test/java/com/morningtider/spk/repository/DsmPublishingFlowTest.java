@@ -55,6 +55,7 @@ import com.morningtider.spk.build.component.BuildLogStream;
 import com.morningtider.spk.build.dto.BuildAutomationDto;
 import com.morningtider.spk.build.dto.BuildClaimDto;
 import com.morningtider.spk.build.dto.BuildLogMetrics;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildTaskDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import com.morningtider.spk.build.exception.BuildException;
@@ -64,9 +65,11 @@ import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
 import com.morningtider.spk.build.scheduling.PythonBuildExecutor;
 import com.morningtider.spk.build.service.BuildAutomationService;
 import com.morningtider.spk.build.service.BuildImageService;
+import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.vo.BuildClaimVo;
+import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.platform.component.PlatformWarningMonitor;
 import com.morningtider.spk.platform.dto.AutomationSettings;
@@ -90,9 +93,11 @@ import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Notification;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationConnectionDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationDeliveryDto;
 import com.morningtider.spk.upstream.dto.WorkflowNotificationResult;
+import com.morningtider.spk.upstream.dto.WorkflowOnboardingDto;
 import com.morningtider.spk.upstream.entity.UpstreamImportDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
@@ -103,6 +108,7 @@ import com.morningtider.spk.upstream.service.UpstreamProjectService;
 import com.morningtider.spk.upstream.service.UpstreamScheduleService;
 import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import com.morningtider.spk.upstream.service.WorkflowNotificationService;
+import com.morningtider.spk.upstream.service.WorkflowOnboardingService;
 import com.morningtider.spk.upstream.service.impl.GithubUpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.HttpsGitVersionLookup;
 import com.morningtider.spk.upstream.service.impl.UpstreamAnalysisServiceImpl;
@@ -258,6 +264,12 @@ class DsmPublishingFlowTest {
     private UpstreamWorkflowService workflowService;
 
     @Resource
+    private WorkflowOnboardingService onboarding;
+
+    @Resource
+    private BuildPipelineService onboardingPipelines;
+
+    @Resource
     private VerificationService verificationService;
 
     @Resource
@@ -274,6 +286,9 @@ class DsmPublishingFlowTest {
 
     @Resource
     private JdbcTemplate jdbcTemplate;
+
+    @jakarta.annotation.Resource
+    private com.morningtider.spk.platform.service.DeliveryHealthService deliveryHealth;
 
     @Resource
     private PlatformTransactionManager transactionManager;
@@ -4901,6 +4916,64 @@ class DsmPublishingFlowTest {
         assertEquals("c".repeat(64), claim.applicationArchive());
         assertTrue(claim.pipeline().packageInfo().contains("Updated description"));
         assertNull(buildTaskService.gitAccess(claim.task().id(), claim.leaseId()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "other,true,false",
+        "fixture,true,true",
+        "fixture,false,false",
+    })
+    @Transactional
+    void replayRevokesOldGrantOnIdentityChangeUnderSameCredentialId(String username,
+        boolean enabled,
+        boolean rotate) throws Exception {
+        MockHttpSession admin = login();
+        Cookie token = csrfCookie();
+        String credential = setupGitReplay(false);
+        String endpoint =
+            "/api/admin/upstream/projects/private-repair/recipe-repairs/failed-private";
+        mvc.perform(get(endpoint + "/candidates").with(user("ordinary").roles("USER"))).andExpect(status().isForbidden());
+        GitCredentialDto rename = new GitCredentialDto(credential,
+            "new label",
+            "https://github.com",
+            "fixture",
+            true);
+        gitCredentialService.save(credential, rename, null);
+        mvc.perform(authenticatedPost(endpoint + "/change/replay", admin, token)).andExpect(status().isOk());
+        BuildClaimDto claim = buildTaskService.claim(true,
+            true,
+            16,
+            true,
+            true,
+            true,
+            true,
+            WorkerLease.LOCAL_ACCOUNT);
+        assertNotNull(claim);
+        String id = claim.task().id();
+        assertNotNull(buildTaskService.gitAccess(id, claim.leaseId()));
+        gitCredentialService.save(credential,
+            new GitCredentialDto(credential,
+                "new label",
+                "https://github.com",
+                username,
+                enabled),
+            rotate ? "updated-fixture-secret" : null);
+        gitCredentialService.save(credential, rename, null);
+        assertThrows(BuildException.class, () ->
+            buildTaskService.gitAccess(id, claim.leaseId()));
+        mvc.perform(get(endpoint).session(admin)).andExpect(jsonPath("$.data[0].gitBinding").value("STALE"));
+        jdbcTemplate.update("UPDATE spk_build_tasks SET state='SUCCEEDED' WHERE id=?",
+            id);
+        jdbcTemplate.update("UPDATE spk_build_replays SET result_sha256=? WHERE task_id=?",
+            "d".repeat(64),
+            id);
+        sqlSession.clearCache();
+        mvc.perform(authenticatedPost("/api/admin/builds/projects/private-repair/pipelines/" +
+                    claim.pipeline().id() +
+                    "/approve",
+                admin,
+                token)).andExpect(status().isConflict());
     }
 
     private String setupGitReplay(boolean packageOnly) {
@@ -10354,6 +10427,103 @@ class DsmPublishingFlowTest {
 
     @Test
     @Transactional
+    void queuedOnboardingReturnsOneReceiptThenEnablesAndStartsOnce() throws Exception {
+        String project = createSetupMonitor(OFFICIAL_PATTERN);
+        String path = "/api/admin/upstream/projects/" + project + "/workflow";
+        String digest = "sha256:" + "b".repeat(64);
+        checkSetupRelease(project, digest, 1234, OTHER_FILE, OFFICIAL_FILE);
+        String revision = workflowService.configuration(project).revision();
+        UpstreamWorkflowSetupDto request = objectMapper.readValue(officialSetup(revision, digest, OFFICIAL_PATTERN),
+            UpstreamWorkflowSetupDto.class);
+        setupVerificationTarget();
+        WorkflowOnboardingDto accepted = onboarding.submit(project,
+            request,
+            "admin");
+        assertEquals(accepted, onboarding.submit(project, request, "admin"));
+        assertEquals("PENDING", accepted.state());
+        MockHttpSession session = login();
+        mvc.perform(get(path).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.onboarding.id").value(accepted.id()))
+            .andExpect(jsonPath("$.data.onboarding.requestJson").doesNotExist());
+        assertTrue(workflowService.recent(project).isEmpty());
+        onboarding.applyNext();
+        onboarding.applyNext();
+        assertEquals("ENABLED", onboarding.receipt(project).state());
+        assertEquals(1, workflowService.recent(project).size());
+        assertEquals("QUEUED",
+            workflowService.recent(project).getFirst().state());
+        assertNull(jdbcTemplate.queryForObject("SELECT request_json FROM upstream_workflow_onboarding WHERE project_id=?",
+                String.class,
+                project));
+    }
+
+    @Test
+    @Transactional
+    void approvedRecipeGrantStartsAnIndependentManualTargetWorkflow() throws Exception {
+        String target = createSetupMonitor("");
+        checkSetupRelease(target, null, 0);
+        String source = createMonitor("""
+            {"name":"Template","repository":"https://github.com/example/template","source":"RELEASE",
+              "prefix":"","assetPattern":"","minute":10}
+            """);
+        BuildPipelineRequest draft = objectMapper.readValue(SOURCE_MONITOR_RECIPE.replace("x86_64", "armv8"),
+            BuildPipelineRequest.class);
+        BuildPipelineDto version = onboardingPipelines.create(source,
+            draft.toDraft(source));
+        onboardingPipelines.approve(source, version.id(), "admin");
+        onboardingPipelines.publishRecipe("shared",
+            source,
+            version.id(),
+            "admin");
+        String root = "/api/admin/upstream/projects/";
+        String grantPath = root + source + "/workflow/recipe-grants";
+        String targetPath = root + target + "/workflow";
+        MockHttpSession session = login();
+        Cookie token = csrfCookie();
+        MvcResult response = mvc
+            .perform(authenticatedPost(grantPath, session, token)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(objectMapper
+                            .createObjectNode()
+                            .put("recipeKey", "shared")
+                            .put("version", 1)
+                            .put("targetId", target)
+                            .toString()))
+            .andExpect(status().isOk())
+            .andReturn();
+        String grant = JsonPath.read(response.getResponse().getContentAsString(),
+            "$.data.issued[0].id");
+        mvc.perform(get(targetPath + "/recipe-grants/" + grant).session(session))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.id").value(version.id()));
+        ObjectNode input = objectMapper
+            .createObjectNode()
+            .put("commitSha", OFFICIAL_COMMIT)
+            .put("expectedRevision",
+                workflowService.configuration(target).revision())
+            .put("startNow", true)
+            .put("approvalMode", "MANUAL");
+        input
+            .putObject("reuse")
+            .put("grantId", grant)
+            .put("packageInfo",
+                draft.packageInfo().replace("source-monitor", "new-service"));
+        mvc.perform(authenticatedPost(targetPath + "/initialize", session, token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(input.toString()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.steps[4].settings.approval.mode").value("MANUAL"));
+        BuildPipelineDto created = onboardingPipelines.list(target).getFirst();
+        assertNotEquals(version.id(), created.id());
+        assertEquals(version.stages(), created.stages());
+        assertEquals(version.serviceScript(), created.serviceScript());
+        assertEquals(1, workflowService.recent(target).size());
+        assertTrue(workflowService.recent(source).isEmpty());
+    }
+
+    @Test
+    @Transactional
     void automaticSetupSelectsAnOfficialSpkWithoutAnExistingWorkflow() throws Exception {
         String project = upstreamProjectService
             .save(null,
@@ -11067,6 +11237,19 @@ class DsmPublishingFlowTest {
                         .configuration(project)
                         .calendar()
                         .nextCheckAt());
+                if (index == 1 || index == 4) {
+                    var held = deliveryHealth
+                        .read()
+                        .holds()
+                        .stream()
+                        .filter(h -> project.equals(h.project()))
+                        .findFirst()
+                        .orElseThrow();
+                    assertEquals(commits.get(index).repeat(40),
+                        held.currentSha());
+                    assertEquals("COMMIT_CHANGED", held.reason());
+                    deliveryHealth.resolve(project, held.token());
+                }
                 assertEquals(List.of(1, 1, 2, 2, 2, 3).get(index),
                     workflowService.recent(project).size());
                 if (index == 0) {
@@ -11173,6 +11356,27 @@ class DsmPublishingFlowTest {
                     .content(body)).andExpect(status().isOk());
             UpstreamWorkflowDto config = workflowService.configuration(project);
             String primary = config.steps().get(1).value();
+            // 在应用与组包之间增加一个汇合节点，保留 application 归档的显式输入。
+            ObjectNode edited = objectMapper.valueToTree(config);
+            var steps = edited.withArray("steps");
+            ObjectNode join = objectMapper
+                .createObjectNode()
+                .put("id", "joined")
+                .put("kind", "MERGE")
+                .put("value", "ALL");
+            join.putArray("after")
+                .add(config.steps().get(0).id())
+                .add(config.steps().get(1).id());
+            ((ObjectNode) steps.get(2)).withArray("after").add("joined");
+            steps.insert(2, join);
+            UpstreamWorkflowDto draft = objectMapper.treeToValue(edited,
+                UpstreamWorkflowDto.class);
+            var coverage = workflowService.adaptationCoverage(project, draft);
+            assertEquals("CONTAINER", coverage.getFirst().strategy());
+            assertEquals(List.of(config.steps().get(2).id()),
+                coverage.getFirst().packages());
+            config = workflowService.save(project, draft, "admin");
+            assertEquals(7, config.steps().size());
             workflowService.dispatchCalendarSchedules(config.calendar().nextCheckAt());
             String run = workflowService.recent(project).getFirst().id();
             String snapshot = jdbcTemplate.queryForObject("SELECT steps_json FROM upstream_workflow_runs WHERE id=?",
@@ -11181,7 +11385,8 @@ class DsmPublishingFlowTest {
             JsonNode nodes = objectMapper.readTree(snapshot);
             String bound = nodes.get(1).get("value").asText();
             assertFalse(primary.equals(bound));
-            assertEquals(bound, nodes.get(2).get("value").asText());
+            assertEquals("joined", nodes.get(2).get("id").asText());
+            assertEquals(bound, nodes.get(3).get("value").asText());
             assertEquals(primary,
                 workflowService.configuration(project).steps().get(1).value());
             assertTrue(jdbcTemplate
@@ -11222,6 +11427,12 @@ class DsmPublishingFlowTest {
                     .expect(ExpectedCount.twice(),
                         requestTo(api + "/releases/tags/v1.2.3"))
                     .andRespond(withServerError());
+                upstream
+                    .expect(requestTo(api + "/git/commits/" + commit))
+                    .andRespond(withSuccess("""
+                            {"sha":"%s","message":"新增批量编辑\\n正文不随包公开"}
+                            """.formatted(commit),
+                            MediaType.APPLICATION_JSON));
             }
             upstream
                 .expect(requestTo(api + "/releases/latest"))
@@ -11355,11 +11566,11 @@ class DsmPublishingFlowTest {
             assertTrue(pack
                     .pipeline()
                     .packageInfo()
-                    .contains("changelog=\"本次使用上游 autosetup v1.2.3。\""));
+                    .contains("changelog=\"新增批量编辑\""));
             assertTrue(matrixNode(project, packaging)
                     .log()
                     .stream()
-                    .anyMatch(line -> line.contains("本次上游名称和标签")));
+                    .anyMatch(line -> line.contains("公开提交标题")));
             finishSplitTask(pack.task().id(),
                 pack.leaseId(),
                 spkWithPayload(pack
@@ -11732,7 +11943,7 @@ class DsmPublishingFlowTest {
         String api = "https://api.github.com/repos/example/scheduled";
         String commit = "b".repeat(40);
         upstream
-            .expect(ExpectedCount.twice(), requestTo(api + "/releases/latest"))
+            .expect(ExpectedCount.once(), requestTo(api + "/releases/latest"))
             .andExpect(request ->
                 assertEquals("Bearer workflow-only-token",
                     request.getHeaders().getFirst("Authorization")))
@@ -12707,7 +12918,7 @@ class DsmPublishingFlowTest {
                 MediaType.APPLICATION_JSON).createResponse(request);
         });
         upstream
-            .expect(ExpectedCount.twice(), requestTo(ref))
+            .expect(ExpectedCount.once(), requestTo(ref))
             .andRespond(withServerError());
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
@@ -12768,7 +12979,7 @@ class DsmPublishingFlowTest {
             .expect(requestTo(ref))
             .andRespond(withTooManyRequests().header("Retry-After", "0"));
         upstream
-            .expect(ExpectedCount.times(4), requestTo(ref))
+            .expect(ExpectedCount.twice(), requestTo(ref))
             .andRespond(withServerError());
         Object original = ReflectionTestUtils.getField(github, "client");
         ReflectionTestUtils.setField(github, "client", builder.build());
@@ -12853,7 +13064,7 @@ class DsmPublishingFlowTest {
                     """.formatted("a".repeat(40)),
                     MediaType.APPLICATION_JSON));
         upstream
-            .expect(ExpectedCount.twice(),
+            .expect(ExpectedCount.once(),
                 requestTo("https://api.github.com/repos/example/calendar/git/ref/heads/main"))
             .andRespond(withServerError());
         upstream

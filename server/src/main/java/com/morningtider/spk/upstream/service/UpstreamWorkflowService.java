@@ -6,6 +6,7 @@ import com.morningtider.spk.upstream.dto.UpstreamMonitorDto;
 import com.morningtider.spk.upstream.dto.UpstreamProjectDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowCalendarDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.AdaptationScope;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalTask;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChildRun;
@@ -23,6 +24,16 @@ import java.util.List;
  * 保存项目编排，固定版本输入，并驱动每个更新节点。
  */
 public interface UpstreamWorkflowService {
+    /**
+     * 按画布草稿预览新提交的适配范围，不派生修订。
+     *
+     * @param projectId 项目标识
+     * @param draft 待保存的画布
+     * @return 按构建节点和修订分列的适配范围
+     */
+    List<AdaptationScope> adaptationCoverage(String projectId,
+        UpstreamWorkflowDto draft);
+
     /**
      * 在同一事务内切换应用配方和调度去重记录，保留原流水线的其他配置。
      *

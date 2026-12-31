@@ -62,7 +62,8 @@ test("缺省的旧节点与新节点一致，无需改写已保存的流水线",
         const before = structuredClone(step);
         const html = await renderToString(h(Changelog, { step }));
         assert.match(html, /<option value="UPSTREAM"[^>]* selected>/);
-        assert.match(html, /自动提取上游发行说明/);
+        assert.match(html, /自动提取公开发行说明或提交标题/);
+        assert.match(html, /绑定 Git 凭据或无公开来源时，仅写入套件名称和版本/);
         const form = await renderToString(
             h(PackageFields, {
                 projectId: "demo",
@@ -85,6 +86,7 @@ test("只有手动和自定义方式显示可填写的日志，自动模式解�
     for (const [mode, label] of Object.entries({
         MANUAL: "更新日志",
         UPSTREAM: null,
+        COMMIT: null,
         AI: null,
         AI_CUSTOM: "自定义说明",
     })) {
@@ -95,12 +97,29 @@ test("只有手动和自定义方式显示可填写的日志，自动模式解�
             new RegExp('<option value="' + mode + '"[^>]* selected>'),
         );
         assert.equal(
-            control.includes("仅发送公开发行说明"),
+            control.includes("仅发送公开发行说明或公开提交标题"),
             mode.startsWith("AI"),
         );
         assert.equal(control.includes("追加"), mode === "AI_CUSTOM");
         if (mode === "MANUAL") assert.match(control, /每次打包都会复用/);
-        else assert.match(control, /没有正文时写入上游名称和标签/);
+        else if (mode === "COMMIT") {
+            assert.match(control, /使用本次提交标题（含私有仓库）/);
+            assert.match(control, /随套件向用户公开，包括私有仓库/);
+            assert.match(control, /锁定的提交 SHA 读取提交信息的第一行/);
+            assert.match(control, /仅使用本次绑定的 Git 凭据/);
+            assert.match(control, /标题不会发送给 AI/);
+            assert.match(control, /读取失败时写入套件名称和版本/);
+        } else {
+            assert.match(control, /优先读取本次标签的发行说明/);
+            assert.match(
+                control,
+                /构建分支或没有发行说明时，尝试读取本次锁定的提交标题/,
+            );
+            assert.match(
+                control,
+                /绑定 Git 凭据或无公开来源时，仅写入套件名称和版本/,
+            );
+        }
         const html = await renderToString(
             h(PackageFields, {
                 projectId: "demo",
@@ -147,7 +166,7 @@ test("切换生成方式和 SPK 修订号互不覆盖，显式手动配置保持
     });
 });
 
-test("应用循环属性后才更新生成方式，保存流水线保留修订号和各架构配置", async (t) => {
+test("循环节点显式选用提交标题后才生效，保存流水线保留修订号和各架构配置", async (t) => {
     const settings = {
         changelogMode: "AI_CUSTOM",
         incrementRevision: true,
@@ -180,7 +199,7 @@ test("应用循环属性后才更新生成方式，保存流水线保留修订�
         step: loop.packages.value[0],
     });
     assert.equal(control.mode.value, "AI_CUSTOM");
-    control.mode.value = "UPSTREAM";
+    control.mode.value = "COMMIT";
     assert.equal(call.steps[0].settings.changelogMode, "AI_CUSTOM");
     loop.apply();
     t.mock.method(globalThis, "fetch", async (path, options) => {
@@ -198,8 +217,13 @@ test("应用循环属性后才更新生成方式，保存流水线保留修订�
     });
     assert.deepEqual(saved.steps[0].call.steps[0].settings, {
         ...settings,
-        changelogMode: "UPSTREAM",
+        changelogMode: "COMMIT",
     });
+    const html = await renderToString(
+        h(Changelog, { step: saved.steps[0].call.steps[0], inLoop: true }),
+    );
+    assert.match(html, /<option value="COMMIT"[^>]* selected>/);
+    assert.match(html, /随套件向用户公开，包括私有仓库/);
 });
 
 test("新校验节点只预填唯一机型，矩阵循环继续继承当前架构", async () => {

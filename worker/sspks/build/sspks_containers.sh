@@ -256,6 +256,11 @@ create_step_container() {
     fi
 }
 
+record_termination() {
+    [[ -n ${SPK_WORKER_IMAGE_EVIDENCE:-} ]] || return 0
+    (set -o noclobber; printf '%s\n' "$1" > "$SPK_WORKER_IMAGE_EVIDENCE.termination") || :
+}
+
 run_step_container() {
     build_seconds=${SPK_WORKER_BUILD_SECONDS:-900}
     if [[ ! $build_seconds =~ ^[1-9][0-9]{0,3}$ ]] || (( build_seconds > 3600 )); then
@@ -268,6 +273,7 @@ run_step_container() {
     deadline=$((SECONDS + build_seconds))
     while kill -0 "$attached" 2>/dev/null; do
         if (( SECONDS >= deadline )); then
+            record_termination process-timeout
             echo "Build container exceeded $build_seconds seconds." >&2
             exit 1
         fi
@@ -281,9 +287,17 @@ run_step_container() {
         local state
         state=$(docker inspect --format '{{.State.Status}} {{.State.OOMKilled}}' "$container" 2>/dev/null) || state=
         case "$state" in
-            *" true") echo "Docker reports that the build container was killed for excess memory use." >&2 ;;
+            "exited true"|"dead true")
+                record_termination container-oom
+                echo "Docker reports that the build container was killed for excess memory use." >&2 ;;
             "paused false"|"dead false"|"restarting false") echo "Unexpected build container state: ${state%% *}." >&2 ;;
         esac
+        if [[ -n ${builder:-} ]]; then
+            state=$(docker inspect --format '{{.State.Status}} {{.State.OOMKilled}}' "$builder" 2>/dev/null) || state=
+            case "$state" in
+                "exited true"|"dead true") record_termination builder-oom ;;
+            esac
+        fi
         echo "Build container failed: $result (docker start: $attach_status)." >&2
         exit 1
     fi

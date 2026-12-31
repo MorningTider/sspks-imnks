@@ -19,6 +19,12 @@ public record UpstreamWorkflowDto(boolean scheduled,
     UpstreamWorkflowCalendarDto calendar,
     List<UpstreamWorkflowEntryDto> entries,
     Boolean tagOnly) {
+    /** 画布保存前展示每项构建的提交适配范围，不含脚本及镜像凭据。 */
+    public record AdaptationScope(String stepId,
+        String revision,
+        String strategy,
+        List<String> packages) {}
+
     public UpstreamWorkflowDto(boolean scheduled,
         String revision,
         List<Step> steps,
@@ -376,6 +382,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
     public enum ChangelogMode {
         MANUAL,
         UPSTREAM,
+        COMMIT,
         AI,
         AI_CUSTOM,
     }
@@ -415,7 +422,7 @@ public record UpstreamWorkflowDto(boolean scheduled,
                 null);
         }
 
-        /** 新建的组包节点默认使用上游发行说明。 */
+        /** 新建的组包节点默认使用公开发行说明或公开提交标题。 */
         public static Settings packageDefaults() {
             return new Settings(null,
                 null,

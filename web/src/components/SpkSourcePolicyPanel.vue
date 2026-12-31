@@ -25,6 +25,14 @@ const kinds: WorkflowProduct[] = ["BUILD", "UPSTREAM", "EXTERNAL"];
 const dirty = computed(
     () => !!policy.value && JSON.stringify(policy.value) !== baseline.value,
 );
+const invalidRelease = computed(() => {
+    const ids =
+        policy.value?.releaseRules?.map((rule) => rule.packageId.trim()) ?? [];
+    return (
+        ids.some((id) => !/^[A-Za-z0-9_.-]{1,128}$/.test(id)) ||
+        new Set(ids).size !== ids.length
+    );
+});
 const invalid = computed(() =>
     policy.value?.rules.some(
         (rule) =>
@@ -104,6 +112,20 @@ function deleteRule(index: number) {
     policy.value?.rules.splice(index, 1);
 }
 
+function addReleaseRule() {
+    policy.value?.releaseRules?.push({
+        packageId: "",
+        mode: "FIRST_OR_CROSS",
+        device: false,
+        business: false,
+        backup: false,
+    });
+}
+
+function deleteReleaseRule(index: number) {
+    policy.value?.releaseRules?.splice(index, 1);
+}
+
 function projectChanged(rule: SourceRule) {
     rule.revision = null;
 }
@@ -121,7 +143,7 @@ function lockRevision(rule: SourceRule) {
 function save() {
     return perform(async () => {
         const value = policy.value;
-        if (!value || invalid.value) return;
+        if (!value || invalid.value || invalidRelease.value) return;
         const allowTrustedImports =
             value.allowTrustedImports &&
             value.requireWorkflowBuild &&
@@ -144,6 +166,10 @@ function save() {
         apply(
             await saveSourcePolicy({
                 ...value,
+                releaseRules: value.releaseRules?.map((rule) => ({
+                    ...rule,
+                    packageId: rule.packageId.trim(),
+                })),
                 allowManualDraftUpload:
                     value.allowManualDraftUpload && value.requireWorkflowBuild,
                 allowTrustedImports,
@@ -161,7 +187,7 @@ function save() {
 
 <template>
     <details class="source-policy" @toggle="openPanel">
-        <summary>安装包来源策略</summary>
+        <summary>安装包来源策略与公开发布证据</summary>
         <div v-if="busy" role="status">正在处理来源策略…</div>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <form v-if="policy" @submit.prevent="save">
@@ -320,8 +346,91 @@ function save() {
             <p v-if="invalid" class="error" role="alert">
                 请选择项目或填写套件 ID，检查修订标识，并至少允许一种产物。
             </p>
+            <fieldset v-if="policy.releaseRules" :disabled="busy">
+                <legend>
+                    公开发布证据 · {{ policy.releaseRules.length }} 个套件
+                </legend>
+                <p>
+                    只约束列出的套件。手动发布、自动发布和重新发布时都要复核。同一架构已有公开版本时，默认要求用最近的较低版本做升级验证。
+                </p>
+                <small
+                    >先在「自动验收」配置必测项。此处只核对已有报告，无法提供记录的手动上传包也会被拦截。实机验收还要在流水线添加对应节点。保存不会安装套件或下架已公开的版本。</small
+                >
+                <div
+                    class="rule evidence"
+                    v-for="(rule, index) in policy.releaseRules"
+                    :key="index"
+                >
+                    <label
+                        >套件 ID
+                        <PlatformCombobox
+                            :model-value="rule.packageId"
+                            :options="packageOptions"
+                            :disabled="busy"
+                            @update:model-value="rule.packageId = $event"
+                            maxlength="128"
+                            placeholder="选择或填写唯一标识"
+                        />
+                    </label>
+                    <label
+                        >验收范围
+                        <select v-model="rule.mode">
+                            <option value="FIRST_OR_CROSS">
+                                首发验证全新安装，后续跨版本升级
+                            </option>
+                            <option value="CROSS">
+                                必须跨版本升级，无基线则拦截
+                            </option>
+                            <option value="REPLAY_OR_CROSS">
+                                允许同版重放或跨版本升级
+                            </option>
+                        </select>
+                    </label>
+                    <div class="kinds">
+                        <label class="choice"
+                            ><input
+                                type="checkbox"
+                                v-model="rule.backup"
+                            />备份恢复</label
+                        >
+                        <label class="choice"
+                            ><input
+                                type="checkbox"
+                                v-model="rule.business"
+                            />业务样本写入与读回</label
+                        >
+                        <label class="choice"
+                            ><input
+                                type="checkbox"
+                                v-model="rule.device"
+                            />本次流水线实机验收</label
+                        >
+                    </div>
+                    <button
+                        type="button"
+                        class="secondary"
+                        @click="deleteReleaseRule(index)"
+                    >
+                        移除要求
+                    </button>
+                </div>
+                <p v-if="invalidRelease" class="error" role="alert">
+                    请填写有效且不重复的套件 ID。
+                </p>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="policy.releaseRules.length >= 256"
+                    @click="addReleaseRule"
+                >
+                    新增发布要求
+                </button>
+            </fieldset>
             <div class="actions">
-                <button type="submit" :disabled="busy || !dirty || invalid">
+                <button
+                    type="submit"
+                    :disabled="busy || !dirty || invalid || invalidRelease"
+                >
                     保存来源策略
                 </button>
                 <button
@@ -418,6 +527,14 @@ small {
     }
     .kinds {
         grid-column: auto;
+    }
+}
+@media (min-width: 961px) {
+    .evidence {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+    }
+    .evidence > label:nth-child(2) {
+        grid-column: 2 / -1;
     }
 }
 </style>

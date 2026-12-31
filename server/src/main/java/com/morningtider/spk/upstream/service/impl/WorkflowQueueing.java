@@ -1,6 +1,7 @@
 package com.morningtider.spk.upstream.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.morningtider.spk.platform.mapper.DeliveryHealthMapper;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
@@ -37,6 +38,9 @@ import org.springframework.stereotype.Component;
 class WorkflowQueueing {
 
     @Resource
+    private DeliveryHealthMapper delivery;
+
+    @Resource
     private UpstreamWorkflowMapper workflows;
 
     @Resource
@@ -57,17 +61,26 @@ class WorkflowQueueing {
     private record Inputs(String steps, Map<String, String> parameters) {}
 
     // 已编译步骤按依赖排序，沿用运行时的入口可达规则。未选中的分支不查资源库。
-    private Set<String> following(List<Step> steps,
+    static Set<String> reachable(List<Step> steps,
         UpstreamWorkflowEntryDto entry) {
         Set<String> selected = new HashSet<>();
         boolean scoped = entry != null && !entry.roots().isEmpty();
         if (scoped) selected.addAll(entry.roots());
-        Set<String> following = new HashSet<>();
         for (Step step : steps) {
             if (scoped &&
                 !selected.contains(step.id()) &&
                 step.after().stream().noneMatch(selected::contains)) continue;
             selected.add(step.id());
+        }
+        return selected;
+    }
+
+    private Set<String> following(List<Step> steps,
+        UpstreamWorkflowEntryDto entry) {
+        Set<String> selected = reachable(steps, entry);
+        Set<String> following = new HashSet<>();
+        for (Step step : steps) {
+            if (!selected.contains(step.id())) continue;
             if (step.kind() == Kind.RESOURCE &&
                 step.settings() != null &&
                 step.settings().resource() != null &&
@@ -164,6 +177,7 @@ class WorkflowQueueing {
                     tag);
             }
         }
+        if (delivery.held(workflow.getProjectId())) throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANDIDATE_HELD);
         UpstreamCandidateDto pinned = pin(candidate);
         String candidateJson = flowSnapshots.write(pinned);
         String identity =
@@ -211,13 +225,19 @@ class WorkflowQueueing {
         if ((steps.contains("BUILD_APPLICATION") ||
                 steps.contains("BUILD_SPK")) &&
             runs.selectById(id) == null) {
+            Set<String> scope =
+                entry == null
+                    ? null
+                    : reachable(flowSnapshots.readSteps(steps), entry);
             steps = adaptation.adaptTools(workflow.getProjectId(),
                 pinned.commitSha(),
-                steps);
-            if (entry == null && steps.contains("BUILD_APPLICATION")) {
+                steps,
+                scope);
+            if (steps.contains("BUILD_APPLICATION")) {
                 steps = adaptation.adapt(workflow.getProjectId(),
                     pinned.commitSha(),
-                    steps);
+                    steps,
+                    scope);
             }
         }
         run.setStepsJson(steps);

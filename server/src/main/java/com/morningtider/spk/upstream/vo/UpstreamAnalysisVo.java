@@ -45,7 +45,8 @@ public record UpstreamAnalysisVo(String commitSha,
                         location.entries(),
                         location.outputs(),
                         location.checks(),
-                        location.tools()))
+                        location.tools(),
+                        sourcePlan(location.plan())))
                 .toList(),
             result.containerManifest(),
             result.containerBuildFiles(),
@@ -138,9 +139,25 @@ public record UpstreamAnalysisVo(String commitSha,
         List<String> entries,
         List<String> outputs,
         List<String> checks,
-        List<ToolRequirement> tools) {
+        List<ToolRequirement> tools,
+        SourcePlan plan) {
         public BuildLocation {
             tools = tools == null ? List.of() : List.copyOf(tools);
         }
     }
+
+    private static SourcePlan sourcePlan(UpstreamAnalysisDto.SourcePlan plan) {
+        return plan == null
+            ? null
+            : new SourcePlan(plan.goTarget(),
+                  plan.nodeEntry(),
+                  plan.webDirectory(),
+                  plan.webOutput());
+    }
+
+    /** 结构化原生入口和嵌入式网页产物路径，不含仓库命令。 */
+    public record SourcePlan(String goTarget,
+        String nodeEntry,
+        String webDirectory,
+        String webOutput) {}
 }

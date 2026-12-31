@@ -19,6 +19,7 @@
 | 主机资源足够却不扩容 | 查看[调度条件](resources.md#按资源调度)、[架构匹配](worker-architecture.md)以及实际排队任务 |
 | 调整启动配置中的业务参数 | [工作台运行参数、部署限制和恢复默认值](runtime-settings.md) |
 | 公司代理或镜像加速配置 | [分别设置六类网络出口](network.md#一分别配置六类出口)，再[核验版本目录](network.md#二核验并切换版本目录)。版本查询与镜像下载独立授权 |
+| 构建失败或 Worker 断电 | [核对补试额度、执行许可与资源诊断](build-recovery.md) |
 | 预览超时或需要离线构建 | 查[诊断与恢复](network.md#五诊断与恢复)、[目录缓存](network.md#三同步与复用目录缓存)和目标 Worker 的[实际镜像](worker.md#构建镜像缓存) |
 | 上游升级后工具要求发生变化 | 先核对[新旧配方复核规则](network.md#四预设和修订如何复核)，再看[自动构建设计](../development/automatic-build.md) |
 | 自动构建选择镜像、私有仓库、代理和备用源 | [分生态设置依赖源](dependency-sources.md) |

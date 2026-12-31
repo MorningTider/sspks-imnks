@@ -123,7 +123,7 @@ class SharedCacheTest(unittest.TestCase):
             next(folder.iterdir()).write_bytes(b"corrupt")
             populate(4)
             self.assertEqual(download.call_count, 2)
-        self.assertEqual(cache.maintain(), {"cacheHits": 2, "cacheMisses": 2, "cacheBytesRemoved": 0})
+        self.assertEqual(cache.maintain(), {"cacheHits": 2, "cacheMisses": 2, "cacheBytesRemoved": len(b"corrupt")})
 
     def test_policy_write_failure_preserves_previous_live_budget(self):
         cache.maintain()

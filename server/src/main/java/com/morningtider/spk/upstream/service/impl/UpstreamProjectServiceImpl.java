@@ -8,7 +8,9 @@ import com.morningtider.spk.build.component.BuildTaskDeletion;
 import com.morningtider.spk.build.service.impl.BuildAutomationRevocation;
 import com.morningtider.spk.common.component.ServiceException;
 import com.morningtider.spk.common.vo.ListPage;
+import com.morningtider.spk.platform.dto.DeliveryHealth;
 import com.morningtider.spk.platform.dto.PlatformWebhookEventDto;
+import com.morningtider.spk.platform.mapper.DeliveryHealthMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformWebhookService;
 import com.morningtider.spk.upstream.component.WorkflowStagedFiles;
@@ -52,6 +54,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @Service
 public class UpstreamProjectServiceImpl implements UpstreamProjectService {
+
+    @Resource
+    private DeliveryHealthMapper delivery;
 
     @Resource
     private PlatformWebhookService webhook;
@@ -605,7 +610,8 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 candidate.ref())) {
             change = "VERSION_DECREASED";
         }
-        if (previous != null &&
+        boolean anomalous =
+            previous != null &&
             (("REFERENCE_CHANGED".equals(change) &&
                 !candidate.source().equals(previous.getSource())) ||
                 "BRANCH_REWRITTEN".equals(change) ||
@@ -614,8 +620,22 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                 ("NO_CANDIDATE".equals(change) &&
                     !previous.getCommitSha().isEmpty()) ||
                 ("COMMIT_CHANGED".equals(change) &&
-                    !"BRANCH".equals(candidate.source())))) {
+                    !"BRANCH".equals(candidate.source())));
+        if (anomalous) {
             buildRevocation.pause(project.getId());
+        }
+        if (candidate.commitSha() != null &&
+            !"UNCHANGED".equals(change) &&
+            (anomalous || delivery.held(project.getId()))) {
+            delivery.hold(new DeliveryHealth.Hold(project.getId(),
+                    project.getName(),
+                    UUID.randomUUID().toString(),
+                    change,
+                    previous == null ? "" : previous.getRefName(),
+                    previous == null ? "" : previous.getCommitSha(),
+                    candidate.ref() == null ? "" : candidate.ref(),
+                    candidate.commitSha(),
+                    System.currentTimeMillis()));
         }
         UpstreamObservationDo next = new UpstreamObservationDo();
         next.setId(project.getId());

@@ -28,6 +28,7 @@ from sspks.runtime.sspks_core import (
     TEST_STEP_EXECUTOR,
     record_build_output,
     require_active_attempt,
+    require_execution_permit,
     run_build_command,
 )
 from sspks.build import sspks_auto_dependencies as dependencies
@@ -339,6 +340,7 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
         stage_environment["SPK_WORKER_STAGE_INPUT"] = str(next(iter(inputs.values())))
     archive_path = workspace / f"stage-{index}.tar"
     mounts = [argument for key, path in inputs.items() for argument in (key, str(path))]
+    require_execution_permit()
     cache = prepare_layer_cache(step, workspace, stage_environment, index)
     try:
         if step.get("executor") == "buildkit-shell":

@@ -65,6 +65,47 @@ const restricted = {
     ],
 };
 
+test("发布证据按套件独立校验，兼容未提供新字段的服务", async () => {
+    const { state, render } = await view(
+        "/src/components/SpkSourcePolicyPanel.vue",
+    );
+    state.apply({ ...restricted });
+    assert.doesNotMatch(await render(), /新增发布要求/);
+    state.apply({ ...restricted, releaseRules: [] });
+    state.addReleaseRule();
+    assert.equal(state.invalidRelease.value, true);
+    const [rule] = state.policy.value.releaseRules;
+    rule.packageId = "sample";
+    assert.equal(state.invalidRelease.value, false);
+    state.addReleaseRule();
+    state.policy.value.releaseRules[1].packageId = " sample ";
+    assert.equal(state.invalidRelease.value, true);
+    state.deleteReleaseRule(1);
+    assert.match(await render(), /首发验证全新安装/);
+    assert.equal(state.invalidRelease.value, false);
+});
+
+test("版本详情区分同版重放、跨版缺证和实机状态", async () => {
+    const rendered = await history({
+        known: true,
+        events: [],
+        releaseEvidence: {
+            mode: "FIRST_OR_CROSS",
+            scope: "REPLAY",
+            baseline: "1.0",
+            previousVersion: null,
+            status: "PASSED",
+            devicePassed: false,
+            passed: ["install", "restart"],
+            missing: ["cross", "device"],
+        },
+    });
+    assert.match(rendered, /同版重放/);
+    assert.match(rendered, /缺少.*跨版本升级.*实机验收/);
+    assert.match(rendered, /1\.0/);
+    assert.doesNotMatch(rendered, /已满足本项要求/);
+});
+
 test("流水线模式仅在独立开关开启时允许上传新草稿，旧开关互不替代", async (t) => {
     let data = { ...restricted, allowManualUpload: true };
     t.mock.method(globalThis, "fetch", async () => Response.json({ data }));

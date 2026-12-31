@@ -337,6 +337,12 @@ public enum UpstreamErrorCode implements ServiceCode {
     RESOURCE_UNSTABLE_SPK("0030111",
         HttpStatus.CONFLICT,
         "自动跟踪只接受具有数字版本号的非 Beta 套件"),
+    WORKFLOW_CANDIDATE_HELD("0030112",
+        HttpStatus.CONFLICT,
+        "上游版本或内容出现异常变化，请在平台服务器监控复核后继续"),
+    RECIPE_GRANT_INVALID("0030113",
+        HttpStatus.CONFLICT,
+        "请检查配方版本、来源仓库、授权范围以及目标套件标识和依赖"),
     RESOURCE_NOT_FOUND("0030073",
         HttpStatus.NOT_FOUND,
         "未找到该上游资源或指定修订");

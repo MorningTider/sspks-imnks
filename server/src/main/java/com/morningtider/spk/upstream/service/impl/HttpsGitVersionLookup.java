@@ -541,15 +541,15 @@ public class HttpsGitVersionLookup {
             if (contents != null) manifests.put(path, contents);
             else incomplete = true;
         }
-        // go.mod 也用于库。仅核对已读模块同目录的普通 main.go，不扫描或检出整棵源码树。
+        // go.mod 也用于库。每个模块最多读一个普通 main.go，拒绝猜测多个 cmd 程序。
         for (String module : manifests
             .keySet()
             .stream()
             .filter(name -> name.equals("go.mod") || name.endsWith("/go.mod"))
             .toList()) {
-            String main =
-                module.substring(0, module.lastIndexOf('/') + 1) + "main.go";
-            if (nested.regularPaths().contains(main)) {
+            String main = NativeSourcePlans.goSource(module.substring(0, module.lastIndexOf('/') + 1),
+                nested.regularPaths());
+            if (main != null) {
                 String source = readManifest(directory,
                     commit,
                     main,
@@ -772,10 +772,88 @@ public class HttpsGitVersionLookup {
         return Files.readAllBytes(output);
     }
 
+    /**
+     * 从固定提交中提取标题，不解析分支头，不检出源码。
+     *
+     * @param repository 已保存的 HTTPS 仓库地址
+     * @param commit 本次运行锁定的完整提交 SHA
+     * @param access 本次仓库的 Git 认证信息，匿名读取时为空
+     * @return 提交信息首行，空行不会被后续正文替代
+     */
+    public String commitTitle(String repository,
+        String commit,
+        GitRepositoryAccessDto access) {
+        validate(repository, "BRANCH", commit);
+        if (!commit.matches("[a-f0-9]{40}")) {
+            throw new UpstreamException(UpstreamErrorCode.UPSTREAM_INPUT);
+        }
+        try {
+            Path directory = Files.createTempDirectory("sspks-git-title-");
+            try {
+                fetchFixedCommit(directory,
+                    repository,
+                    commit,
+                    access,
+                    "--filter=tree:0");
+                return readCommitTitle(directory, commit);
+            } finally {
+                deleteTemporaryRepository(directory);
+            }
+        } catch (IOException exception) {
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new UpstreamException(UpstreamErrorCode.GIT_REPOSITORY_LOOKUP_FAILED);
+        }
+    }
+
+    String readCommitTitle(Path directory, String commit)
+        throws IOException, InterruptedException
+    {
+        Path output = Files.createTempFile(directory, "git-message-", ".txt");
+        try {
+            // %s 会把没有空行分隔的多行内容拼成一行。保留原始换行，只使用第一行。
+            requireSuccess(runGit(directory,
+                    null,
+                    output,
+                    "log",
+                    "--no-walk",
+                    "-1",
+                    "--no-notes",
+                    "--no-show-signature",
+                    "--encoding=UTF-8",
+                    "--format=%H%n%B",
+                    commit,
+                    "--"));
+            try (var stream = Files.newInputStream(output)) {
+                String[] lines = new String(stream.readNBytes(8192),
+                    StandardCharsets.UTF_8).split("\\R", 3);
+                if (lines.length < 2 || !commit.equals(lines[0])) {
+                    throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_CHANGED);
+                }
+                return lines[1];
+            }
+        } finally {
+            Files.deleteIfExists(output);
+        }
+    }
+
     private void fetchFixedCommit(Path directory,
         String repository,
         String commit,
         GitRepositoryAccessDto access) throws IOException, InterruptedException {
+        fetchFixedCommit(directory,
+            repository,
+            commit,
+            access,
+            "--filter=blob:none");
+    }
+
+    private void fetchFixedCommit(Path directory,
+        String repository,
+        String commit,
+        GitRepositoryAccessDto access,
+        String filter) throws IOException, InterruptedException {
         requireSuccess(runGit(directory, null, "init", "--bare", "--quiet", "--template="));
         requireSuccess(runGit(directory, null, "remote", "add", "analysis", repository));
         requireSuccess(runGit(directory,
@@ -783,7 +861,7 @@ public class HttpsGitVersionLookup {
                 "fetch",
                 "--quiet",
                 "--depth=1",
-                "--filter=blob:none",
+                filter,
                 "--no-tags",
                 "--no-recurse-submodules",
                 "--",

@@ -303,7 +303,31 @@ build_python() {
     python3 -m pip wheel "${arguments[@]}" --wheel-dir "$artifact" .
 }
 
+# Only reuse the selected Node installation's own headers when all three version fields agree.
+# Never consult the checkout or override explicit toolchain settings.
+use_node_headers() {
+    [[ -z ${npm_config_nodedir:-} && -z ${npm_package_config_node_gyp_nodedir:-} ]] || return 0
+    local prefix
+    if prefix=$(node - <<'NODE'
+const path = require("node:path");
+const fs = require("node:fs");
+const prefix = path.dirname(path.dirname(process.execPath));
+const header = path.join(prefix, "include/node/node_version.h");
+if (!path.isAbsolute(prefix) || !fs.existsSync(header)) process.exit(1);
+const text = fs.readFileSync(header, "utf8");
+const fields = [...text.matchAll(/^#define\s+NODE_(MAJOR|MINOR|PATCH)_VERSION\s+([0-9]+)\s*$/gm)];
+const values = Object.fromEntries(fields.map(([, k, v]) => [k, v]));
+if (fields.length !== 3 || [values.MAJOR,values.MINOR,values.PATCH].join(".") !== process.versions.node) process.exit(1);
+process.stdout.write(prefix);
+NODE
+    ); then
+        export npm_config_nodedir="$prefix" npm_package_config_node_gyp_nodedir="$prefix"
+        echo "Using matching Node.js headers from the selected toolchain." >&2
+    fi
+}
+
 automatic_cache
+if [[ "$template" == npm || "$template" == pnpm ]]; then use_node_headers; fi
 case "$template" in
     compose)
         build_compose

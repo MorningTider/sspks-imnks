@@ -15,4 +15,11 @@ public interface GitCredentialMapper extends BaseMapper<GitCredentialDo> {
 
     /** 是否有项目指定了该 API 凭证。 */
     boolean boundToGithubProject(@Param("id") String id);
+
+    /**
+     * 撤销旧任务用于修复重放的 Git 授权，不影响使用新授权创建的任务。
+     *
+     * @param id 正在变更的凭据标识
+     */
+    void revokeRepairs(@Param("id") String id);
 }

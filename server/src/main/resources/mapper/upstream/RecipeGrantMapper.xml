@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+    "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.RecipeGrantMapper">
+    <sql id="fields">g.id,g.recipe_key,g.version,g.source_id,g.source_repository,g.target_id,g.target_repository,g.actor,g.granted_at</sql>
+    <select id="list" resultType="com.morningtider.spk.upstream.entity.RecipeGrantDo">
+        SELECT <include refid="fields"/> FROM upstream_recipe_grants g
+        JOIN upstream_projects s ON s.id=g.source_id
+        JOIN upstream_projects t ON t.id=#{project}
+        WHERE g.source_id=#{project} OR
+        (s.repository=g.source_repository AND
+            ((g.target_id=#{project} AND t.repository=g.target_repository)
+             OR (g.target_id IS NULL AND g.target_repository=#{organization})))
+        ORDER BY g.granted_at DESC,g.id
+    </select>
+    <select id="read" resultType="com.morningtider.spk.upstream.entity.RecipeGrantDo">
+        SELECT <include refid="fields"/> FROM upstream_recipe_grants g
+        JOIN upstream_projects s ON s.id=g.source_id AND s.repository=g.source_repository
+        WHERE g.id=#{id}
+    </select>
+    <insert id="add">
+        INSERT INTO upstream_recipe_grants (id,recipe_key,version,source_id,source_repository,target_id,target_repository,actor,granted_at)
+        VALUES(#{id},#{recipeKey},#{version},#{sourceId},#{sourceRepository},#{targetId},#{targetRepository},#{actor},#{grantedAt})
+        ON CONFLICT DO NOTHING
+    </insert>
+    <delete id="revoke">
+        DELETE FROM upstream_recipe_grants WHERE source_id=#{project} AND id=#{id}
+    </delete>
+</mapper>

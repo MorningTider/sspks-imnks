@@ -222,7 +222,13 @@ const failureRange = computed(() => {
 const diagnostic = computed(() => {
     if (selectedStatus.value !== "FAILED") return;
     const range = failureRange.value;
-    if (range) return diagnoseLog(logIndex.value.lines, range.start, range.end);
+    if (range)
+        return diagnoseLog(
+            logIndex.value.lines,
+            range.start,
+            range.end,
+            failureStage.value ?? undefined,
+        );
 });
 const cache = computed(() => cacheReport(logIndex.value.lines));
 function locateDiagnosis() {
@@ -807,6 +813,40 @@ onUnmounted(() => {
                 >
                     失败原因 · {{ progress.failureReason }}
                 </p>
+                <div
+                    v-if="
+                        showingCurrentAttempt &&
+                        progress?.recovery &&
+                        (task?.state === 'FAILED' ||
+                            task?.state === 'TIMED_OUT')
+                    "
+                    class="recovery"
+                >
+                    <strong>调度补试</strong>
+                    <span
+                        v-if="
+                            progress.recovery.used != null &&
+                            progress.recovery.limit != null
+                        "
+                    >
+                        已用 {{ progress.recovery.used }} 次 · 剩余
+                        {{
+                            Math.max(
+                                0,
+                                progress.recovery.limit -
+                                    progress.recovery.used,
+                            )
+                        }}
+                        次
+                    </span>
+                    <span v-if="progress.recovery.earliestAt != null">
+                        最早可补试
+                        <PlatformDateTime
+                            :value="progress.recovery.earliestAt"
+                        />
+                    </span>
+                    <span>{{ progress.recovery.message }}</span>
+                </div>
                 <button
                     v-if="diagnostic"
                     type="button"
@@ -1187,6 +1227,17 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.recovery {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    padding: 8px 12px;
+    margin-block: 4px 8px;
+    background: #edf6f4;
+    color: #21554e;
+    border-radius: 7px;
+    font-size: 0.86rem;
+}
 .log-panel button.diagnosis {
     display: flex;
     align-items: center;

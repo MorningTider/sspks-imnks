@@ -371,6 +371,15 @@ onMounted(refresh);
             <p v-if="action === 'ASSIGN'" class="guidance">
                 重新分配将覆盖所选设备的灰度策略，已绑定的证书保持不变。
             </p>
+            <p
+                v-if="
+                    ['ASSIGN', 'PAUSE', 'REVOKE', 'ROLLBACK'].includes(action)
+                "
+                class="guidance"
+            >
+                设备退出保护批次后，异常阈值最高为剩余设备数。最近 5
+                分钟内没有分配后的有效快照、安装版本不符或状态未知时，计为缺反馈。实机验收异常优先计入失败。
+            </p>
             <p v-if="action === 'BIND' || certificate" class="guidance">
                 使用前请确认设备已配置双向
                 TLS。普通套件中心未提供客户端证书时，需使用设备侧代理。

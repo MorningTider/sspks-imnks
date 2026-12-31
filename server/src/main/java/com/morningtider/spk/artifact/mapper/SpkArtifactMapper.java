@@ -163,6 +163,14 @@ public interface SpkArtifactMapper extends BaseMapper<SpkArtifactDo> {
     List<PublishedVariant> publicationVariants(@Param("package") String packageId,
         @Param("exceptArtifact") String exceptArtifact);
 
+    /**
+     * 与隔离验收按相同顺序读取当前可以下载的基线版本。
+     *
+     * @param packageId 套件标识
+     * @return 仍在架的版本和架构
+     */
+    List<PublishedVariant> activeVariants(@Param("package") String packageId);
+
     record PublishedVariant(String version, String arch) {}
 
     int automaticPublicationHold(@Param("package") String packageId);

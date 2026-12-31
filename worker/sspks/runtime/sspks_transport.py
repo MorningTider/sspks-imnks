@@ -86,7 +86,7 @@ def request(password, route, fields=(), timeout=90, *, name=None, instance_passw
         if route == "/pool" and re.fullmatch(r"dockerInventory=gzip:[A-Za-z0-9+/]+=*", field):
             config += f'form-string = "{field}"\n'
             continue
-        command.extend(("--form-string" if field.startswith(("resources=", "metrics=", "processSample=",
+        command.extend(("--form-string" if field.startswith(("resources=", "metrics=", "processSample=", "proxy=",
                                                             "dockerInventory=", "dockerReclaimResult="))
                         else "--form", field))
     response = subprocess.run(

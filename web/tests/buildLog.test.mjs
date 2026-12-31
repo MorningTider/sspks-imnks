@@ -15,6 +15,51 @@ import {
     preferredLogError,
 } from "../src/utils/buildLog.ts";
 
+test("容器内存超限只接受宿主上报的资源阶段和判定记录", () => {
+    const lines = [
+        "exit 137 OOMKilled=false",
+        "Build example stage=resource-exhausted failed (CalledProcessError)",
+        "[worker-cause] container-oom",
+    ];
+    assert.equal(
+        diagnoseLog(lines, 0, 3, "resource-exhausted")?.category,
+        "构建容器内存超限",
+    );
+    assert.equal(diagnoseLog(lines, 0, 3, "custom-stage-1"), undefined);
+    lines[2] = "[worker-cause] docker-disk-full";
+    assert.equal(
+        diagnoseLog(lines, 0, 3, "resource-exhausted")?.category,
+        "Docker 存储空间不足",
+    );
+    assert.equal(diagnoseLog(lines, 0, 1, "resource-exhausted"), undefined);
+});
+
+test("区分授权快照错误、真实编译失败和构建资源不足", () => {
+    for (const [line, category] of [
+        ["[worker-cause] network-policy", "网络配置校验失败"],
+        ["[worker-cause] dependency-policy", "依赖源配置校验失败"],
+        ["[worker-cause] acceptance-policy", "验收配置校验失败"],
+        [
+            "worker failed - 无法核验平台验收参数，请检查 Worker 基线和审批修订。",
+            "验收配置校验失败",
+        ],
+        ["app.cs(10,5): error CS0103: name unavailable", "编译错误"],
+        ["error[E0308]: mismatched types", "编译错误"],
+        ["src/main.ts(10,5): error TS2304: missing type", "编译错误"],
+        ["main.go:12:6: undefined: pkg", "编译错误"],
+        ["[worker-cause] disk-full", "磁盘不足"],
+        ["./build: gcc: command not found", "构建工具缺失"],
+        [
+            "app.cpp:8:5: fatal error: ssl.h: No such file or directory",
+            "系统库或头文件缺失",
+        ],
+        ["ModuleNotFoundError: No module named 'example'", "项目依赖缺失"],
+        ["package requires a different Python", "构建工具版本不兼容"],
+        ["Environment download: NO_MATCH", "没有匹配的可信工具版本"],
+    ])
+        assert.equal(diagnoseLog([line], 0, 1)?.category, category, line);
+});
+
 test("CMake 可选能力探测仅作为信息，保留真正的配置和编译错误", () => {
     for (const line of [
         "-- Performing Test HAVE_NDIR_H - Failed",
@@ -163,6 +208,12 @@ test("阶段预览与带行号日志都不标红探测，截断预览和归档�
                 state.attempt.value = "a";
                 state.progress.value = {
                     failureReason: "依赖下载超时",
+                    recovery: {
+                        message: "等待下次定时检查",
+                        used: 1,
+                        limit: 2,
+                        earliestAt: 1700000000000,
+                    },
                     projectTests: {
                         stages: [],
                         current: {
@@ -187,6 +238,10 @@ test("阶段预览与带行号日志都不标红探测，截断预览和归档�
             }),
         );
         assert.ok(html.includes("失败原因 · 依赖下载超时"));
+        assert.match(
+            html,
+            /调度补试[\s\S]*已用 1 次[\s\S]*剩余 1 次[\s\S]*最早可补试[\s\S]*等待下次定时检查/,
+        );
         assert.ok(html.includes("项目测试 · 未配置"));
         assert.ok(html.includes("疑似网络连接 · " + location));
         assert.ok(

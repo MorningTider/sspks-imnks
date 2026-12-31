@@ -41,6 +41,26 @@ export interface SourcePolicy {
     allowTrustedImports?: boolean;
     requireWorkflowBuild: boolean;
     rules: SourceRule[];
+    releaseRules?: ReleaseRule[];
+}
+
+export interface ReleaseRule {
+    packageId: string;
+    mode: "FIRST_OR_CROSS" | "CROSS" | "REPLAY_OR_CROSS";
+    device: boolean;
+    business: boolean;
+    backup: boolean;
+}
+
+export interface StableEvidence {
+    mode: ReleaseRule["mode"] | null;
+    baseline: string | null;
+    scope: string | null;
+    previousVersion: string | null;
+    status: string;
+    passed: string[];
+    missing: string[];
+    devicePassed: boolean;
 }
 
 export interface OriginRecord {
@@ -59,6 +79,7 @@ export interface OriginHistory {
     known: boolean;
     events: OriginRecord[];
     legacyEvidence?: LegacyEvidence;
+    releaseEvidence?: StableEvidence;
 }
 
 const packages = "/api/admin/packages/";

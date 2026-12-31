@@ -26,6 +26,7 @@ import com.morningtider.spk.build.toolchain.ToolchainCatalog.Resolution;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.AutomationSettings.Environment;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.upstream.dto.RecipeGrantDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto;
 import com.morningtider.spk.upstream.dto.UpstreamAnalysisDto.BuildLocation;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.FlowCall;
@@ -33,13 +34,16 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Variant;
+import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto.Reuse;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.service.RecipeGrantService;
 import com.morningtider.spk.upstream.service.UpstreamAnalysisService;
 import jakarta.annotation.Resource;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -311,6 +315,72 @@ class AutomaticToolchainFlowTest {
             INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch,deployment_policy)
             VALUES('p','Repository','https://github.com/team/repo','BRANCH','main','main','CONTAINER_ALLOWED')
             """);
+    }
+
+    @Resource
+    private RecipeGrantService grants;
+
+    @Resource
+    private SqlSession session;
+
+    private String grantFixture(boolean organization) {
+        db.update("""
+            INSERT INTO upstream_projects(id,name,repository,source,ref_name,fallback_branch) VALUES
+            ('q','New','https://github.com/team/service','BRANCH','main','main'),
+            ('r','Other','https://github.com/team-next/other','BRANCH','main','main')
+            """);
+        BuildPipelineDto base = save("npm", LOCK);
+        pipelines.publishRecipe("node", "p", base.id(), "admin");
+        RecipeGrantDto.Request request = new RecipeGrantDto.Request("node",
+            1,
+            organization ? null : "q",
+            organization);
+        grants.grant("p", request, "admin");
+        grants.grant("p", request, "admin");
+        assertEquals(1, grants.list("p").issued().size());
+        assertEquals(1, grants.list("p").versions().size());
+        assertEquals(0, grants.list("r").received().size());
+        return grants.list("q").received().getFirst().id();
+    }
+
+    @Test
+    void reusesOnlyThePublishedVersionAndRequiresTargetIdentity() {
+        String id = grantFixture(false);
+        assertThrows(UpstreamException.class, () -> grants.preview("r", id));
+        assertThrows(UpstreamException.class, () ->
+            grants.bind("q", new Reuse(id, INFO)));
+        assertThrows(UpstreamException.class, () ->
+            grants.bind("q",
+                new Reuse(id,
+                    INFO.replace("fixture", "other").replace("geminilake",
+                        "armv8"))));
+        BuildPipelineDto draft = grants.bind("q",
+            new Reuse(id, INFO.replace("fixture", "other")));
+        assertNull(draft.approvedBy());
+        assertNull(draft.id());
+        assertEquals("q", draft.projectId());
+        assertEquals(LOCK, draft.stages().getFirst().toolchainLock());
+        BuildPipelineDto saved = pipelines.create("q", draft);
+        assertNull(saved.approvedBy());
+        grants.revoke("p", id);
+        assertThrows(UpstreamException.class, () -> grants.preview("q", id));
+        assertEquals(1, pipelines.list("q").size());
+    }
+
+    @Test
+    void organizationIsAnExactOriginAndPathAndSourceChangesInvalidateIt() {
+        String id = grantFixture(true);
+        assertEquals("https://git.example.com/team/one",
+            RecipeGrantServiceImpl.organization("https://git.example.com/team/one/repo.git"));
+        assertNull(RecipeGrantServiceImpl.organization("https://git.example.com/team/../repo"));
+        assertNull(RecipeGrantServiceImpl.organization("https://git.example.com/only"));
+        assertThrows(UpstreamException.class, () -> grants.preview("r", id));
+        assertThrows(UpstreamException.class, () -> grants.revoke("q", id));
+        assertEquals("p", grants.preview("q", id).projectId());
+        db.update("UPDATE upstream_projects SET repository='https://github.com/team/else' WHERE id='p'");
+        session.clearCache();
+        assertThrows(UpstreamException.class, () -> grants.preview("q", id));
+        grants.revoke("p", id);
     }
 
     private BuildPipelineDto save(String template, String lock) {

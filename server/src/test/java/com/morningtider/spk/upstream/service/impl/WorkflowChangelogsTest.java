@@ -15,12 +15,14 @@ import com.morningtider.spk.ai.service.AiChangelogService;
 import com.morningtider.spk.build.dto.BuildChangelogDto;
 import com.morningtider.spk.build.support.BuildPackageInfo;
 import com.morningtider.spk.upstream.dto.ForgeOriginDto;
+import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ChangelogMode;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Settings;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.service.GitCredentialService;
 import com.morningtider.spk.upstream.service.GitForgeCatalog;
 import com.morningtider.spk.upstream.service.UpstreamVersionService;
 import com.morningtider.spk.upstream.service.impl.WorkflowSnapshots.SourceSnapshot;
@@ -42,6 +44,8 @@ class WorkflowChangelogsTest {
     changelog="保留端口和原配置。"
     """;
 
+    private final HttpsGitVersionLookup git = mock(HttpsGitVersionLookup.class);
+    private final GitCredentialService credentials = mock(GitCredentialService.class);
     private final UpstreamVersionService versions = mock(UpstreamVersionService.class);
     private final AiChangelogService summaries = mock(AiChangelogService.class);
     private final WorkflowChangelogs service = new WorkflowChangelogs();
@@ -50,6 +54,8 @@ class WorkflowChangelogsTest {
     @BeforeEach
     void connect() {
         ReflectionTestUtils.setField(service, "versions", versions);
+        ReflectionTestUtils.setField(service, "git", git);
+        ReflectionTestUtils.setField(service, "credentials", credentials);
         ReflectionTestUtils.setField(service, "summaries", summaries);
     }
 
@@ -89,7 +95,6 @@ class WorkflowChangelogsTest {
             null,
             null);
         ForgeReleases forges = new ForgeReleases();
-        HttpsGitVersionLookup git = mock(HttpsGitVersionLookup.class);
         GitForgeCatalog catalog = mock(GitForgeCatalog.class);
         ForgeHttp http = mock(ForgeHttp.class);
         ReflectionTestUtils.setField(forges, "git", git);
@@ -129,6 +134,10 @@ class WorkflowChangelogsTest {
         when(git.lookup(repository, "TAG", tag, null)).thenReturn(new UpstreamCandidateDto("TAG", tag, "4".repeat(40)));
         assertEquals("本次使用上游 demo " + tag + "。",
             service.resolve("p", step("AI"), snapshot).changelog().text());
+        when(git.commitTitle(repository, sha, null)).thenReturn("Title of the original commit");
+        assertEquals("Title of the original commit",
+            service.resolve("p", step("UPSTREAM"), snapshot).changelog().text());
+        verifyNoInteractions(credentials);
         when(catalog.resolve(origin)).thenReturn(new ForgeOriginDto(origin, "GIT", 2));
         assertNull(service.resolve("p", step("AI"), snapshot).changelog().text());
     }
@@ -207,6 +216,31 @@ class WorkflowChangelogsTest {
     }
 
     @Test
+    void explicitCommitModePublishesOnlyThePinnedTitleFromACredentialedBranch() throws Exception {
+        var snapshot = source("BRANCH", "bound");
+        var access = new GitRepositoryAccessDto("user", "fixture");
+        when(credentials.resolve("bound", REPO)).thenReturn(access);
+        when(git.commitTitle(REPO, snapshot.candidate().commitSha(), access)).thenReturn("Add object menus, typed batch editing and single-database backups");
+        var result = service.resolve("p", step("COMMIT"), snapshot);
+        String info = BuildPackageInfo.withChangelog(INFO,
+            result.changelog(),
+            null);
+        assertEquals("Add object menus, typed batch editing and single-database backups",
+            BuildPackageInfo.inspect(info).get("changelog"));
+        assertTrue(result.message().contains("提交标题"));
+        verifyNoInteractions(versions, summaries);
+    }
+
+    @Test
+    void publicBranchAutomaticallyUsesTheFixedTitle() throws Exception {
+        var snapshot = source("BRANCH", null);
+        when(versions.publicCommitTitle(REPO, "b".repeat(40))).thenReturn("Add object menus");
+        assertEquals("Add object menus",
+            service.resolve("p", step("UPSTREAM"), snapshot).changelog().text());
+        verifyNoInteractions(credentials, summaries, git);
+    }
+
+    @Test
     void branchUsesPinnedCommitWithoutLookingUpARelease() throws Exception {
         SourceSnapshot branch = new SourceSnapshot(new UpstreamCandidateDto("BRANCH", "main", "f".repeat(40)),
             REPO + ".git/",
@@ -218,7 +252,68 @@ class WorkflowChangelogsTest {
             null);
         assertEquals("本次使用 app 的 main 分支，提交 ffffffffffff。",
             service.resolve("p", step("AI"), branch).changelog().text());
+        verify(versions).publicCommitTitle(REPO + ".git/", "f".repeat(40));
+        verifyNoInteractions(summaries, credentials, git);
+    }
+
+    @Test
+    void noPrivateLookupUnlessThePackagingNodeExplicitlyOptsIn() throws Exception {
+        var snapshot = source("BRANCH", "bound");
+        for (String mode : List.of("UPSTREAM", "AI", "AI_CUSTOM")) {
+            var resolution = service.resolve("p", step(mode), snapshot);
+            assertNull(resolution.changelog().text());
+            assertTrue(resolution.message().contains("Git 凭证"));
+        }
+        var noRepo = new SourceSnapshot(UpstreamCandidateDto.workspace(),
+            "",
+            "bound",
+            null,
+            null,
+            null,
+            null,
+            null);
+        assertNull(service.resolve("p", step("COMMIT"), noRepo).changelog().text());
+        verifyNoInteractions(versions, credentials, summaries, git);
+    }
+
+    @Test
+    void disabledCredentialAndBlankTitlesCannotLeakOtherSources() throws Exception {
+        var snapshot = source("RELEASE", "disabled");
+        when(credentials.resolve("disabled", REPO)).thenThrow(new UpstreamException(UpstreamErrorCode.GIT_CREDENTIAL_DISABLED));
+        var unavailable = service.resolve("p", step("COMMIT"), snapshot);
+        assertNull(unavailable.changelog().text());
+        verifyNoInteractions(git);
+        when(git.commitTitle(REPO, "b".repeat(40), null)).thenReturn("\u200b");
+        assertNull(service
+                .resolve("p", step("COMMIT"), source("TAG", null))
+                .changelog()
+                .text());
         verifyNoInteractions(versions, summaries);
+    }
+
+    @Test
+    void missingReleaseCanUsePublicTitleForAiWithCustomSuffix() throws Exception {
+        when(versions.releaseNotesByTag(REPO, TAG)).thenThrow(new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE));
+        when(versions.publicCommitTitle(REPO, "b".repeat(40))).thenReturn("Add backup");
+        when(summaries.summarize("p", "Add backup")).thenReturn("新增备份。");
+        var result = service.resolve("p",
+            step("AI_CUSTOM"),
+            source("TAG", null));
+        assertTrue(result.message().contains("公开提交标题"));
+        assertEquals("新增备份。　保留端口和原配置。",
+            BuildPackageInfo.inspect(BuildPackageInfo.withChangelog(INFO, result.changelog(), null)).get("changelog"));
+        verifyNoInteractions(git, credentials);
+    }
+
+    @Test
+    void unavailableCommitDoesNotBlockAPackageOrCallAi() throws Exception {
+        when(versions.publicCommitTitle(REPO, "b".repeat(40))).thenThrow(new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE));
+        var fallback = service.resolve("p",
+            step("AI_CUSTOM"),
+            source("BRANCH", null));
+        assertTrue(fallback.changelog().text().contains("提交 bbbbbbbbbbbb"));
+        assertTrue(fallback.changelog().appendCustom());
+        verifyNoInteractions(credentials, summaries, git);
     }
 
     @Test

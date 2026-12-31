@@ -61,13 +61,19 @@ public class BuildFailureDiagnosis {
             case "dependency-integrity" -> "依赖校验失败，请核对锁文件、依赖来源和摘要";
             case "dependency-auth" -> "依赖源授权或 TLS 校验失败，请检查依赖源凭证及证书";
             case "dependency-missing" -> "已授权依赖源未找到所需文件，请核对版本、架构和来源配置";
-            case "resource-exhausted" -> "构建资源不足，请检查 Worker 和 Docker 的可用内存及磁盘空间";
+            case "resource-exhausted" -> fromLog(id,
+                stage,
+                completedAt,
+                "构建资源不足，请检查 Worker 和 Docker 的可用内存及磁盘空间");
             case "docker-mount" -> mountFailure();
             case "fetch-source" -> fromLog(id,
                 stage,
                 completedAt,
                 "拉取源码失败，请核对仓库地址和固定提交");
-            case "prepare-workspace" -> "创建工作目录失败，请检查 Worker 临时目录权限和磁盘空间";
+            case "prepare-workspace" -> fromLog(id,
+                stage,
+                completedAt,
+                "工作区准备失败，请核对 Worker 授权清单、目录权限与空间");
             case "prepare-archive" -> "读取应用归档失败，请检查上游产物绑定";
             case
                 "prepare-icon",
@@ -110,6 +116,17 @@ public class BuildFailureDiagnosis {
             stage).category();
         if (category == null) return fallback;
         return switch (category) {
+            case "网络配置校验失败" -> "网络配置校验失败，请在「服务连接与代理」检查已登记出口及平台与 Worker 的共享目录";
+            case "依赖源配置校验失败" -> "依赖源配置校验失败，请在「依赖源」核对目录修订、仓库授权和代理";
+            case "验收配置校验失败" -> "验收配置校验失败，请核对 Worker 验收基线和已审批的规则修订";
+            case "后续步骤依赖传输中断" -> "已有命令执行，请核对依赖下载记录和已完成步骤的影响，再决定是否手动重试";
+            case "执行超时" -> "执行超时，请核对失败步骤的耗时和超时设置";
+            case "编译错误" -> "编译错误，请从日志定位首条编译诊断，核对源码和编译参数后再构建";
+            case "Docker 存储空间不足" -> "Docker 存储空间或配额不足，请核对引擎磁盘限额及可回收的构建资源";
+            case "磁盘不足" -> "磁盘不足，请检查 Worker 工作目录、缓存可用空间及磁盘预留";
+            case "构建容器内存超限", "BuildKit 容器内存超限" -> category +
+                "，Docker 已确认 OOMKilled。请核对容器额度，降低构建并发或改用内存充足的 Worker 后再手动重试";
+            case "内存不足" -> "内存分配失败，请核对宿主机和进程可用内存";
             case "没有匹配的可信工具版本" -> "请在项目环境适配中同步可信目录，核对目标架构、版本范围和镜像变体";
             case "构建工具版本不兼容" -> "请核对当前提交的工具声明、已锁版本和项目允许升级的范围";
             case "构建工具缺失" -> "请检查执行镜像中的命令和 PATH，添加含所需编译器或解释器的候选";

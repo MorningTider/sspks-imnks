@@ -33,6 +33,8 @@ class WorkflowRecoveryTest {
         assertNull(reason("FAILED", "source-transient", false, 0, 300000));
         assertNull(reason("FAILED", "source-transient", false, 1, 300000));
         assertNotNull(reason("FAILED", "source-transient", false, 2, 300000));
+        assertNull(reason("FAILED", "resource-exhausted", true, 1, 300001));
+        assertNotNull(reason("FAILED", "resource-exhausted", true, 2, 300001));
         assertNull(reason("TIMED_OUT", null, true, 1, 300001));
         assertNotNull(reason("TIMED_OUT", null, false, 0, 300001));
     }

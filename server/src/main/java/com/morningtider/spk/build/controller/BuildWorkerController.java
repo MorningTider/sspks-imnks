@@ -24,9 +24,12 @@ import com.morningtider.spk.build.vo.BuildPipelineVo;
 import com.morningtider.spk.build.vo.BuildTaskVo;
 import com.morningtider.spk.common.util.ResultUtils;
 import com.morningtider.spk.common.vo.Result;
+import com.morningtider.spk.platform.component.DependencyVerifications;
+import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.RuntimePolicy;
 import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
+import com.morningtider.spk.platform.vo.DependencyVerificationVo;
 import com.morningtider.spk.upstream.dto.GitRepositoryAccessDto;
 import jakarta.annotation.Resource;
 import java.security.Principal;
@@ -59,6 +62,9 @@ public class BuildWorkerController {
 
     @Resource
     private DependencySourcesService dependencySources;
+
+    @Resource
+    private DependencyVerifications probes;
 
     @Resource
     private PlatformSettingsService policies;
@@ -141,6 +147,50 @@ public class BuildWorkerController {
     }
 
     /**
+     * 空闲时仅领取当前账号的单出口样本检测。
+     *
+     * @param principal 已认证的执行账号
+     * @return 当前租约，无检测时为空
+     */
+    @PostMapping("/dependency-probes/claim")
+    public Result<DependencyVerificationVo.Claim> claimProbe(Principal principal) {
+        return ResultUtils.success(probes.claim(principal.getName()));
+    }
+
+    /**
+     * 回报受限的检测计量值，不接收原始正文、地址或异常信息。
+     *
+     * @param id 探测标识
+     * @param leaseId 本次领取标识
+     * @param outcome 结论
+     * @param bytes 样本大小
+     * @param elapsedMillis 用时
+     * @param digest 样本摘要
+     * @param proxy 实际代理标识
+     * @param principal 已认证的执行账号
+     * @return 确认
+     */
+    @PostMapping("/dependency-probes/{id}/finish")
+    public Result<Void> finishProbe(@PathVariable String id,
+        @RequestParam String leaseId,
+        @RequestParam DependencyVerifications.Outcome outcome,
+        @RequestParam int bytes,
+        @RequestParam long elapsedMillis,
+        @RequestParam(required = false) String digest,
+        @RequestParam(required = false) String proxy,
+        Principal principal) {
+        probes.finish(principal.getName(),
+            id,
+            leaseId,
+            outcome,
+            bytes,
+            elapsedMillis,
+            digest,
+            proxy);
+        return ResultUtils.success();
+    }
+
+    /**
      * 领取一个固定镜像缓存任务。
      *
      * @param offlineImages 此执行端能否读取离线镜像归档
@@ -201,6 +251,7 @@ public class BuildWorkerController {
      * @param dependencySourcesSha256 Worker 受信依赖源目录摘要
      * @param dependencyCatalog 是否支持本机共享的依赖源授权副本
      * @param pythonWheels 支持 BuildKit 在命令执行前准备离线 Python wheel
+     * @param executionPermit 执行第一条项目命令前向平台申请许可
      * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
      */
@@ -223,6 +274,7 @@ public class BuildWorkerController {
         @RequestParam(required = false) String dependencySourcesSha256,
         @RequestParam(defaultValue = "false") boolean dependencyCatalog,
         @RequestParam(defaultValue = "false") boolean pythonWheels,
+        @RequestParam(defaultValue = "false") boolean executionPermit,
         @RequestParam(defaultValue = "0") int executionVersion,
         @RequestParam(defaultValue = "0") int buildLimit,
         @RequestParam(defaultValue = "0") int builderLimit,
@@ -233,7 +285,8 @@ public class BuildWorkerController {
         @RequestParam(required = false) String targetPlatform,
         Principal principal) {
         admission.lockQueue();
-        RuntimePolicy runtime = policies.automation().runtime();
+        AutomationSettings settings = policies.automation();
+        RuntimePolicy runtime = settings.runtime();
         BuildCapacity capacity = new BuildCapacity(executionVersion,
             buildLimit,
             clientLimit,
@@ -284,6 +337,8 @@ public class BuildWorkerController {
             dependencySourcesSha256,
             pythonWheels,
             dependencyCatalog);
+        boolean permit = heartbeat && executionPermit;
+        if (claim != null && permit) buildTaskService.reserveExecution(claim.leaseId());
         environmentMonitor.observe(principal.getName(),
             pipelineSchemaVersion,
             capacity,
@@ -318,7 +373,28 @@ public class BuildWorkerController {
                       claim.executionBudget(),
                       claim.managedAcceptance(),
                       claim.dependencySources(),
-                      claim.environmentPlan()));
+                      claim.environmentPlan(),
+                      permit,
+                      permit && settings.resourceScheduling()
+                          ? settings.memoryHeadroomMiB()
+                          : 0));
+    }
+
+    /**
+     * 在首次执行项目命令前核对执行身份和当前租约，等待数据库提交后放行。
+     *
+     * @param id 构建标识
+     * @param leaseId 执行端得到的租约令牌
+     * @param principal 已认证的执行账号
+     * @return 仅首次有效请求可获得执行许可
+     */
+    @PostMapping("/{id}/execution-permit")
+    public Result<Boolean> grantExecution(@PathVariable String id,
+        @RequestParam String leaseId,
+        Principal principal) {
+        buildTaskService.grantExecution(id,
+            WorkerLease.scope(principal.getName(), leaseId));
+        return ResultUtils.success(true);
     }
 
     /**

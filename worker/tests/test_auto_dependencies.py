@@ -120,6 +120,37 @@ class AutoDependenciesTest(unittest.TestCase):
                            cwd=self.home, env=self.env, check=True, timeout=15, stdout=subprocess.DEVNULL)
             self.assertTrue((self.home / "node_modules/example/package.json").exists())
 
+    def test_disk_reserve_checks_policy_once_and_never_bypasses_the_minimum(self):
+        stage = auto.Stage(self.workspace, self.home / "auto-dependencies", time.monotonic() + 15, shared=True)
+        low = shutil.disk_usage(self.workspace)._replace(free=10)
+        restored = low._replace(free=100)
+        with patch.object(auto, "minimum_workspace_bytes", return_value=20), \
+                patch.object(auto.shutil, "disk_usage", side_effect=[low, restored, low]), \
+                patch.object(stage, "prune") as prune:
+            self.assertEqual(stage.budget(), 80)
+            with self.assertRaises(auto.DependencySpaceError):
+                stage.budget()
+            prune.assert_called_once_with()
+        self.assertEqual(self.requests, [])
+
+    def test_corrupt_cache_with_locked_size_repairs_once_but_still_verifies_download(self):
+        stage = auto.Stage(self.workspace, self.home / "cache", time.monotonic() + 10)
+        payload = b"trusted"
+        blob = auto.Blob("pkg.tgz", auto.NPM, "/pkg/-/pkg.tgz", sha(payload), size=len(payload))
+        key = sha(f"{stage.namespace}:sha256:{blob.digest}".encode())
+        entry = stage.cache / key
+        entry.write_bytes(payload * 4)
+        self.content[(blob.origin, blob.resource)] = payload
+        with patch.object(stage, "budget", return_value=len(payload)):
+            stage.materialize(blob)
+        self.assertEqual(entry.read_bytes(), payload)
+        self.assertEqual(len(self.requests), 1)
+        entry.write_bytes(b"bad")
+        self.content[(blob.origin, blob.resource)] = b"altered"
+        with self.assertRaises(auto.DependencyIntegrityError):
+            stage.materialize(blob)
+        self.assertFalse(entry.exists())
+
     def test_cache_is_isolated_by_project_and_target(self):
         self.npm()
         for project, target in (("first", "linux/amd64"), ("second", "linux/amd64"),
@@ -488,6 +519,51 @@ checksum="{sha(archive)}"
         self.central(prefix + ".pom", pom.encode())
         self.central(prefix + ".jar", name.encode())
         return prefix
+
+    def test_maven_overridden_bom_and_plugin_classpaths_are_independent(self):
+        from sspks.build.sspks_maven import MavenResolver, Model, xml
+        resolver = MavenResolver(lambda path: None)
+        prerequisite = resolver.model(xml("<project><prerequisites><maven>3.0</maven></prerequisites></project>"))
+        self.assertEqual(prerequisite.properties["project.prerequisites.maven"], "3.0")
+        key = ("org.example", "api")
+        for version in ("1", "2"):
+            resolver.models[("org.example", "bom", version)] = Model(versions={key: version})
+            resolver.models[(*key, version)] = Model()
+        resolver.models[("org.example", "base", "1")] = resolver.model(xml("""
+          <project><groupId>org.example</groupId><artifactId>base</artifactId><version>1</version>
+          <properties><lib.version>1</lib.version></properties>
+          <dependencyManagement><dependencies><dependency><groupId>org.example</groupId>
+          <artifactId>bom</artifactId><version>${lib.version}</version><type>pom</type><scope>import</scope>
+          </dependency></dependencies></dependencyManagement></project>"""))
+        for version in ("2", "1"):
+            model = resolver.model(xml(f"""<project><parent><groupId>org.example</groupId>
+                <artifactId>base</artifactId><version>1</version></parent><artifactId>child</artifactId>
+                <properties><lib.version>{version}</lib.version></properties></project>"""))
+            self.assertEqual(model.versions[key], version)
+        common = ("org.example", "common", "1")
+        def dependency(name):
+            return xml(f"<dependency><groupId>org.example</groupId><artifactId>{name}</artifactId><version>1</version></dependency>")
+        resolver.models[common] = Model(dependencies=[dependency("api")])
+        for version in ("1", "2"):
+            plugin = ("org.example", "compiler", version)
+            direct = dependency("common")
+            import xml.etree.ElementTree as ET
+            ET.SubElement(direct, "optional").text = "true"
+            resolver.models[plugin] = Model(versions={key: version}, dependencies=[direct])
+            resolver.artifact(plugin, "maven-plugin", "", {}, set(), 1)
+        self.assertEqual({gav[2] for gav, *_ in resolver.resolved if gav[:2] == key}, {"1", "2"})
+
+    def test_maven_stages_exact_provider_and_launcher_for_platform_tests(self):
+        from sspks.build.sspks_maven import MavenResolver, Model
+        resolver = MavenResolver(lambda path: None)
+        resolver.defaults = lambda packaging, version: {("org.apache.maven.plugins", "maven-surefire-plugin"): "3.5.6"}
+        resolver.load = lambda gav: Model()
+        resolver.project("""<project><groupId>org.example</groupId><artifactId>app</artifactId><version>1</version>
+            <dependencies><dependency><groupId>org.junit.platform</groupId><artifactId>junit-platform-engine</artifactId>
+            <version>1.11.4</version><scope>test</scope></dependency></dependencies></project>""", "3.9.11")
+        resolved = {gav for gav, *_ in resolver.resolved}
+        self.assertIn(("org.apache.maven.surefire", "surefire-junit-platform", "3.5.6"), resolved)
+        self.assertIn(("org.junit.platform", "junit-platform-launcher", "1.11.4"), resolved)
 
     def test_maven_static_pom_includes_parent_bom_transitive_and_default_plugins(self):
         bindings = b"""<component-set><components><component>
@@ -979,3 +1055,41 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
                        timeout=45, check=True, stdout=subprocess.DEVNULL)
         self.assertTrue((self.home / "payload/dist/sample-1.0-py3-none-any.whl").exists())
         self.assertFalse(any(p.name.startswith("sample_backend") for p in (self.home / "payload/dist").iterdir()))
+
+
+class ParallelLocksTest(unittest.TestCase):
+    def test_parallel_context_budget_and_integrity_stop(self):
+        import threading
+        from contextvars import ContextVar
+        route = ContextVar("sample_route", default="")
+        route.set("private")
+        for fail in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                directory = root / "mount"
+                directory.mkdir()
+                stage = auto.Stage(directory, root / "objects", time.monotonic() + 30)
+                gate = threading.Barrier(4, timeout=5)
+                connections = set()
+                bodies = [str(i).encode() for i in range(16)]
+                for index, body in enumerate(bodies):
+                    stage.add(auto.Blob(str(index), auto.NPM, "/a/-/a-" + str(index) + ".tgz", sha(body)))
+
+                def download(host, key, deadline, limit, write, **options):
+                    self.assertEqual(route.get(), "private")
+                    connections.add(id(auto.CONNECTIONS.get()))
+                    gate.wait()
+                    value = int(key.split("-")[-1].split(".")[0])
+                    write(b"wrong" if fail and not value else bodies[value])
+
+                with patch.object(auto, "fetch", download):
+                    if fail:
+                        with self.assertRaises(auto.DependencyIntegrityError):
+                            stage.finish("npm")
+                        self.assertFalse((directory / "4").exists())
+                        self.assertFalse((directory / ".sspks-auto-v1").exists())
+                    else:
+                        stage.finish("npm")
+                        self.assertEqual(auto.MAX_TOTAL - sum(map(len, bodies)), stage.left)
+                        self.assertEqual([p.read_bytes() for p in (directory / str(i) for i in range(16))], bodies)
+                self.assertEqual(4, len(connections))

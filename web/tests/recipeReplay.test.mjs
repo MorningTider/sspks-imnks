@@ -21,6 +21,30 @@ function view(data) {
         }],
     }));
 }
+test("历史成功建议只复用差异，新任务不继承输出与审批", async () => {
+    const html = await renderToString(h({
+        ...Panel,
+        setup(props, context) {
+            const state = Panel.setup(props, context);
+            state.matches.value = [{
+                id: "source", failedTask: "old", replayId: "prior",
+                approvedBy: "reviewer", platform: "linux/amd64",
+                stage: "custom-stage-1", image: "sha256:" + "a".repeat(64),
+                commitSha: "b".repeat(40), digest: "d".repeat(64),
+                changes: { artifactPath: {before: "dist", after: "<custom>"} },
+            }];
+            return state;
+        },
+    }, { project:"project", taskId:"current",
+        failedTask:{id:"current", state:"FAILED", pipelineRevisionId:"fixed"} }));
+    assert.match(html, /查找相同故障的已批准修复/);
+    assert.match(html, /复用差异并重新试构建/);
+    assert.match(html, /&lt;custom&gt;/);
+    assert.doesNotMatch(html, /批准这份修复修订/);
+    const queued = await view({reusedFrom:"prior",replayId:"trial",replayState:"QUEUED"});
+    assert.match(queued, /复用自修复记录/);
+    assert.doesNotMatch(queued,/批准这份修复修订/);
+});
 test("建议只可提交试构建，保留修改前后的原文", async () => {
     const html=await view({});
     assert.match(html,/保存修复草稿并试构建/);

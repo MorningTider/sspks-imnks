@@ -17,4 +17,5 @@ public record AiRecipeRepairRecordDto(String id,
     String digest,
     String requestedBy,
     String approvedBy,
-    String gitBinding) {}
+    String gitBinding,
+    String reusedFrom) {}

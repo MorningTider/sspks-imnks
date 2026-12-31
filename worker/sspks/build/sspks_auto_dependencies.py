@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager
-from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
+from threading import RLock
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -39,6 +41,10 @@ from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, resource_cac
 
 class DependencyFetchUnavailable(DependencyArchiveError):
     """A transient transport failure. Policy and integrity failures are not retryable."""
+
+
+class DependencySpaceError(DependencyArchiveError):
+    """The Worker needs additional free space before it may stage more files."""
 
 
 class DependencyNotFound(DependencyArchiveError):
@@ -231,11 +237,11 @@ def registry_download(origin, resource, deadline, limit, write, *, base=None):
             if last:
                 # A 404 from a lagging mirror cannot rule out a release on the unreachable origin.
                 raise transient or error
-            routes.note_retry(origin, target, choices[index + 1])
+            routes.note_retry(origin, target, choices[index + 1], resource)
 
 
 def _download(origin, resource, deadline, limit, write, target):
-    with routes.attempt(origin, target) as endpoint:
+    with routes.attempt(origin, target, resource) as endpoint:
         try:
             received = _transfer(origin, resource, deadline, limit, write, target)
         except DependencyNotFound:
@@ -350,8 +356,10 @@ class Stage:
         self.platform = "linux/amd64"
         self.left = MAX_TOTAL
         self.entries = MAX_ENTRIES
+        self.space_checked = False
         self.metadata_left = 4 * MAX_TOTAL
         self.hits = 0
+        self.lock = RLock()
         self.plan = {}
         self.generated = {}
         self.ready = set()
@@ -391,11 +399,25 @@ class Stage:
         check(len(self.plan) <= MAX_FILES, "Too many locked dependency files.")
 
     def budget(self):
+        with self.lock:
+            return self._available()
+
+    def _available(self):
         remaining(self.deadline)
         free = shutil.disk_usage(self.directory).free - minimum_workspace_bytes()
-        allowed = min(self.left, free)
-        check(allowed > 0, "Insufficient dependency budget or free space.")
-        return allowed
+        if self.left <= 0:
+            raise DependencyArchiveError("Dependency size exceeds the step budget.")
+        if free <= 0 and self.shared and not self.space_checked:
+            # Reuse the normal retirement policy and locks, never evict a live entry or widen the budget.
+            self.space_checked = True
+            self.prune()
+            remaining(self.deadline)
+            free = shutil.disk_usage(self.directory).free - minimum_workspace_bytes()
+            self.log("[dependency-repair] cache policy reapplied; disk reserve " +
+                     ("restored." if free > 0 else "still insufficient."))
+        if free <= 0:
+            raise DependencySpaceError("Insufficient free space for dependency staging.")
+        return min(self.left, free)
 
     def retry_file(self, action):
         # A 404 excludes that route only for this file, not for later packages or leases.
@@ -471,21 +493,34 @@ class Stage:
         if not self.shared:
             return self._stage_blob(blob, entry)
         with lease(entry, self.deadline):
-            if entry.exists() or entry.is_symlink():
-                info = entry.lstat()
-                check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid(),
-                      "Unsafe Worker dependency cache entry.")
             self._stage_blob(blob, entry)
 
     def _stage_blob(self, blob, entry):
         limit = min(MAX_BLOB, self.budget())
-        if entry.exists():
-            check(entry.stat().st_size <= limit, "Cached dependency exceeds the step budget.")
-            if self.checksum(entry, blob):
-                self.hits += 1
-                os.utime(entry)
-            else:
+        if entry.exists() or entry.is_symlink():
+            # A digest match with a conflicting locked size must remain terminal.
+            # Recheck even an oversized entry if its replacement would fit and no decompression is needed.
+            info = entry.lstat()
+            check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid(),
+                  "Unsafe Worker dependency cache entry.")
+            can_repair = (blob.size is not None and blob.size <= limit and info.st_size <= MAX_BLOB
+                          and not blob.algorithm.startswith("go-"))
+            check(info.st_size <= limit or can_repair, "Cached dependency exceeds the step budget.")
+            try:
+                invalid = not self.checksum(entry, blob)
+            except (zipfile.BadZipFile, zlib.error):
+                # A corrupt cached Go module may be downloaded again. Never retry a bad response.
+                invalid = True
+            if invalid:
+                remaining(self.deadline)
                 entry.unlink()
+                if self.shared:
+                    account(removed=info.st_size)
+                self.log("[dependency-repair] invalid cache entry removed; rechecking locked download.")
+            else:
+                with self.lock:
+                    self.hits += 1
+                os.utime(entry)
         if self.shared:
             if entry.exists():
                 account(hits=1)
@@ -497,7 +532,11 @@ class Stage:
                 temporary = Path(attempt) / "download"
                 with temporary.open("xb") as stream:
                     self.download(blob.origin, blob.resource, limit, stream, base=blob.base)
-                if not self.checksum(temporary, blob):
+                try:
+                    valid = self.checksum(temporary, blob)
+                except (zipfile.BadZipFile, zlib.error) as error:
+                    raise DependencyIntegrityError(f"Invalid dependency archive from {blob.origin}.") from error
+                if not valid:
                     raise DependencyIntegrityError(f"Dependency checksum mismatch from {blob.origin}.")
                 if temporary.stat().st_dev != self.cache.stat().st_dev:
                     pending = entry.with_suffix(".stage")
@@ -507,8 +546,9 @@ class Stage:
                     temporary = pending
                 temporary.replace(entry)
         size = entry.stat().st_size
-        check(0 < size <= self.budget(), "Dependency is empty or exceeds available disk.")
-        self.left -= size
+        with self.lock:
+            check(0 < size <= self.budget(), "Dependency is empty or exceeds available disk.")
+            self.left -= size
         if blob.path.endswith(".crate"):
             vendor_crate(entry, blob, self)
             return
@@ -519,10 +559,39 @@ class Stage:
                 remaining(self.deadline)
                 target.write(block)
 
+    def locked_downloads(self, blobs):
+        """Bound parallelism to independent immutable registry files. Only one wave can be active."""
+        lanes = [copy_context() for _ in range(4)]
+        for lane in lanes:
+            lane.run(CONNECTIONS.set, {})
+        try:
+            with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="spk-pinned") as workers:
+                for offset in range(0, len(blobs), len(lanes)):
+                    wave = blobs[offset:offset + len(lanes)]
+                    # Reserve for all temporary downloads and independent staging copies.
+                    # Never race two copies of one digest, even with a private per-attempt cache.
+                    if (len(set(b.digest for b in wave)) != len(wave)
+                            or self.budget() < MAX_BLOB * len(wave)
+                            or shutil.disk_usage(self.directory).free - minimum_workspace_bytes() < 2 * MAX_BLOB * len(wave)):
+                        for blob in wave:
+                            self.materialize(blob)
+                        continue
+                    pending = [workers.submit(lane.run, self.materialize, blob)
+                               for lane, blob in zip(lanes, wave)]
+                    for future in pending:
+                        future.result()
+        finally:
+            for lane in lanes:
+                for client in lane.get(CONNECTIONS).values():
+                    client.close()
+
     def finish(self, tool):
-        for blob in self.plan.values():
-            remaining(self.deadline)
-            if blob.path not in self.ready:
+        pending = [b for b in self.plan.values() if b.path not in self.ready]
+        if tool in ("npm", "pnpm", "yarn") and len(pending) >= 16:
+            self.locked_downloads(pending)
+        else:
+            for blob in pending:
+                remaining(self.deadline)
                 self.materialize(blob)
         if tool == "cmake":
             for blob in self.plan.values():

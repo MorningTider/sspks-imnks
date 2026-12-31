@@ -2,12 +2,36 @@ package com.morningtider.spk.ai.service;
 
 import com.morningtider.spk.ai.dto.AiRecipeRepairDto;
 import com.morningtider.spk.ai.dto.AiRecipeRepairRecordDto;
+import com.morningtider.spk.ai.dto.AiReusableRepairDto;
 import java.util.List;
 
 /**
  * 按失败任务生成有限次数的配方修复建议。
  */
 public interface AiRecipeRepairService {
+    /**
+     * 只查看同项目、同授权、同错误和同环境下人工确认过的隔离修复。
+     *
+     * @param project 项目标识
+     * @param taskId 当前失败任务
+     * @return 可用于再次隔离验证的差异
+     */
+    List<AiReusableRepairDto> candidates(String project, String taskId);
+
+    /**
+     * 复核历史差异并仅为本次任务创建独立试构建，保留人工审批。
+     *
+     * @param project 项目标识
+     * @param taskId 当前失败任务
+     * @param sourceRepair 原始建议
+     * @param actor 提交人
+     * @return 新的试构建记录
+     */
+    List<AiRecipeRepairRecordDto> reuse(String project,
+        String taskId,
+        String sourceRepair,
+        String actor);
+
     /**
      * 以保存的差异创建不可变修复草稿和隔离校验任务。
      *

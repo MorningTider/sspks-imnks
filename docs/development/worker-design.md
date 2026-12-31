@@ -110,7 +110,8 @@ flowchart TD
     D --> E[获取源码并核对提交或树]
     E --> F[验证锁定镜像与目标架构]
     F --> G[按当前步骤声明准备依赖并核验摘要]
-    G --> H[用实际目录创建容器，核对镜像身份]
+    G --> O[协商过执行许可的 HTTP Worker 在首条命令前申请一次]
+    O --> H[用实际目录创建容器，核对镜像身份]
     H --> I[启动容器，执行项目命令]
     I --> J{步骤成功}
     J -->|是| K[验证输出，提交缓存并继续下一步]
@@ -124,6 +125,15 @@ flowchart TD
 - [Git 取源](../../worker/sspks/sources/sspks_sources.py)按固定提交检查本地镜像、缓存和配置的 Git 策略。只允许符合策略的匿名公开仓库在临时传输失败时尝试官方归档，核对提交和树。需要真实 Git 提交的 BuildKit 步骤拒绝只有源码树的替代输入。Worker 探测 `git archive` 的实际能力。旧 Git 无 `--mtime` 时先按固定树导出，再由宿主 Python 逐项恢复提交时间，遇到符号链接不跟随目标。
 - [容器准备](../../worker/sspks/build/sspks_containers.sh)用真实挂载创建容器。明确的目录未同步或守护进程拒绝连接时最多创建三次。结果不确定时立即停止，容器启动后不重放命令。持续挂载失败要求核对 Docker 文件共享及 Worker 临时目录。隔离 BuildKit 的本机端口尚未就绪时，只重试只读的 `buildx inspect --bootstrap`。实际下载同时验证所选出口和依赖可用性，纯离线步骤不探测公网。
 - 只有宿主文件和失败类型能改变阶段码。Worker 将阶段日志与原始起始时间一起映射到失败类型。Docker 预检和归档错误必须有匹配的宿主标记且尚未生成本步骤的容器镜像证据。后续步骤不能把已经执行过的命令隐去并申请自动补试。回归见[执行前准备](../../worker/tests/test_build_preparation.py)与[容器及归档测试](../../worker/tests/test_build_worker.py)。
+
+### HTTP Worker 失联与执行许可
+
+- 仅当 HTTP Worker 领取时同时声明 `heartbeat` 和 `executionPermit`，平台才在同一事务写入 `spk_build_execution_permits` 待放行记录并在租约中返回 `executionPermit=true`。未协商时沿用旧协议。未获得明确许可的新版执行端只能准备输入，不得执行项目命令或报告成功。
+- 首次执行步骤、直接配方和应用归档组包前，Worker 请求 `POST /api/worker/builds/{id}/execution-permit`。平台在队列锁下核对账号、任务、尝试、状态、心跳和硬时限，原子写入放行时间。重复请求、过期凭据和已被取消的任务无法放行。响应丢失时 Worker 停止执行，平台以已提交的放行记录为准。后续步骤沿用该尝试的许可。
+- 心跳租约先于硬时限失效、没有产物且存在同一尝试的待放行记录时，调度才可把失联视为未执行。仍须通过原运行、输入、节点、间隔和次数检查。已放行、硬时限耗尽和无法确认执行状态的尝试不因失联重放。明确的宿主预检失败继续按原阶段判定。见[补试与人工恢复](../operations/build-recovery.md)。
+- 申请执行许可前，Worker 再次核对工作区剩余空间和宿主可用内存。内存预留取本机设定和本次资源调度策略的较大值。无法取得有效采样时停止本次放行，只有明确的资源不足才进入资源补试。服务端核对同一尝试的失败阶段、未放行记录和空产物，沿用定时补试条件。资源调度开启时，领取和扩容预测都避让刚发生资源不足的宿主 30 秒。重新排队时间、上次失败租约和资源预留记录共同确定避让窗口，其他宿主仍须通过正常资源准入。回归见 `BuildAdmissionTest`。
+- Docker 退出时由宿主读取容器状态和 `OOMKilled`，只接收与镜像证据同目录的固定终止标记。退出码或项目输出不能单独触发 OOM 处置。明确的容器超时或内存超限不会触发项目试构建回退。
+- 回归入口为 `WorkerHttpConcurrencyTest`（并发与失效许可）、`WorkflowToolchainMigrationTest`（重复检查与原运行预算）和 `worker/tests/test_build_preparation.py`（未协商、响应丢失与宿主证据）。
 
 ## 进程采样
 
@@ -231,6 +241,8 @@ Worker 只接收清单摘要和所需的出口标识，在任务上下文中检�
 
 平台从同一次查询读取部署指纹、目录和出口修订。管理员在 `dependency-sources/catalog` 保存目录时校验内置项、地址和已有引用。目录副本以内容摘要命名，先安全写入私有目录，再以修订条件提交数据库。竞争失败的副本不会自动生效。重启时从数据库核对并恢复当前副本。部署指纹变化时须复核，不能按同名标识静默切换。出口顺序另经 `dependency-sources` 校验保存。检测和样本验证只接受已登记标识，不写入策略。
 
-Worker 声明支持受管目录后才能领取需要该能力的任务。租约保留部署指纹，受管任务另带 `managedCatalog`。Worker 核对本地副本和来源，按完整策略隔离缓存。旧租约按原部署指纹执行。版本查询留在平台，Worker 仅接收下载组。NuGet 以路径区分 V3 元数据和包文件，共用官方主机的统计按站点合计。私有链接绑定原基址，带认证的仓库使用 Worker 本机凭据。
+Worker 声明支持受管目录后才能领取需要该能力的任务。租约保留部署指纹，受管任务另带 `managedCatalog`。Worker 核对本地副本和来源，按完整策略隔离缓存。旧租约按原部署指纹执行。版本查询留在平台，Worker 仅接收下载组。NuGet 以路径区分 V3 元数据和包文件，传输统计与冷却按类型分别维护。旧报告缺少类型时保留按站点汇总的标记。私有链接绑定原基址，带认证的仓库使用 Worker 本机凭据。
+
+[依赖验证](../operations/dependency-sources.md#指定-worker-验证文件)使用独立的进程内任务。任务身份包含管理员、执行账号、生态、出口、代理、策略修订、目录摘要和时限。切页后按管理员和当前配置查询，不会重新提交。空闲 HTTP Worker 轮询自己的任务，只能领取单一授权来源的内置样本。租约和首次回执绑定执行账号，过期、重复或变更配置后的回执无效。平台重启后不重放进行中的验证。回归入口为 `DependencySourcesApiTest`、`worker/tests/test_dependency_routes.py` 和 `web/tests/browser/dependency-catalog.mjs`。
 
 每个出口在一次遍历中最多尝试一次，剩余超时由后续出口分摊。切换前丢弃未完成的临时文件。可恢复错误按顺序切换，证书、授权、重定向和摘要异常停止。回归入口包括 `DependencyCatalogTest`、`DependencyFileVerifierTest`、`DependencySourcesApiTest`、`WorkflowToolchainMigrationTest`、`test_dependency_catalog.py` 和 `web/tests/browser/dependency-catalog.mjs`。
