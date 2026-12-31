@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 
 /**
@@ -7,7 +8,21 @@ import java.util.List;
  */
 public record DependencySources(long revision,
     String catalog,
-    List<Group> groups) {
+    List<Group> groups,
+    @JsonInclude(JsonInclude.Include.NON_NULL) String managedCatalog) {
+    /**
+     * 旧部署和管理页仅携带原有的三个字段。
+     *
+     * @param revision 策略修订
+     * @param catalog 授权摘要
+     * @param groups 已选出口
+     */
+    public DependencySources(long revision,
+        String catalog,
+        List<Group> groups) {
+        this(revision, catalog, groups, null);
+    }
+
     /**
      * 单个下载出口。
      */

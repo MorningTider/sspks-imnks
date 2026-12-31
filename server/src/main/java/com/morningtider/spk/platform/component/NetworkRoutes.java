@@ -213,6 +213,23 @@ public class NetworkRoutes {
     }
 
     /**
+     * 解析验证文件时使用的代理，遵循元数据查询和依赖下载各自的继承设置。
+     *
+     * @param metadata 是否为平台工具元数据
+     * @param id 代理标识或继承选项
+     * @return 已批准的网络出口
+     */
+    Proxy dependencyProbeProxy(boolean metadata, String id) {
+        String selection = id;
+        if ("@inherit".equals(id)) {
+            selection = metadata
+                ? settings.automation().services().toolchainProxy()
+                : settings.automation().services().dependencyProxy();
+        }
+        return route(new Test(metadata ? Kind.toolchain : Kind.dependency, selection));
+    }
+
+    /**
      * 测试服务端从部署目录选出的依赖仓库，不使用 Worker 凭据，也不覆盖通用出口检测。
      *
      * @param endpoint 已登记的仓库基址

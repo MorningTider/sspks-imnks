@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import {
-    checkDependencySource,
+    type DependencyRepository,
     readDependencySources,
     type DependencyRoute,
     type DependencyTransfer,
@@ -13,6 +13,14 @@ import { formatDateTime } from "../utils/dateTime";
 import { formatFileSize } from "../utils/packageFile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 
+import DependencyCatalogDialog from "./DependencyCatalogDialog.vue";
+import NetworkCatalogDialog from "./NetworkCatalogDialog.vue";
+import { useDependencyChecks } from "../utils/useDependencyChecks";
+import { requestErrorCode, revisionConflict } from "../api/request";
+
+const editor = ref<InstanceType<typeof DependencyCatalogDialog>>();
+const network = ref<InstanceType<typeof NetworkCatalogDialog>>();
+const conflicted = ref(false);
 const current = ref<DependencyDirectory>();
 const draft = ref<DependencyGroup[]>([]);
 const active = ref("");
@@ -68,87 +76,122 @@ const selectedIssue = computed(() =>
     invalidGroup({ ecosystem: active.value, routes: routes.value }),
 );
 
-const checks = ref<(DependencyRoute & { message: string; failed?: boolean })[]>(
-    [],
-);
-const checking = ref(false);
-let pending: AbortController | undefined;
-
-function clearChecks() {
-    pending?.abort();
-    pending = undefined;
-    checking.value = false;
-    checks.value = [];
-}
+const { checks, checking, verifying, clearChecks, runChecks } =
+    useDependencyChecks();
 watch([active, draft], clearChecks, { deep: true, flush: "sync" });
-onUnmounted(clearChecks);
 
-async function checkRoutes() {
+const inheritNuget = computed(
+    () =>
+        active.value === "nuget-files" &&
+        !routes.value.length &&
+        !!routesFor("nuget").length,
+);
+async function checkRoutes(file = false) {
     if (
         busy.value ||
         checking.value ||
         !current.value ||
         !ecosystem.value ||
-        selectedIssue.value
+        selectedIssue.value ||
+        conflicted.value
     )
         return;
-    const catalog = current.value.catalog;
-    const id = active.value;
-    const controller = new AbortController();
-    pending = controller;
-    checking.value = true;
     const selected = routes.value.length
         ? routes.value
         : [{ source: "@official", proxy: "@inherit" }];
-    checks.value = selected.map((route) => ({ ...route, message: "检测中…" }));
-    await Promise.all(
-        checks.value.map(async (row) => {
-            try {
-                const result = await checkDependencySource(
-                    catalog,
-                    id,
-                    row,
-                    controller.signal,
-                );
-                if (controller.signal.aborted) return;
-                if (!result) throw new Error("未收到检测结果。");
-                row.message = [
-                    result.result,
-                    result.target,
-                    result.status != null ? "HTTP " + result.status : "",
-                    result.elapsedMillis != null
-                        ? result.elapsedMillis + " ms"
-                        : "",
-                    result.attempts > 1 ? result.attempts + " 次尝试" : "",
-                    result.at ? formatDateTime(result.at) : "",
-                ]
-                    .filter(Boolean)
-                    .join(" · ");
-            } catch (error) {
-                if (controller.signal.aborted) return;
-                row.failed = true;
-                row.message =
-                    error instanceof Error ? error.message : "检测失败。";
-            }
-        }),
-    );
-    if (pending === controller) {
-        pending = undefined;
-        checking.value = false;
-    }
+    await runChecks(current.value.catalog, active.value, selected, file);
 }
 
+const conflictMessage =
+    "依赖源已在其他页面更新。请先复制草稿，再重新加载最新修订。";
+function refreshDirectory(next: DependencyDirectory) {
+    clearChecks();
+    // 不能让另一个编辑者变更同名源的目标后，旧草稿在无提示的情况下切到新地址。
+    const old = current.value;
+    const changedReference =
+        dirty.value &&
+        draft.value.some((group) =>
+            group.routes.some((route) => {
+                if (route.source === "@official") return false;
+                const previous = old?.repositories.find(
+                    (row) => row.id === route.source,
+                );
+                const updated = next.repositories.find(
+                    (row) => row.id === route.source,
+                );
+                return (
+                    previous?.base !== updated?.base ||
+                    previous?.kind !== updated?.kind ||
+                    previous?.credential !== updated?.credential ||
+                    previous?.ecosystem !== updated?.ecosystem
+                );
+            }),
+        );
+    if (dirty.value && (old?.revision !== next.revision || changedReference)) {
+        conflicted.value = true;
+        issue.value = conflictMessage;
+        return;
+    }
+    if (!dirty.value) draft.value = JSON.parse(JSON.stringify(next.groups));
+    current.value = next;
+}
+async function refreshOptions(item?: DependencyRepository) {
+    if (busy.value) return;
+    busy.value = true;
+    clearChecks();
+    issue.value = notice.value = "";
+    try {
+        const next = await readDependencySources();
+        if (!next) throw new Error("未取得最新的依赖源目录。");
+        refreshDirectory(next);
+        if (conflicted.value) return;
+        if (item) {
+            active.value = item.ecosystem;
+            const source = choices.value.find((row) => row.id === item.id);
+            if (
+                !source ||
+                source.base !== item.base ||
+                routes.value.length >= 8 ||
+                routes.value.some((row) => row.source === item.id)
+            ) {
+                issue.value = "出口列表或可用源已更改，请核对后手动添加。";
+                return;
+            }
+            add(item.id);
+        } else {
+            notice.value = "已更新可用来源与代理。";
+        }
+    } catch (error) {
+        issue.value =
+            error instanceof Error
+                ? error.message
+                : "无法更新依赖源，请重新加载。";
+        conflicted.value = true;
+    } finally {
+        busy.value = false;
+    }
+}
 function routeLabel(route: DependencyRoute) {
     const source = route.source === "@official" ? "官方源" : route.source;
     const proxy =
         route.proxy === "@inherit"
-            ? "继承依赖代理"
+            ? metadata.value
+                ? "继承工具目录代理"
+                : "继承依赖代理"
             : route.proxy === "@direct"
               ? "直连"
               : route.proxy;
     return source + " · " + proxy;
 }
 
+const sharedOrigin = computed(() =>
+    current.value?.ecosystems.some(
+        (entry) =>
+            entry.id !== active.value &&
+            !entry.id.startsWith("tool-") &&
+            entry.origin === ecosystem.value?.origin,
+    ),
+);
 const recent = computed(() => {
     // Worker 上报实际采用的代理，继承策略可能已解析成直连或一个具体别名。
     const seen = new Set<string>();
@@ -156,6 +199,12 @@ const recent = computed(() => {
     for (const report of current.value?.activity ?? []) {
         for (const transfer of report.transfers ?? []) {
             if (transfer.origin !== ecosystem.value?.origin) continue;
+            if (
+                sharedOrigin.value &&
+                transfer.source !== "@official" &&
+                !choices.value.some((row) => row.id === transfer.source)
+            )
+                continue;
             const key = transfer.source + "/" + transfer.proxy;
             if (seen.has(key)) continue;
             seen.add(key);
@@ -183,12 +232,14 @@ function routesFor(id: string) {
     return draft.value.find((group) => group.ecosystem === id)?.routes ?? [];
 }
 
-function add() {
+function add(sourceId?: string) {
     if (!active.value || routes.value.length >= 8) return;
     const source =
+        sourceId ??
         [...choices.value.map((item) => item.id), "@official"].find(
             (id) => !routes.value.some((item) => item.source === id),
-        ) ?? "@official";
+        ) ??
+        "@official";
     const route = { source, proxy: "@inherit" };
     if (routes.value.length) routes.value.push(route);
     else draft.value.push({ ecosystem: active.value, routes: [route] });
@@ -211,7 +262,11 @@ function remove(index: number) {
 }
 
 async function sync(save = false) {
-    if (busy.value || (save && (!current.value || validation.value))) return;
+    if (
+        busy.value ||
+        (save && (!current.value || validation.value || conflicted.value))
+    )
+        return;
     if (
         !save &&
         dirty.value &&
@@ -231,6 +286,7 @@ async function sync(save = false) {
                 ? await saveDependencySources(current.value, draft.value)
                 : await readDependencySources();
         if (!data) throw new Error("未取得依赖源目录。");
+        conflicted.value = false;
         current.value = data;
         draft.value = JSON.parse(JSON.stringify(data.groups));
         if (!data.ecosystems.some((item) => item.id === active.value))
@@ -239,10 +295,18 @@ async function sync(save = false) {
             notice.value =
                 "已保存修订 " +
                 data.revision +
-                "。下次领取自动构建任务时生效。";
+                "。新的平台查询和 Worker 任务将使用此顺序。";
     } catch (error) {
-        issue.value =
-            error instanceof Error ? error.message : "读取或保存依赖源失败。";
+        const code = requestErrorCode(error);
+        conflicted.value =
+            conflicted.value ||
+            code === "0090192" ||
+            (!code && revisionConflict(error));
+        issue.value = conflicted.value
+            ? conflictMessage
+            : error instanceof Error
+              ? error.message
+              : "读取或保存依赖源失败。";
     } finally {
         busy.value = false;
     }
@@ -253,20 +317,39 @@ onMounted(() => sync());
     <section class="card dependency-sources">
         <header>
             <h2>自动构建依赖源 · 修订 {{ current?.revision ?? "—" }}</h2>
-            <button
-                type="button"
-                class="secondary"
-                :disabled="busy"
-                @click="sync()"
-            >
-                重新加载
-            </button>
+            <div class="actions">
+                <button
+                    v-if="current"
+                    type="button"
+                    :disabled="busy || checking || conflicted"
+                    @click="editor?.open(active)"
+                >
+                    管理依赖源
+                </button>
+                <button
+                    v-if="current"
+                    class="secondary"
+                    type="button"
+                    :disabled="busy || checking || conflicted"
+                    @click="network?.openProxy()"
+                >
+                    管理代理
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="sync()"
+                >
+                    重新加载
+                </button>
+            </div>
         </header>
         <p v-if="issue" role="alert" class="error">{{ issue }}</p>
         <p v-if="notice && !dirty" role="status">{{ notice }}</p>
         <fieldset v-if="current" :disabled="busy">
             <p v-if="current.requiresReview" role="alert" class="error">
-                部署授权已变化。请核对所有来源后重新保存，恢复任务领取。
+                部署授权已变化。请先在「管理依赖源」核对并保存当前目录，再核对各项出口并「保存全部生态」。
             </p>
             <p v-if="metadata">
                 平台按顺序查询工具版本和校验摘要，默认使用官方源和工具目录代理。仅对超时、临时网络错误、限流和服务暂时不可用尝试下一出口。修改后需重新核验对应的工具目录缓存。这里的选择不会下发给
@@ -299,8 +382,16 @@ onMounted(() => sync());
                     >https://{{ ecosystem.origin }}{{ ecosystem.prefix }}</code
                 >
             </p>
-            <p v-if="!routes.length">
+            <p v-if="inheritNuget">
+                当前文件下载沿用 NuGet V3
+                的顺序。添加独立出口后可单独验证文件源。
+            </p>
+            <p v-else-if="!routes.length">
                 沿用默认设置。添加出口后，可把官方源列为备用。
+            </p>
+            <p v-else-if="routes.length > 1 && !selectedIssue" class="muted">
+                临时故障时按顺序自动切换 ·
+                {{ routes.map(routeLabel).join(" → ") }}
             </p>
             <div v-for="(route, index) in routes" :key="index" class="route">
                 <label
@@ -371,22 +462,44 @@ onMounted(() => sync());
                     type="button"
                     class="secondary"
                     :disabled="routes.length >= 8"
-                    @click="add"
+                    @click="add()"
                 >
                     添加出口
                 </button>
                 <button
                     type="button"
                     class="secondary"
-                    :disabled="!ecosystem || checking || !!selectedIssue"
-                    @click="checkRoutes"
+                    :disabled="
+                        !ecosystem ||
+                        checking ||
+                        !!selectedIssue ||
+                        conflicted ||
+                        inheritNuget
+                    "
+                    @click="checkRoutes()"
                 >
-                    {{ checking ? "检测中…" : "检测出口" }}
+                    {{ checking && !verifying ? "检测中…" : "检测出口" }}
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="
+                        !ecosystem ||
+                        checking ||
+                        !!selectedIssue ||
+                        conflicted ||
+                        inheritNuget
+                    "
+                    @click="checkRoutes(true)"
+                >
+                    {{ checking && verifying ? "验证中…" : "验证文件" }}
                 </button>
                 <button
                     type="button"
                     :disabled="
-                        (!dirty && !current.requiresReview) || !!validation
+                        (!dirty && !current.requiresReview) ||
+                        !!validation ||
+                        conflicted
                     "
                     @click="sync(true)"
                 >
@@ -398,21 +511,30 @@ onMounted(() => sync());
                 有未保存的修改。移除某一生态的全部出口将恢复该生态默认设置。
             </p>
             <p>
-                检测出口仅从平台发起，按当前生态的草稿逐条检测，不保存设置，也不使用
+                「检测出口」检查连通性，「验证文件」下载固定样本并核验内容。两项均由平台按当前草稿逐条执行，不保存设置，也不使用
                 Worker 的私有仓库凭据。
             </p>
             <section v-if="checks.length" aria-live="polite" class="report">
-                <h3>平台检测 · {{ ecosystem?.label }}</h3>
+                <h3>
+                    {{ verifying ? "文件验证" : "平台检测" }} ·
+                    {{ ecosystem?.label }}
+                </h3>
                 <p
                     v-for="row in checks"
                     :key="row.source + '/' + row.proxy"
                     :class="{ error: row.failed }"
                 >
-                    <strong>{{ routeLabel(row) }}</strong> · {{ row.message }}
+                    <strong>{{ routeLabel(row) }}</strong> · {{ row.message
+                    }}<br v-if="row.sha256" /><code v-if="row.sha256"
+                        >SHA-256 {{ row.sha256 }}</code
+                    >
                 </p>
             </section>
             <section v-if="ecosystem && !metadata" class="report">
                 <h3>Worker 实际下载 · {{ ecosystem.label }}</h3>
+                <p v-if="sharedOrigin" class="muted">
+                    多个依赖类型共用此域名。自定义源按来源标识显示，官方源统计可能包含其他类型的请求。
+                </p>
                 <p v-if="!recent.length">
                     暂无该生态的 Worker 下载记录。旧版 Worker 可能没有上报统计。
                 </p>
@@ -462,27 +584,30 @@ onMounted(() => sync());
                     </div>
                 </template>
             </section>
-            <p>
+            <p v-if="!metadata">
                 超时、缺失文件、限流或服务暂不可用时，依次尝试备用源。认证、证书、跳转或完整性检查失败会停止下载。涉及私有包时，请只选择可信的内网出口，避免向公共站点发送包名。
             </p>
             <details>
                 <summary>如何增加私有仓库和代理</summary>
                 <p>
-                    平台与 Worker 在部署时通过
-                    <code>SPK_DEPENDENCY_REPOSITORIES</code> 登记允许访问的
-                    HTTPS 仓库，通过
-                    <code>SPK_APPROVED_PROXIES</code> 登记代理。认证文件只放在
-                    Worker 的
-                    <code>SPK_DEPENDENCY_AUTH_DIRECTORY</code>
-                    目录内。凭据和代理地址不会下发给项目。
+                    在「管理依赖源」选择语言与依赖类型，新增国内镜像或私有仓库。启用后可添加到出口草稿。在「管理代理」登记代理，返回为各出口选择代理并点击「保存全部生态」。
                 </p>
                 <p>
-                    每组最多 8 个出口。Java 的 Maven
-                    主源和独立校验源应由不同主机提供。此处仅影响 Worker
-                    自动下载，不修改容器镜像、工具目录或项目脚本。
+                    需要认证的仓库请在 Worker 的
+                    <code>SPK_DEPENDENCY_AUTH_DIRECTORY</code>
+                    目录登记认证文件。平台查询只允许无需认证的接口。每组最多 8
+                    个出口，Maven 主源和独立校验源须使用不同主机。
                 </p>
             </details>
         </fieldset>
+        <DependencyCatalogDialog
+            v-if="current"
+            ref="editor"
+            :directory="current"
+            :draft="draft"
+            @refresh="refreshOptions"
+        />
+        <NetworkCatalogDialog ref="network" @saved="refreshOptions()" />
     </section>
 </template>
 <style scoped>

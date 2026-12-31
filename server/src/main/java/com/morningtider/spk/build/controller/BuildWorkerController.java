@@ -199,6 +199,7 @@ public class BuildWorkerController {
      * @param acceptanceExtensionsSha256 原始业务规则摘要
      * @param acceptanceContractsSha256 原始升级契约摘要
      * @param dependencySourcesSha256 Worker 受信依赖源目录摘要
+     * @param dependencyCatalog 是否支持本机共享的依赖源授权副本
      * @param pythonWheels 支持 BuildKit 在命令执行前准备离线 Python wheel
      * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
@@ -220,6 +221,7 @@ public class BuildWorkerController {
         @RequestParam(required = false) String acceptanceExtensionsSha256,
         @RequestParam(required = false) String acceptanceContractsSha256,
         @RequestParam(required = false) String dependencySourcesSha256,
+        @RequestParam(defaultValue = "false") boolean dependencyCatalog,
         @RequestParam(defaultValue = "false") boolean pythonWheels,
         @RequestParam(defaultValue = "0") int executionVersion,
         @RequestParam(defaultValue = "0") int buildLimit,
@@ -280,13 +282,15 @@ public class BuildWorkerController {
             principal.getName(),
             capacity.targetPlatform(),
             dependencySourcesSha256,
-            pythonWheels);
+            pythonWheels,
+            dependencyCatalog);
         environmentMonitor.observe(principal.getName(),
             pipelineSchemaVersion,
             capacity,
             claim != null
                 ? "已领取"
-                : dependencySources.compatible(dependencySourcesSha256)
+                : dependencySources.compatible(dependencySourcesSha256,
+                        dependencyCatalog)
                   ? "等待匹配任务"
                   : "自动下载依赖需同步平台与 Worker 的依赖源目录并复核策略",
             claim == null ? null : claim.task().id());

@@ -291,3 +291,171 @@ test("Worker 仅展示当前生态每个实际源和代理组合的最近记录�
     state.current.value.activity = undefined;
     assert.match(await render(), /暂无.*Worker/);
 });
+
+test("文件验证发送固定来源与代理标识，分开报告成功、校验失败和缺测", async (t) => {
+    const sample = {
+        ok: true,
+        result: "摘要一致",
+        status: 200,
+        bytes: 49152,
+        elapsedMillis: 43,
+        sha256: "b".repeat(64),
+        sample: "fixture-1.tgz",
+    };
+    const { state, calls, render } = await mount(t, [
+        {
+            ...sample,
+            ok: false,
+            result: "需要 Worker 认证",
+            status: null,
+            sha256: null,
+            bytes: 0,
+        },
+        sample,
+    ]);
+    state.add();
+    state.add();
+    state.routes.value[1].proxy = "corp";
+    await state.checkRoutes(true);
+    assert.deepEqual(
+        calls.map((c) => [c.url, c.body]),
+        [
+            [
+                path + "/verify",
+                {
+                    catalog: data.catalog,
+                    ecosystem: "npm",
+                    source: "private",
+                    proxy: "@inherit",
+                },
+            ],
+            [
+                path + "/verify",
+                {
+                    catalog: data.catalog,
+                    ecosystem: "npm",
+                    source: "@official",
+                    proxy: "corp",
+                },
+            ],
+        ],
+    );
+    const html = await render();
+    assert.match(html, /需要 Worker 认证.*摘要一致.*48 KiB/s);
+    assert.match(html, /fixture-1\.tgz/);
+    assert.match(html, /b{64}/);
+    assert.doesNotMatch(html, /HTTP null/);
+    state.active.value = "go";
+    assert.doesNotMatch(await render(), /fixture-1/);
+});
+
+test("编辑依赖源后按修订刷新候选，保留未保存的出口，阻止覆盖并发更改", async (t) => {
+    const { state } = await mount(t);
+    state.add();
+    state.routes.value[0].proxy = "corp";
+    const next = {
+        ...data,
+        catalog: "b".repeat(64),
+        proxies: ["corp", "extra"],
+    };
+    state.refreshDirectory(next);
+    assert.equal(state.routes.value[0].proxy, "corp");
+    assert.equal(state.current.value.catalog, next.catalog);
+    assert.ok(state.dirty.value);
+    state.refreshDirectory({ ...next, revision: 4 });
+    assert.equal(state.current.value.revision, data.revision);
+    assert.ok(state.conflicted.value);
+    assert.equal(state.routes.value[0].proxy, "corp");
+});
+
+test("目录校验禁止同生态重复地址、带凭证的链接及元数据认证", async () => {
+    const { repositoryIssue } = await vite.ssrLoadModule(
+        "/src/utils/dependencyCatalog.ts",
+    );
+    const entry = { ...data.repositories[0], enabled: true, builtin: false };
+    const rows = [entry];
+    assert.equal(repositoryIssue(entry, rows, entry.id), "");
+    assert.match(repositoryIssue({ ...entry, id: "second" }, rows), /地址/);
+    assert.equal(
+        repositoryIssue({ ...entry, id: "second", ecosystem: "go" }, rows),
+        "",
+    );
+    assert.match(
+        repositoryIssue(
+            { ...entry, id: "second", ecosystem: "tool-npm" },
+            rows,
+        ),
+        /认证/,
+    );
+    assert.match(repositoryIssue({ ...entry, kind: "DOMESTIC" }, []), /认证/);
+    for (const base of [
+        "https://user@host.test",
+        "http://plain.test",
+        "https://host.test:70000",
+        "https://host.test/a?token=x",
+        "https://host.test/../a",
+    ]) {
+        assert.match(repositoryIssue({ ...entry, base }, []), /HTTPS/);
+    }
+});
+
+test("NuGet 文件与元数据共用主机时不混入另一个源的记录", async (t) => {
+    const { state, render } = await mount(
+        t,
+        [],
+        [
+            {
+                reportedAt: Date.now(),
+                transfers: ["v3-cache", "file-cache", "@official"].map(
+                    (source) => ({
+                        origin: "api.nuget.org",
+                        source,
+                        proxy: "@direct",
+                        requests: 1,
+                        successes: 1,
+                        transient: 0,
+                        bytes: 10,
+                        elapsedMillis: 2,
+                        cooling: false,
+                    }),
+                ),
+            },
+        ],
+    );
+    state.current.value = {
+        ...state.current.value,
+        ecosystems: [
+            {
+                id: "nuget",
+                label: "NuGet V3",
+                origin: "api.nuget.org",
+                prefix: "",
+            },
+            {
+                id: "nuget-files",
+                label: "NuGet 文件",
+                origin: "api.nuget.org",
+                prefix: "/v3-flatcontainer",
+            },
+        ],
+        repositories: [
+            { ...data.repositories[0], id: "v3-cache", ecosystem: "nuget" },
+            {
+                ...data.repositories[0],
+                id: "file-cache",
+                ecosystem: "nuget-files",
+            },
+        ],
+    };
+    state.active.value = "nuget-files";
+    assert.deepEqual(
+        state.recent.value.map((item) => item.transfer.source),
+        ["file-cache", "@official"],
+    );
+    assert.match(await render(), /官方源统计可能包含/);
+    state.active.value = "nuget";
+    assert.deepEqual(
+        state.recent.value.map((item) => item.transfer.source),
+        ["v3-cache", "@official"],
+    );
+});

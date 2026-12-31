@@ -112,6 +112,8 @@ class WorkflowToolchainMigrationTest {
 
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
+        properties.add("SPK_NETWORK_CATALOG_DIR", () ->
+            storage.resolve("private").toString());
         properties.add("platform.storage", () ->
             storage.resolve("spks").toString());
     }
@@ -342,13 +344,25 @@ class WorkflowToolchainMigrationTest {
             "admin");
         assertNull(claimWheels(catalog, false));
         assertNull(claimWheels("wrong", true));
-        BuildClaimDto claim = claimWheels(catalog, true);
+        String managed = null;
+        if (!prefix.isEmpty()) {
+            managed = sources.saveCatalog(sources.catalog(), "admin").catalog();
+            assertNull(claimWheels(catalog, true));
+        }
+        BuildClaimDto claim = claimWheels(catalog, true, managed != null);
+        assertEquals(managed, claim.dependencySources().managedCatalog());
         assertEquals(command, claim.pipeline().stages().getFirst().command());
         assertEquals(List.of(index, files), claim.dependencySources().groups());
         assertEquals(catalog, claim.dependencySources().catalog());
     }
 
     private BuildClaimDto claimWheels(String catalog, boolean wheels) {
+        return claimWheels(catalog, wheels, false);
+    }
+
+    private BuildClaimDto claimWheels(String catalog,
+        boolean wheels,
+        boolean managed) {
         return builds.claim(true,
             true,
             20,
@@ -362,7 +376,8 @@ class WorkflowToolchainMigrationTest {
             "wheel-worker",
             "linux/amd64",
             catalog,
-            wheels);
+            wheels,
+            managed);
     }
 
     private BuildClaimDto startApplication() {

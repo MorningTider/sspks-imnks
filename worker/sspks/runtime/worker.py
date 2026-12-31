@@ -92,7 +92,7 @@ from sspks.runtime.sspks_transport import (
 from sspks.runtime.sspks_pool import init_manager, init_pool, managed_member, run_pool
 from sspks.runtime.sspks_monitor import PROCESS, LiveResources, host_id, preflight, publish_process, system_name
 from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, claimed_inputs, retry_transient
-from sspks.sources.sspks_network import NetworkCatalogError
+from sspks.sources.sspks_network import NetworkCatalogError, catalog_available
 from sspks.sources.sspks_git_acquire import SourceIntegrityError
 from sspks.sources.sspks_sources import (
     fetch_pinned_source,
@@ -565,6 +565,8 @@ def run_task(password, workspace, lock_fd, active=None):
     extensions, contracts = installed_hashes()
     capabilities = [f"dependencySourcesSha256={dependency_routes.catalog_hash()}", "httpsGit=true", "heartbeat=true", "managedAcceptance=true",
                     f"acceptanceExtensionsSha256={extensions}", f"acceptanceContractsSha256={contracts}"]
+    if catalog_available():
+        capabilities.append("dependencyCatalog=true")
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
     if schema == BUILDKIT_TOOLS_SCHEMA:
         capabilities.append("pythonWheels=true")
@@ -795,6 +797,8 @@ def run_local(exchange, workspace, lock_fd):
 
 def exchange_task(exchange, workspace, lock_fd):
     (exchange / "dependency-sources").write_text(dependency_routes.catalog_hash(), encoding="ascii")
+    if catalog_available():
+        (exchange / "dependency-catalog").write_text("1", encoding="ascii")
     (exchange / "managed-acceptance").write_text(" ".join(installed_hashes()), encoding="ascii")
     (exchange / "script-tasks").touch()
     (exchange / "script-file-transfers").touch()

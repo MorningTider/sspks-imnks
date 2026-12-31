@@ -10,6 +10,37 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface DependencySourcesMapper {
+    /**
+     * 在检查目录、出口与代理引用前取得事务写锁。
+     *
+     * @return 锁定的行数
+     */
+    int lock();
+
+    /**
+     * 按独立的目录修订替换授权副本。
+     *
+     * @param previous 原目录修订
+     * @param digest 新目录摘要
+     * @param content 新目录完整内容
+     * @param actor 管理员
+     * @param time 保存时间
+     * @return 影响行数
+     */
+    int saveCatalog(@Param("previous") long previous,
+        @Param("digest") String digest,
+        @Param("content") String content,
+        @Param("actor") String actor,
+        @Param("time") long time);
+
+    /**
+     * 路由内容没有改变时只更新绑定，不增加路由修订。
+     *
+     * @param digest 已复核的目录摘要
+     * @return 影响行数
+     */
+    int bindCatalog(@Param("digest") String digest);
+
     /** 一次构建回传的各出口汇总。 */
     record ActivityRow(long reportedAt, String samplesJson) {}
 

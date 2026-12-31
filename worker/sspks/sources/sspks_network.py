@@ -68,29 +68,45 @@ def _proxy(url):
         _hostname(match[1], public=False)
 
 
-def _read(digest):
-    _require(re.fullmatch("[a-f0-9]{64}", digest))
+@contextmanager
+def _catalog_directory():
     directory = Path(os.environ.get("SPK_NETWORK_CATALOG_DIR", ""))
     _require(directory.is_absolute() and ".." not in directory.parts)
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         state = os.fstat(fd)
         _require(state.st_uid == os.getuid() and stat.S_IMODE(state.st_mode) == 0o700)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def catalog_available():
+    """Advertise directory support only when this Worker can open its private store."""
+    try:
+        with _catalog_directory():
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def read_snapshot(digest):
+    """Load a bounded, private, content-addressed snapshot before validating its schema."""
+    _require(re.fullmatch("[a-f0-9]{64}", digest))
+    with _catalog_directory() as fd:
         handle = os.open(digest + ".json", os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
         with os.fdopen(handle, "rb") as source:
             info = os.fstat(handle)
             _require(stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
                      and info.st_uid == os.getuid() and 0 < info.st_size <= _LIMIT)
             data = source.read(_LIMIT + 1)
-    finally:
-        os.close(fd)
     _require(len(data) == info.st_size and hashlib.sha256(data).hexdigest() == digest)
     return json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
 
 
 def _parse(network):
     _require(network.keys() <= {"catalog", "git", "github", "dependency", "imageMirror"})
-    data = _read(network["catalog"])
+    data = read_snapshot(network["catalog"])
     _require(data.keys() == {"revision", "managed", "registries", "mirrors", "proxies"}
              and type(data["revision"]) is int and data["revision"] >= 1 and data["managed"] is True)
     for name in ("registries", "mirrors", "proxies"):

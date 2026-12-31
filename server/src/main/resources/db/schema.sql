@@ -3299,3 +3299,23 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('platform_network_catalog','content','完整网络清单 JSON，不含凭据'),
  ('platform_network_catalog','actor','最近保存的管理员'),
  ('platform_network_catalog','updated_at','保存时间戳（毫秒）');
+
+-- 工作台管理的依赖源与路由策略独立修订，保存时在同一事务中更新绑定摘要。
+CREATE TABLE IF NOT EXISTS spk_dependency_catalog (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL CHECK (revision >= 0),
+    digest TEXT NOT NULL,
+    content TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_dependency_catalog(id,revision,digest,content,actor,updated_at)
+VALUES(1,0,'','','',0);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_dependency_catalog','','管理员维护的依赖下载与工具元数据来源'),
+ ('spk_dependency_catalog','id','全局设置固定为 1'),
+ ('spk_dependency_catalog','revision','目录修订，0 表示沿用部署配置'),
+ ('spk_dependency_catalog','digest','共享目录副本的 SHA-256 摘要'),
+ ('spk_dependency_catalog','content','无凭据的依赖源授权清单'),
+ ('spk_dependency_catalog','actor','最近修改管理员'),
+ ('spk_dependency_catalog','updated_at','保存时间戳（毫秒）');

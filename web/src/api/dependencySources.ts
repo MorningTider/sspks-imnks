@@ -74,3 +74,51 @@ export function saveDependencySources(
         body: JSON.stringify({ revision, catalog, groups }),
     });
 }
+
+export type DependencyRepository =
+    DependencyDirectory["repositories"][number] & {
+        builtin: boolean;
+        enabled: boolean;
+    };
+export interface DependencyCatalog {
+    revision: number;
+    managed: boolean;
+    catalog: string;
+    repositories: DependencyRepository[];
+}
+
+export function readDependencyCatalog() {
+    return request<DependencyCatalog>(path + "/catalog");
+}
+
+export function saveDependencyCatalog(value: DependencyCatalog) {
+    return request<DependencyCatalog>(path + "/catalog", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(value),
+    });
+}
+
+export interface DependencyVerification {
+    ok: boolean;
+    result: string;
+    status: number | null;
+    bytes: number;
+    elapsedMillis: number;
+    sha256: string | null;
+    sample: string;
+}
+
+export function verifyDependencySource(
+    catalog: string,
+    ecosystem: string,
+    { source, proxy }: DependencyRoute,
+    signal: AbortSignal,
+) {
+    return request<DependencyVerification>(path + "/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ catalog, ecosystem, source, proxy }),
+        signal,
+    });
+}

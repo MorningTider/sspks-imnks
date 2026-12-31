@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import {
     readNetworkCatalog,
     saveNetworkCatalog,
@@ -95,7 +95,12 @@ async function save() {
         busy.value = false;
     }
 }
-defineExpose({ open, visible });
+async function openProxy() {
+    await open();
+    await nextTick();
+    focusSection(proxySection.value);
+}
+defineExpose({ open, openProxy, visible });
 </script>
 <template>
     <AdminFormDialog

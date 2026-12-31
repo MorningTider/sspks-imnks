@@ -5,8 +5,10 @@ import com.morningtider.spk.common.vo.Result;
 import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.service.DependencySourcesService;
+import com.morningtider.spk.platform.vo.DependencyCatalogVo;
 import com.morningtider.spk.platform.vo.DependencySourcesVo;
 import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
 import java.security.Principal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -24,6 +26,29 @@ public class DependencySourcesController {
 
     @Resource
     private DependencySourcesService sources;
+
+    /**
+     * 获取内置及自定义依赖源。
+     *
+     * @return 显示完整目录的表单数据
+     */
+    @GetMapping("/catalog")
+    public Result<DependencyCatalogVo> catalog() {
+        return ResultUtils.success(DependencyCatalogVo.from(sources.catalog()));
+    }
+
+    /**
+     * 保存管理员复核的完整来源清单。
+     *
+     * @param request 原修订与拟替换的完整清单
+     * @param principal 当前管理员
+     * @return 保存后的清单
+     */
+    @PutMapping("/catalog")
+    public Result<DependencyCatalogVo> saveCatalog(@Valid @RequestBody DependencyCatalogVo request,
+        Principal principal) {
+        return ResultUtils.success(DependencyCatalogVo.from(sources.saveCatalog(request.request(), principal.getName())));
+    }
 
     /**
      * 当前策略及部署批准的来源和代理。

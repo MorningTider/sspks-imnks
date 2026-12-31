@@ -1,0 +1,346 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import vue from "@vitejs/plugin-vue";
+import { build } from "vite";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require(
+    process.env.PLAYWRIGHT_DIR
+        ? resolve(process.env.PLAYWRIGHT_DIR)
+        : "playwright",
+);
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const entry = resolve(root, "tests/browser/test-dependency-catalog.js");
+const [{ output }] = await build({
+    root,
+    configFile: false,
+    plugins: [
+        vue(),
+        {
+            name: "dependency-catalog",
+            enforce: "pre",
+            resolveId(id) {
+                if (id === entry) return entry;
+            },
+            load(id) {
+                if (id === entry)
+                    return [
+                        'import Panel from "/src/components/DependencySourcesPanel.vue";',
+                        'import Confirm from "/src/components/AdminConfirmDialog.vue";',
+                        'import Menu from "/src/components/PlatformSelectMenu.vue";',
+                        "export default {Panel, Confirm, Popup:Menu};",
+                    ].join("\n");
+            },
+        },
+    ],
+    logLevel: "error",
+    build: {
+        write: false,
+        lib: { entry, name: "DependencyPage", formats: ["iife"] },
+        rollupOptions: {
+            external: ["vue"],
+            output: { globals: { vue: "Vue" } },
+        },
+    },
+});
+async function exercise(page, touch) {
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.setDefaultTimeout(4500);
+    await page.setContent(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <div id="app" class="admin-shell" style="display:block"><main><panel></panel></main><confirm></confirm><popup></popup></div>`);
+    await page.addStyleTag({ path: resolve(root, "src/style.css") });
+    await page.addStyleTag({
+        content: output.find((f) => f.fileName.endsWith(".css")).source,
+    });
+    await page.addScriptTag({
+        path: require.resolve("vue/dist/vue.global.prod.js"),
+    });
+    await page.addScriptTag({
+        content: output.find((f) => f.type === "chunk").code,
+    });
+    await page.evaluate(() => {
+        const endpoint = "/api/admin/platform/settings/dependency-sources";
+        const fixture = {
+            id: "npm-cn",
+            ecosystem: "npm",
+            kind: "DOMESTIC",
+            base: "https://mirror.example/" + "directory".repeat(14),
+            builtin: true,
+            enabled: true,
+            credential: false,
+        };
+        window.directory = {
+            managed: true,
+            revision: 0,
+            catalog: "a",
+            repositories: [fixture],
+        };
+        window.network = {
+            managed: true,
+            revision: 1,
+            proxies: [],
+            mirrors: [],
+            registries: ["registry.example"],
+        };
+        const ecosystems = [
+            {
+                id: "npm",
+                label: "Node.js",
+                origin: "registry.npmjs.org",
+                prefix: "",
+            },
+            {
+                id: "python",
+                label: "Python",
+                origin: "files.pythonhosted.org",
+                prefix: "",
+            },
+            {
+                id: "tool-npm",
+                label: "平台查询",
+                origin: "registry.npmjs.org",
+                prefix: "",
+            },
+        ];
+        const state = {
+            revision: 0,
+            groups: [],
+            ecosystems,
+            requiresReview: false,
+        };
+        window.attempts = [];
+        window.fetch = async (url, options = {}) => {
+            const input = options.body && JSON.parse(options.body);
+            const ok = (data) => Response.json({ data });
+            if (url === "/api/public/csrf")
+                return ok({ headerName: "X-CSRF", token: "fixture" });
+            if (input) {
+                if (options.headers.get("X-CSRF") !== "fixture")
+                    throw Error("CSRF");
+                window.attempts.push({ url, input });
+            }
+            if (url === "/api/admin/platform/settings/network/catalog") {
+                if (input) window.network = { ...input, revision: 2 };
+                return ok(window.network);
+            }
+            if (url === endpoint + "/catalog") {
+                if (input) {
+                    if (input.revision !== window.directory.revision)
+                        return Response.json(
+                            { errorCode: "0090192" },
+                            { status: 409 },
+                        );
+                    window.directory = {
+                        ...input,
+                        revision: input.revision + 1,
+                        catalog: String(input.revision + 1),
+                    };
+                }
+                return ok(window.directory);
+            }
+            if (url === endpoint) {
+                if (input)
+                    Object.assign(state, {
+                        groups: input.groups,
+                        revision: input.revision + 1,
+                    });
+                return ok({
+                    ...state,
+                    catalog: window.directory.catalog,
+                    proxies: window.network.proxies.map((p) => p.id),
+                    repositories: window.directory.repositories.filter(
+                        (r) => r.enabled,
+                    ),
+                });
+            }
+            if (url === endpoint + "/verify")
+                return ok({
+                    ok: true,
+                    result: "核验成功",
+                    sha256: "a".repeat(64),
+                    bytes: 4096,
+                    sample: "sample.tar.gz",
+                    elapsedMillis: 6,
+                    status: 200,
+                });
+            if (url === endpoint + "/check")
+                return ok({
+                    target: "registry.example",
+                    result: "可达",
+                    status: 200,
+                    attempts: 1,
+                    elapsedMillis: 7,
+                });
+            throw Error("unexpected " + url);
+        };
+        Vue.createApp({ components: DependencyPage }).mount("#app");
+    });
+    const click = (el) => (touch ? el.tap() : el.click());
+    const modal = page.getByRole("dialog", { name: "管理依赖源" });
+    const button = (name, scope = page) =>
+        scope.getByRole("button", { name, exact: true });
+    const row = (id) => modal.locator(".entry").filter({ hasText: id });
+    const checkFit = async () =>
+        assert.deepEqual(
+            await page.evaluate(() =>
+                [
+                    document.documentElement,
+                    ...document.querySelectorAll(
+                        "dialog[open],dialog[open] .entry",
+                    ),
+                ]
+                    .filter((el) => el.scrollWidth > el.clientWidth + 1)
+                    .map((el) => [
+                        el.className,
+                        el.clientWidth,
+                        el.scrollWidth,
+                    ]),
+            ),
+            [],
+        );
+    const open = button("管理依赖源");
+    await click(open);
+    await row("npm-cn").waitFor();
+    await checkFit();
+    await click(button("保存当前目录", modal));
+    await modal.getByText(/已保存当前目录/).waitFor();
+    await click(button("停用", row("npm-cn")));
+    await row("npm-cn").getByText("已停用").waitFor();
+    await click(button("验证文件", row("npm-cn")));
+    await row("npm-cn")
+        .getByText(/核验成功/)
+        .waitFor();
+    await checkFit();
+    await click(button("启用", row("npm-cn")));
+    const category = modal.getByRole("combobox", { name: "语言与依赖类型" });
+    await click(category);
+    if (touch)
+        await click(
+            page
+                .locator("#platform-select-menu")
+                .getByRole("option", { name: /Python/ }),
+        );
+    else {
+        await category.press("ArrowDown");
+        await category.press("Enter");
+    }
+    assert.equal(await category.inputValue(), "python");
+    await click(button("新增依赖源", modal));
+    const id = modal.getByRole("textbox", { name: "来源标识" });
+    const base = modal.getByRole("textbox", { name: "HTTPS 基础地址" });
+    const save = button("保存依赖源", modal);
+    await id.fill("wheel-test");
+    await modal
+        .getByRole("combobox", { name: "来源类型" })
+        .selectOption("PRIVATE");
+    await modal.getByLabel("使用 Worker 认证").check();
+    await base.fill("https://packages.example?a=t");
+    await click(save);
+    await modal.getByRole("alert").filter({ hasText: "HTTPS" }).waitFor();
+    await checkFit();
+    await base.fill("https://packages.example/wheel");
+    await click(save);
+    await click(button("编辑", row("wheel-test")));
+    await base.fill("https://packages.example/another");
+    await click(save);
+    await row("wheel-test")
+        .getByText(/another/)
+        .waitFor();
+    await click(button("删除", row("wheel-test")));
+    await click(button("确认删除"));
+    await row("wheel-test").waitFor({ state: "hidden" });
+    await category.selectOption("npm");
+    await click(button("添加到出口草稿", row("npm-cn")));
+    await modal.waitFor({ state: "hidden" });
+    await page.getByText(/有未保存的修改/).waitFor();
+    await click(open);
+    assert.ok(await button("停用", row("npm-cn")).isDisabled());
+    await click(button("新增依赖源", modal));
+    await id.fill("secondary");
+    await base.fill("https://backup.example");
+    await page.evaluate(() => window.directory.revision++);
+    await click(save);
+    await modal.getByRole("alert").filter({ hasText: "其他管理员" }).waitFor();
+    assert.equal(await id.inputValue(), "secondary");
+    assert.ok(await save.isDisabled());
+    await click(button("重新加载", modal));
+    await click(button("放弃编辑"));
+    await click(button("新增依赖源", modal));
+    await id.fill("secondary");
+    await base.fill("https://backup.example");
+    await click(save);
+    await click(button("添加到出口草稿", row("secondary")));
+    const primary = page.getByRole("combobox", { name: "首选源" });
+    await page.getByRole("combobox", { name: "备用源 1" }).waitFor();
+    assert.equal(await primary.inputValue(), "npm-cn");
+    await click(button("下移").first());
+    await click(button("管理代理"));
+    await page.waitForFunction(
+        () => document.activeElement?.textContent?.trim() === "HTTP 代理",
+    );
+    await click(button("添加代理"));
+    await page.getByLabel("代理标识").fill("corp");
+    await page.getByLabel("代理地址").fill("http://gateway.example:3128");
+    await click(button("保存仓库与代理"));
+    await page
+        .getByRole("combobox", { name: "代理", exact: true })
+        .first()
+        .selectOption("corp");
+    assert.equal(await primary.inputValue(), "secondary");
+    await click(button("检测出口"));
+    await page
+        .getByText(/HTTP 200/)
+        .first()
+        .waitFor();
+    await click(button("验证文件"));
+    await page
+        .getByText(/核验成功/)
+        .first()
+        .waitFor();
+    await checkFit();
+    await click(button("保存全部生态"));
+    await page.getByText(/已保存修订/).waitFor();
+    assert.deepEqual(
+        await page.evaluate(() => window.attempts.at(-1).input.groups),
+        [
+            {
+                ecosystem: "npm",
+                routes: [
+                    { source: "secondary", proxy: "corp" },
+                    { source: "npm-cn", proxy: "@inherit" },
+                ],
+            },
+        ],
+    );
+    await page.evaluate(() => (window.directory.managed = false));
+    await click(open);
+    await modal.getByText(/目录只读/).waitFor();
+    assert.equal(await button("新增依赖源", modal).count(), 0);
+    assert.equal(await button("编辑", modal).count(), 0);
+    await page.keyboard.press("Escape");
+    await modal.waitFor({ state: "hidden" });
+    assert.ok(await open.evaluate((el) => document.activeElement === el));
+    assert.deepEqual(errors, []);
+}
+const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+});
+try {
+    for (const width of [1280, 900, 360]) {
+        const touch = width === 360;
+        const page = await browser.newPage({
+            viewport: { width, height: 720 },
+            offline: true,
+            hasTouch: touch,
+            isMobile: touch,
+        });
+        await exercise(page, touch);
+        await page.close();
+        console.log("依赖源管理交互通过 · " + width + "px");
+    }
+} finally {
+    await browser.close();
+}

@@ -226,3 +226,11 @@ flowchart TD
 Worker 只接收清单摘要和所需的出口标识，在任务上下文中检查本机副本的权限、属主、长度、摘要和允许的字段。缺失、内容损坏或标识未获授权均停止。没有摘要的旧租约继续使用部署配置。跨站读取重新建立认证会话，有序备用只遍历一层，用户脚本不参与网络重试。
 
 平台在入队前将显式标签解析为唯一的目标平台清单，校验摘要和架构，切站后继续使用已确定的摘要。队列、重试和流水线仍按固定引用工作。回归入口为 `NetworkCatalogTest`、`ImageMirrorRoutesTest`、`ImageTagResolverTest`、`test_network_catalog.py` 和 `test_network_routes.py`。
+
+## 依赖源清单与下载顺序
+
+平台从同一次查询读取部署指纹、目录和出口修订。管理员在 `dependency-sources/catalog` 保存目录时校验内置项、地址和已有引用。目录副本以内容摘要命名，先安全写入私有目录，再以修订条件提交数据库。竞争失败的副本不会自动生效。重启时从数据库核对并恢复当前副本。部署指纹变化时须复核，不能按同名标识静默切换。出口顺序另经 `dependency-sources` 校验保存。检测和样本验证只接受已登记标识，不写入策略。
+
+Worker 声明支持受管目录后才能领取需要该能力的任务。租约保留部署指纹，受管任务另带 `managedCatalog`。Worker 核对本地副本和来源，按完整策略隔离缓存。旧租约按原部署指纹执行。版本查询留在平台，Worker 仅接收下载组。NuGet 以路径区分 V3 元数据和包文件，共用官方主机的统计按站点合计。私有链接绑定原基址，带认证的仓库使用 Worker 本机凭据。
+
+每个出口在一次遍历中最多尝试一次，剩余超时由后续出口分摊。切换前丢弃未完成的临时文件。可恢复错误按顺序切换，证书、授权、重定向和摘要异常停止。回归入口包括 `DependencyCatalogTest`、`DependencyFileVerifierTest`、`DependencySourcesApiTest`、`WorkflowToolchainMigrationTest`、`test_dependency_catalog.py` 和 `web/tests/browser/dependency-catalog.mjs`。

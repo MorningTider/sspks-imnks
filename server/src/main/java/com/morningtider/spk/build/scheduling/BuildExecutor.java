@@ -58,6 +58,15 @@ public interface BuildExecutor {
         }
 
         /**
+         * 识别本地 Worker 读取平台保存的依赖源副本的能力。
+         *
+         * @return 未声明时不下发受管依赖源
+         */
+        public default boolean dependencyCatalog() {
+            return false;
+        }
+
+        /**
          * 旧执行端默认不领取含离线 wheel 指令的任务。
          *
          * @return 是否具备 BuildKit 离线 Python 依赖准备能力

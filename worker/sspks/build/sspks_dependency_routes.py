@@ -1,4 +1,4 @@
-"""Resolve only deployment-approved dependency source and proxy IDs from the platform lease."""
+"""Resolve lease identifiers against the deployment and immutable platform source directories."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -14,6 +14,7 @@ from time import monotonic as _now
 from urllib.parse import urlsplit
 
 from sspks.runtime.sspks_core import DependencyArchiveError, record_build_output
+from sspks.sources.sspks_network import read_snapshot
 from sspks.sources.sspks_resources import POLICY, approved_proxy, selected_proxy
 
 _CONFIG = Path(__file__).resolve().parents[1] / "config/dependency-sources.json"
@@ -88,29 +89,74 @@ class Destination:
         return selected_proxy(self.proxy)
 
 
+_NUGET = "api.nuget.org"
+_FLAT_CONTAINER = "/v3-flatcontainer"
+_METADATA = {"tool-npm", "tool-pypi", "tool-composer", "tool-packagist"}
+_FIELDS = {"id", "base", "ecosystem", "credential", "kind"}
+
+
+def _validate_repository(item, ecosystems):
+    require(isinstance(item, dict) and item.keys() == _FIELDS and _IDENTIFIER.fullmatch(item["id"])
+            and (item["ecosystem"] in ecosystems or item["ecosystem"] in _METADATA)
+            and item["kind"] in ("DOMESTIC", "PRIVATE") and type(item["credential"]) is bool
+            and (not item["credential"] or (item["kind"] == "PRIVATE" and item["ecosystem"] not in _METADATA))
+            and len(item["base"]) <= 512 and _BASE.fullmatch(item["base"]))
+    uri = urlsplit(item["base"])
+    require(uri.hostname and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                                 for part in uri.hostname.split(".")) and (uri.port or 443) <= 65535)
+
+
+def _managed(bundle, deployed, ecosystems):
+    """A local deployment entry may only be switched on or off by the administrator."""
+    snapshot = read_snapshot(bundle["managedCatalog"])
+    require(snapshot.keys() == {"revision", "managed", "catalog", "repositories"} and snapshot["managed"] is True
+            and type(snapshot["revision"]) is int and snapshot["revision"] > 0
+            and snapshot["catalog"] == bundle["catalog"])
+    rows = snapshot["repositories"]
+    require(isinstance(rows, list) and len(deployed) <= len(rows) <= len(deployed) + 128)
+    seen, selected = set(), {}
+    addresses = {(item["ecosystem"], item["base"]) for item in deployed.values()}
+    for row in rows:
+        require(row.keys() == _FIELDS | {"builtin", "enabled"}
+                and type(row["builtin"]) is bool and type(row["enabled"]) is bool)
+        item = {field: row[field] for field in _FIELDS}
+        _validate_repository(item, ecosystems)
+        name = item["id"]
+        require(name not in seen and row["builtin"] == (name in deployed))
+        seen.add(name)
+        if row["builtin"]:
+            require(deployed[name] == item)
+        else:
+            address = item["ecosystem"], item["base"]
+            require(address not in addresses)
+            addresses.add(address)
+        if row["enabled"] and item["ecosystem"] in ecosystems:
+            selected[name] = item
+    require(deployed.keys() <= seen)
+    return selected
+
+
 def _catalog(bundle):
     data, extra = _read()
-    require(set(bundle) == {"revision", "catalog", "groups"} and type(bundle["revision"]) is int
+    fields = {"revision", "catalog", "groups"}
+    require(set(bundle) in (fields, fields | {"managedCatalog"}) and type(bundle["revision"]) is int
             and bundle["revision"] > 0 and bundle["catalog"] == _digest(data, extra))
     config = json.loads(data, object_pairs_hook=_unique)
     ecosystems = {entry["id"]: entry for entry in config["ecosystems"]}
+    # Separate package mirrors can share the NuGet origin without changing the deployed fingerprint.
+    ecosystems["nuget-files"] = dict(id="nuget-files", origin=_NUGET, prefix=_FLAT_CONTAINER)
     repositories = {}
     additions = json.loads(extra, object_pairs_hook=_unique) if extra else []
     require(isinstance(additions, list) and len(additions) <= 128)
-    for item in config["repositories"] + additions:
-        # Platform metadata routes are outside the Worker download policy.
-        require(isinstance(item, dict))
-        if item.get("ecosystem") in ("tool-npm", "tool-pypi", "tool-composer", "tool-packagist"):
-            continue
-        require(set(item) == {"id", "base", "ecosystem", "credential", "kind"}
-                and _IDENTIFIER.fullmatch(item["id"]) and item["id"] not in repositories
-                and item["ecosystem"] in ecosystems and item["kind"] in ("DOMESTIC", "PRIVATE")
-                and type(item["credential"]) is bool and (not item["credential"] or item["kind"] == "PRIVATE")
-                and len(item["base"]) <= 512 and _BASE.fullmatch(item["base"]))
-        uri = urlsplit(item["base"])
-        require(uri.hostname and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
-                                     for part in uri.hostname.split(".")) and (uri.port or 443) <= 65535)
+    # The platform's npm metadata entry mirrors the built-in file repository but is never downloadable.
+    tools = [dict(row, id="tool-npm-cn", ecosystem="tool-npm")
+             for row in config["repositories"] if row["id"] == "npm-cn"]
+    for item in config["repositories"] + tools + additions:
+        _validate_repository(item, ecosystems)
+        require(item["id"] not in repositories)
         repositories[item["id"]] = item
+    if "managedCatalog" in bundle:
+        repositories = _managed(bundle, repositories, ecosystems)
     selected = {}
     require(isinstance(bundle["groups"], list) and 1 <= len(bundle["groups"]) <= len(ecosystems))
     for group in bundle["groups"]:
@@ -118,7 +164,11 @@ def _catalog(bundle):
                 and 1 <= len(group["routes"]) <= 8)
         ecosystem = ecosystems[group["ecosystem"]]
         origin = ecosystem["origin"]
-        require(origin not in selected)
+        key = origin
+        if ecosystem["id"] == "nuget-files":
+            require("managedCatalog" in bundle)
+            key += _FLAT_CONTAINER
+        require(key not in selected)
         destinations = []
         for route in group["routes"]:
             require(set(route) == {"source", "proxy"})
@@ -133,7 +183,7 @@ def _catalog(bundle):
             require(target not in destinations)
             target.proxy_url()
             destinations.append(target)
-        selected[origin] = destinations
+        selected[key] = destinations
 
     def hosts(key):
         origin = ecosystems[key]["origin"]
@@ -187,7 +237,7 @@ def bind(bundle):
         if bundle is not None:
             selected = _catalog(bundle)
             policy = Policy(selected, hashlib.sha256(json.dumps(bundle, sort_keys=True).encode()).hexdigest())
-    except (TypeError, KeyError, ValueError, OSError, AttributeError):
+    except (TypeError, KeyError, ValueError, OSError, AttributeError, RecursionError):
         raise DependencyArchiveError("Cannot verify Worker dependency source policy.") from None
     stats = []
     token = _ACTIVE.set(policy)
@@ -234,9 +284,12 @@ def _key(origin, target):
     return origin, source, proxy
 
 
-def ordered(origin, base):
+def ordered(origin, base, resource=""):
     """Probe recovered routes in policy order. Keep cooling routes as a last resort."""
     choices = destinations(origin)
+    if base is None and origin == _NUGET and resource.startswith(_FLAT_CONTAINER + "/"):
+        # An explicit private base always wins. Other V3 requests use the original metadata group.
+        choices = destinations(_NUGET + _FLAT_CONTAINER) or choices
     if base is not None:
         choices = [d for d in choices or () if d.base == base]
         require(choices)

@@ -180,6 +180,11 @@ public class PythonBuildExecutor implements BuildExecutor {
                 Files.size(sourceMarker) == 64
                     ? Files.readString(sourceMarker)
                     : null;
+            Path localCatalog = exchange.resolve("dependency-catalog");
+            boolean dependencyCatalog =
+                Files.isRegularFile(localCatalog, LinkOption.NOFOLLOW_LINKS) &&
+                Files.size(localCatalog) == 1 &&
+                "1".equals(Files.readString(localCatalog));
             Path wheels = exchange.resolve("python-wheels");
             boolean pythonWheels =
                 Files.isRegularFile(wheels, LinkOption.NOFOLLOW_LINKS) &&
@@ -199,7 +204,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 scriptFiles,
                 workerRoutes,
                 sourceCatalog,
-                pythonWheels);
+                pythonWheels,
+                dependencyCatalog);
         } finally {
             if (!ready) {
                 try {
@@ -335,7 +341,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         BuildScriptFileService scriptFiles,
         WorkerRoutePolicy workerRoutes,
         String dependencySourcesSha256,
-        boolean pythonWheels) implements Session {
+        boolean pythonWheels,
+        boolean dependencyCatalog) implements Session {
         private ResourceFetchSettings checked(ResourceFetchSettings fetch) {
             return fetch == null || fetch.network() == null
                 ? fetch
@@ -346,11 +353,11 @@ public class PythonBuildExecutor implements BuildExecutor {
         public Result execute(BuildClaimDto claim,
             GitRepositoryAccessDto access) throws InterruptedException {
             try {
-                if (claim.dependencySources() != null &&
-                    !claim
-                        .dependencySources()
-                        .catalog()
-                        .equals(dependencySourcesSha256)) {
+                DependencySources sources = claim.dependencySources();
+                if (sources != null &&
+                    (!sources.catalog().equals(dependencySourcesSha256) ||
+                        (sources.managedCatalog() != null &&
+                            !dependencyCatalog))) {
                     throw new IOException("请同步平台与 Worker 依赖源目录");
                 }
                 if (claim.scriptFiles() != null &&

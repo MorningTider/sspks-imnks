@@ -79,7 +79,7 @@ SPK_TOOLCHAIN_OFFLINE_HOURS=24
 | GitHub API 与发行附件 `githubProxy` | 平台 API、发行附件及 Worker 允许的公开源码归档回退、固定 Release 下载。平台默认按 JVM 出口，Worker 归档默认直连，固定附件沿用 Worker 下载配置 | `api.github.com/rate_limit` |
 | 工具版本目录 `toolchainProxy` | 平台查询镜像版本和辅助工具元数据。沿用 `SPK_TOOLCHAIN_HTTPS_PROXY`，未定义时回退到 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY`。工作台新增的目录只允许直连 | 当前版本目录的 Go 标签接口。检测仅确认连接，模板的架构、摘要与文件仍须单独核验 |
 | Docker 镜像拉取 `imageMirror` | 选择「沿用 Docker 引擎」或部署已授权的镜像站标识。Worker 保留仓库路径和摘要，仅替换 Docker Hub 官方镜像的主机部分 | 平台直连所选镜像站的 `/v2/`，默认检查 `registry-1.docker.io` |
-| 编译依赖下载 `dependencyProxy` | 平台依赖下载默认用 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY`。Worker 自动依赖与固定 HTTPS 下载默认用其 `SPK_TOOLCHAIN_HTTPS_PROXY`。平台登记的公共依赖镜像要求直连 | `registry.npmjs.org` |
+| 编译依赖下载 `dependencyProxy` | 平台依赖下载默认用 `SPK_BUILD_DEPENDENCY_HTTPS_PROXY`。Worker 自动依赖与固定 HTTPS 下载默认用其 `SPK_TOOLCHAIN_HTTPS_PROXY`。在[依赖源](dependency-sources.md)可为各个站点单独选直连或已登记代理 | `registry.npmjs.org` |
 | 外部套件源（含群晖官方）`externalProxy` | 平台访问部署允许的第三方目录及包地址，默认沿用 `SPK_EXTERNAL_HTTPS_PROXY`。第三方源仍受 `SPK_EXTERNAL_CATALOG_HOSTS` 和 `SPK_EXTERNAL_PACKAGE_HOSTS` 限制。群晖官方依赖检查只用固定的目录和文件域名 | 已配置的首个第三方目录主机。未配置时不发请求 |
 
 除 Docker 拉取外，选项包括沿用部署、明确直连和授权代理。接口分别用 `null`、`@direct` 和标识表示。测试只从平台向代表站点发起 HTTPS 请求，不跟随跳转，不发送项目凭据。超时、连接失败、HTTP 408 或 5xx 等情况最多再试一次。401、403、407 提示核对授权，429 提示限流。每类业务在本次平台启动期间只保留最近一次检测，切换选择后不会把另一个出口的结果显示为当前结果。

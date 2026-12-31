@@ -5,4 +5,7 @@ package com.morningtider.spk.platform.entity;
  */
 public record DependencySourcesDo(long revision,
     String catalog,
-    String groupsJson) {}
+    String groupsJson,
+    long catalogRevision,
+    String catalogDigest,
+    String catalogContent) {}

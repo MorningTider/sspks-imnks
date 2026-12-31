@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.service;
 
 import com.morningtider.spk.platform.component.NetworkRoutes;
+import com.morningtider.spk.platform.dto.DependencyCatalog;
 import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
 import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
@@ -17,6 +18,34 @@ public interface DependencySourcesService {
      * @return 可选项和当前策略
      */
     DependencyDirectoryDto read();
+
+    /**
+     * 查询全部来源及管理能力。
+     *
+     * @return 含停用项的完整清单
+     */
+    DependencyCatalog catalog();
+
+    /**
+     * 校验来源及现有引用，再同步 Worker 副本。
+     *
+     * @param input 管理员提交的整份目录
+     * @param actor 操作者
+     * @return 生效的完整清单
+     */
+    DependencyCatalog saveCatalog(DependencyCatalog input, String actor);
+
+    /**
+     * 按当前目录解析明确授权的测试目标，允许手动检测停用项。
+     *
+     * @param catalog 授权摘要
+     * @param ecosystem 生态标识
+     * @param route 来源和代理标识
+     * @return 目标仓库信息，不包含认证凭据
+     */
+    DependencySources.Repository verificationSource(String catalog,
+        String ecosystem,
+        DependencySources.Route route);
 
     /**
      * 保存随构建结果上报的汇总。缺失或格式不符时不计入统计。
@@ -70,5 +99,16 @@ public interface DependencySourcesService {
      * @param catalog Worker 授权目录摘要
      * @return 两端部署授权一致或未启用新策略
      */
-    boolean compatible(String catalog);
+    default boolean compatible(String catalog) {
+        return compatible(catalog, false);
+    }
+
+    /**
+     * 获取任务前同时检查部署指纹和读取私有目录的能力。
+     *
+     * @param catalog Worker 的部署目录指纹
+     * @param managed 是否支持读取私有目录
+     * @return 当前 Worker 能否执行有依赖源要求的任务
+     */
+    boolean compatible(String catalog, boolean managed);
 }

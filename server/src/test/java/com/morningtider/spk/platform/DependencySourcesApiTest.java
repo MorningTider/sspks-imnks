@@ -66,18 +66,30 @@ class DependencySourcesApiTest {
     @Test
     void dependencyCheckRejectsUnknownRoutesWithoutSavingOrConnecting() throws Exception {
         String catalog = policies.read().catalog();
-        for (String source : List.of("go-cn",
-            "missing",
-            "https://example.invalid")) {
-            mvc.perform(post(API + "/check")
+        for (String endpoint : List.of("/check", "/verify")) {
+            for (String source : List.of("go-cn",
+                "missing",
+                "https://example.invalid")) {
+                mvc.perform(post(API + endpoint)
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsBytes(new Probe(catalog, "npm", source, "@direct")))).andExpect(status().isBadRequest());
+            }
+            mvc.perform(post(API + endpoint)
                     .with(csrf())
                     .contentType(MediaType.APPLICATION_JSON)
-                    .content(mapper.writeValueAsBytes(new Probe(catalog, "npm", source, "@direct")))).andExpect(status().isBadRequest());
+                    .content(mapper.writeValueAsBytes(new Probe("old", "npm", "@official", "@direct")))).andExpect(status().isConflict());
         }
-        mvc.perform(post(API + "/check")
-                .with(csrf())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(mapper.writeValueAsBytes(new Probe("old", "npm", "@official", "@direct")))).andExpect(status().isConflict());
+        byte[] body = mvc
+            .perform(post(API + "/verify")
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(mapper.writeValueAsBytes(new Probe(catalog, "npm", "private", "@direct"))))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        assertTrue(mapper.readTree(body).at("/data/result").asText().contains("Worker"));
         assertNull(policies.snapshot());
     }
 

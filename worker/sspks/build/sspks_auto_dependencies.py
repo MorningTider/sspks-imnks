@@ -199,7 +199,7 @@ def https_client(origin, deadline, *, kind="dependency", proxy=None):
 def registry_download(origin, resource, deadline, limit, write, *, base=None):
     """Try each approved route once. A missing file is distinct from an unreachable source."""
     public_path(origin, resource)
-    choices = routes.ordered(origin, base)
+    choices = routes.ordered(origin, base, resource)
     if not choices:
         return _download(origin, resource, deadline, limit, write, None)
     missing = MISSING_ROUTES.get()
@@ -213,8 +213,11 @@ def registry_download(origin, resource, deadline, limit, write, *, base=None):
         try:
             if last:
                 return _download(origin, resource, deadline, limit, write, target)
+            # A stalled site must leave time for the remaining sites in this lease.
+            now = time.monotonic()
+            site_deadline = now + (deadline - now) / (len(choices) - index)
             with tempfile.SpooledTemporaryFile(max_size=MiB) as pending:
-                received = _download(origin, resource, deadline, limit, pending.write, target)
+                received = _download(origin, resource, site_deadline, limit, pending.write, target)
                 pending.seek(0)
                 while chunk := pending.read(128 * 1024):
                     remaining(deadline)
@@ -245,6 +248,14 @@ def _download(origin, resource, deadline, limit, write, target):
         return received
 
 
+def _transfer_timeout(deadline):
+    require_active_attempt()
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise DependencyFetchUnavailable("Dependency source timed out.")
+    return min(15, seconds)
+
+
 def _transfer(origin, resource, deadline, limit, write, target):
     destination, path = target.address(resource) if target else (origin, resource)
     headers = target.headers() if target else {}
@@ -256,7 +267,7 @@ def _transfer(origin, resource, deadline, limit, write, target):
     metadata = ((origin == NPM and not resource.endswith(".tgz")) or
                 (origin == "api.nuget.org" and resource.endswith(".json")))
     try:
-        client.timeout = remaining(deadline)
+        client.timeout = _transfer_timeout(deadline)
         if client.sock:
             client.sock.settimeout(client.timeout)
         client.request("GET", path, headers={"Accept-Encoding": "gzip" if metadata else "identity",
@@ -278,7 +289,7 @@ def _transfer(origin, resource, deadline, limit, write, target):
                 check(length.isdecimal() and 0 < int(length) <= limit, "Dependency size exceeds the limit.")
             received = 0
             while True:
-                timeout = remaining(deadline)
+                timeout = _transfer_timeout(deadline)
                 if client.sock:
                     client.sock.settimeout(timeout)
                 chunk = response.read1(min(128 * 1024, limit - received + 1))

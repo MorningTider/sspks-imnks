@@ -792,6 +792,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             worker,
             targetPlatform,
             null,
+            false,
             false);
     }
 
@@ -810,9 +811,11 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String worker,
         String targetPlatform,
         String dependencySourcesSha256,
-        boolean pythonWheels) {
+        boolean pythonWheels,
+        boolean dependencyCatalog) {
         admission.lockQueue();
-        boolean acceptsSources = dependencySources.compatible(dependencySourcesSha256);
+        boolean acceptsSources = dependencySources.compatible(dependencySourcesSha256,
+            dependencyCatalog);
         long now = Instant.now().toEpochMilli();
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
@@ -955,7 +958,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             ? null
             : new DependencySources(snapshot.revision(),
                   snapshot.catalog(),
-                  python);
+                  python,
+                  snapshot.managedCatalog());
     }
 
     @Override
