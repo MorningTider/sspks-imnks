@@ -97,6 +97,10 @@ class DependencyCatalogs {
             fingerprint = HexFormat.of().formatHex(sha.digest(extra));
             Defaults defaults = JSON.readValue(data, Defaults.class);
             List<Ecosystem> options = new ArrayList<>(defaults.ecosystems());
+            options.add(new Ecosystem("packagist",
+                    "PHP · 运行依赖元数据",
+                    ToolMetadata.PACKAGIST.ecosystem().origin(),
+                    ""));
             options.add(new Ecosystem("nuget-files",
                     ".NET · NuGet 包文件",
                     "api.nuget.org",

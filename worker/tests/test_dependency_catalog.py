@@ -288,6 +288,7 @@ class DependencyCatalogTest(unittest.TestCase):
             "go": (auto.GO, "/example.org/!module/@v/v1.2.3.zip"),
             "cargo": ("static.crates.io", "/crates/test-name/test-name-1.2.3.crate"),
             "nuget": ("api.nuget.org", "/v3/registration5-gz-semver2/test/1.2.3.json"),
+            "packagist": (auto.PACKAGIST, "/p2/vendor/library.json"),
             "composer": (auto.COMPOSER, "/download/2.0.0/composer.phar"),
             "github-tree": (auto.GITHUB, "/repos/org/project/git/trees/" + "0" * 40 + "?recursive=1"),
             "github-zip": (auto.CODELOAD, "/org/project/zip/" + "1" * 40)

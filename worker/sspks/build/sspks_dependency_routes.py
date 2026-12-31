@@ -137,15 +137,22 @@ def _managed(bundle, deployed, ecosystems):
     return selected
 
 
+def ecosystems_for(config):
+    """Include the platform protocol extensions without invalidating existing policy snapshots."""
+    ecosystems = {entry["id"]: entry for entry in config["ecosystems"]}
+    # Separate package mirrors can share the NuGet origin without changing the deployed fingerprint.
+    ecosystems["nuget-files"] = dict(id="nuget-files", origin=_NUGET, prefix=_FLAT_CONTAINER)
+    ecosystems["packagist"] = dict(id="packagist", origin="repo.packagist.org", prefix="")
+    return ecosystems
+
+
 def _catalog(bundle):
     data, extra = _read()
     fields = {"revision", "catalog", "groups"}
     require(set(bundle) in (fields, fields | {"managedCatalog"}) and type(bundle["revision"]) is int
             and bundle["revision"] > 0 and bundle["catalog"] == _digest(data, extra))
     config = json.loads(data, object_pairs_hook=_unique)
-    ecosystems = {entry["id"]: entry for entry in config["ecosystems"]}
-    # Separate package mirrors can share the NuGet origin without changing the deployed fingerprint.
-    ecosystems["nuget-files"] = dict(id="nuget-files", origin=_NUGET, prefix=_FLAT_CONTAINER)
+    ecosystems = ecosystems_for(config)
     repositories = {}
     additions = json.loads(extra, object_pairs_hook=_unique) if extra else []
     require(isinstance(additions, list) and len(additions) <= 128)

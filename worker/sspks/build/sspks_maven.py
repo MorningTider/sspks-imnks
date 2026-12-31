@@ -48,11 +48,33 @@ def coordinate(group, name, version):
     return group, name, version
 
 
+def transitive_release(version):
+    """Pin the declared minimum of a bounded numeric range, never guess a release from a repository listing."""
+    number = r"(?:0|[1-9][0-9]{0,8})"
+    release = rf"{number}(?:\.{number}){{0,7}}"
+    bounds = re.fullmatch(rf"\[({release}),\s*({release})([)\]])", version)
+    if not bounds:
+        return version  # coordinate() rejects all other range and dynamic expressions.
+    low, high, end = bounds.groups()
+    lower = tuple(map(int, low.split(".")))
+    upper = tuple(map(int, high.split(".")))
+    left, right = lower + (0,) * (8 - len(lower)), upper + (0,) * (8 - len(upper))
+    require(left < right or (left == right and end == "]"), "Empty transitive Maven version range.")
+    return low
+
+
 def location(gav, kind, classifier=""):
     group, name, version = coordinate(*gav)
     require(not classifier or re.fullmatch("[A-Za-z0-9_.-]{1,96}", classifier), "Invalid classifier.")
     suffix = "-" + classifier if classifier else ""
     return f"{group.replace('.', '/')}/{name}/{version}/{name}-{version}{suffix}.{kind}"
+
+
+def managed_key(group, name, item, props):
+    """Maven dependency management distinguishes artifacts by type and classifier."""
+    kind = literal(item.findtext("type", "jar"), props)
+    classifier = literal(item.findtext("classifier", ""), props)
+    return (group, name) if kind == "jar" and not classifier else (group, name, kind, classifier)
 
 
 @dataclass
@@ -64,16 +86,33 @@ class Model:
     plugins: list = field(default_factory=list)
     scopes: dict = field(default_factory=dict)
     bom_expressions: list = field(default_factory=list)
+    managed_expressions: dict = field(default_factory=dict)
 
 
 class MavenResolver:
-    def __init__(self, verified_file):
+    def __init__(self, verified_file, *, jdk=None):
         self.file = verified_file
+        self.jdk = jdk
         self.models = {}
         self.visiting = set()
         self.resolved = set()
+        self.range_versions = {}
         self.pom_budget = 32 * 1024 * 1024
         self.model_budget = 200000
+
+    def profile_dependencies(self, root):
+        """Only evaluate a JDK major interval with no property, filesystem or OS conditions."""
+        if not self.jdk or not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]+)*", self.jdk):
+            return
+        major = int(self.jdk.split(".")[0])
+        for profile in root.findall("profiles/profile"):
+            activation = profile.find("activation")
+            if activation is None or len(activation) != 1:
+                continue
+            rule = activation.findtext("jdk", "").strip()
+            bounds = re.fullmatch(r"\[([1-9][0-9]{0,2}),\s*([1-9][0-9]{0,2})?\)", rule)
+            if bounds and major >= int(bounds[1]) and (not bounds[2] or major < int(bounds[2])):
+                yield from profile.findall("dependencies/dependency")
 
     def load(self, gav):
         coordinate(*gav)
@@ -114,6 +153,11 @@ class MavenResolver:
                     "Maven POM returned different coordinates.")
         model = Model(props, dict(base.versions), base.dependencies + root.findall("dependencies/dependency"),
                       dict(base.plugin_versions), base.plugins + root.findall("build/plugins/plugin"), dict(base.scopes))
+        model.dependencies.extend(self.profile_dependencies(root))
+        model.managed_expressions.update(base.managed_expressions)
+        for key, expression in base.managed_expressions.items():
+            if property_keys.intersection(re.findall(r"\$\{([^}]+)}", expression)):
+                model.versions[key] = literal(expression, props)
         imports = {}
         explicit = {}
         # Maven interpolates inherited BOM properties after child overrides are applied.
@@ -140,18 +184,27 @@ class MavenResolver:
                 for key, value in bom.versions.items():
                     imports.setdefault(key, value)
             else:
+                key = managed_key(group, name, item, props)
                 if version:
-                    explicit[(group, name)] = version
+                    explicit[key] = version
+                    expression = item.findtext("version", "")
+                    if "${" in expression:
+                        model.managed_expressions[key] = expression
+                    else:
+                        model.managed_expressions.pop(key, None)
                 if item.find("scope") is not None:
-                    model.scopes[(group, name)] = literal(item.findtext("scope"), props)
+                    model.scopes[key] = literal(item.findtext("scope"), props)
         model.versions.update(imports)
+        for key in imports.keys() - explicit.keys():
+            model.managed_expressions.pop(key, None)
         model.versions.update(explicit)
         for item in root.findall("build/pluginManagement/plugins/plugin"):
             group, name, version = self.plugin(item, props)
             if version:
                 model.plugin_versions[(group, name)] = version
         self.model_budget -= (len(props) + len(model.versions) + len(model.dependencies) + len(model.plugins)
-                              + len(model.plugin_versions) + len(model.scopes) + len(model.bom_expressions))
+                              + len(model.plugin_versions) + len(model.scopes) + len(model.bom_expressions)
+                              + len(model.managed_expressions))
         require(self.model_budget >= 0, "Maven model is too large.")
         return model
 
@@ -161,6 +214,24 @@ class MavenResolver:
                 literal(item.findtext("artifactId", ""), props),
                 literal(item.findtext("version", ""), props))
 
+    @staticmethod
+    def provider_defaults(jar, packaging):
+        """Read the fixed lifecycle versions shipped with Maven's Java-based providers."""
+        path = "org/apache/maven/lifecycle/providers/plugin-versions.properties"
+        require(path in jar.namelist() and packaging in ("jar", "war"),
+                "Unsupported Maven packaging or lifecycle.")
+        require(0 < jar.getinfo(path).file_size < 1024 * 1024, "Unexpected Maven lifecycle metadata size.")
+        needed = {f"maven-{item}-plugin" for item in ("resources", "compiler", "surefire", packaging)}
+        defaults = {}
+        for line in jar.read(path).decode("utf-8").splitlines():
+            name, _, value = line.partition("=")
+            if name.strip() in needed:
+                group, plugin, version = coordinate("org.apache.maven.plugins", name.strip(), value.strip())
+                require((group, plugin) not in defaults, "Duplicate Maven lifecycle plugin.")
+                defaults[group, plugin] = version
+        require(len(defaults) == len(needed), "Missing Maven lifecycle plugin version.")
+        return defaults
+
     def defaults(self, packaging, maven):
         # Read the actual lifecycle bindings from this Maven version rather than pinning a guessed plugin list.
         if packaging == "pom":
@@ -168,6 +239,8 @@ class MavenResolver:
         require(maven and maven.startswith("3."), "Maven 3 toolchain lock needed for lifecycle plugins.")
         core = self.file(location(("org.apache.maven", "maven-core", maven), "jar"))
         with zipfile.ZipFile(core) as jar:
+            if "META-INF/plexus/default-bindings.xml" not in jar.namelist():
+                return self.provider_defaults(jar, packaging)
             item = jar.getinfo("META-INF/plexus/default-bindings.xml")
             require(0 < item.file_size < 1024 * 1024, "Unexpected Maven lifecycle metadata size.")
             components = xml(jar.read(item).decode("utf-8"))
@@ -188,20 +261,34 @@ class MavenResolver:
         props = model.properties
         group = literal(item.findtext("groupId", ""), props)
         name = literal(item.findtext("artifactId", ""), props)
-        key = group, name
+        key = managed_key(group, name, item, props)
         scope = literal(item.findtext("scope", model.scopes.get(key, "compile")), props)
         # Optional direct dependencies belong to the plugin itself, not to its consumers.
         optional = item.findtext("optional") == "true" and not direct_plugin
-        if key in excludes or (depth and (scope in ("test", "provided") or optional)):
+        if (group, name) in excludes or (depth and (scope in ("test", "provided") or optional)):
             return
         require(scope in ("test", "provided", "runtime", "compile"), "Unsupported Maven scope.")
         version = literal(item.findtext("version", model.versions.get(key, "")), props)
         if depth and not direct_plugin:
             version = overrides.get(key, version)
+        selected = transitive_release(version) if depth else version
         kind = literal(item.findtext("type", "jar"), props)
         classifier = literal(item.findtext("classifier", "tests" if kind == "test-jar" else ""), props)
         blocked = {(e.findtext("groupId"), e.findtext("artifactId")) for e in item.findall("exclusions/exclusion")}
-        self.artifact(coordinate(group, name, version), kind, classifier, overrides, excludes | blocked, depth + 1)
+        self.artifact(coordinate(group, name, selected), kind, classifier, overrides, excludes | blocked, depth + 1)
+        if selected != version:
+            self.range_versions.setdefault((group, name), set()).add(selected)
+
+    def local_indexes(self):
+        # Maven resolves ranges through metadata even offline. Never import an origin's mutable
+        # list of releases or advertise a version that has not passed the normal file checks.
+        indexes = {}
+        for (group, name), versions in self.range_versions.items():
+            path = f"{group.replace('.', '/')}/{name}/maven-metadata-local.xml"
+            items = "".join(f"<version>{v}</version>" for v in sorted(versions))
+            indexes[path] = (f"<metadata><groupId>{group}</groupId><artifactId>{name}</artifactId>"
+                             f"<versioning><versions>{items}</versions></versioning></metadata>\n")
+        return indexes
 
     def artifact(self, gav, kind, classifier, overrides, excludes, depth):
         require(depth <= 48, "Dependency graph exceeds Maven depth limit.")
@@ -248,6 +335,7 @@ class MavenResolver:
                 self.artifact(("org.apache.maven.surefire", "surefire-junit-platform", version), "jar", "", {}, set(), 1)
                 for engine in sorted(engines):
                     self.artifact(("org.junit.platform", "junit-platform-launcher", engine), "jar", "", {}, set(), 1)
+        return self.local_indexes()
 
     def gradle(self, text):
         # Dependency locks already enumerate selected transitive coordinates. Maven parent POMs

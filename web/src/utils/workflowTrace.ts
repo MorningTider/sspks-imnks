@@ -16,6 +16,31 @@ export const workflowRunLabels: Record<WorkflowRun["state"], string> = {
     SUCCEEDED: "完成",
 };
 
+// SUCCEEDED 只表示节点满足当时的放行策略。使用本次校验节点保存的说明，
+// 不从组包状态或同一项目最近一份报告推断启动结果。
+export function verificationSummaries(run: WorkflowRun) {
+    const nodes = new Map(run.nodes.map((node) => [node.id, node]));
+    const results: { id: string; message: string }[] = [];
+    for (const { id, kind } of run.steps) {
+        if (kind !== "VERIFY_SPK") continue;
+        const node = nodes.get(id);
+        if (!node) continue;
+        if (node.state === "SKIPPED") {
+            results.push({ id, message: "已跳过，未执行本节点验收。" });
+        } else if (node.state === "SUCCEEDED" || node.state === "FAILED") {
+            results.push({
+                id,
+                message:
+                    node.message?.trim() ||
+                    (node.state === "FAILED"
+                        ? "校验失败，请查看节点日志。"
+                        : "缺少验收说明，无法确认应用是否启动。"),
+            });
+        }
+    }
+    return results;
+}
+
 export function nodeFailureHint(
     kind: WorkflowKind | undefined,
     node: WorkflowNodeRun | undefined,

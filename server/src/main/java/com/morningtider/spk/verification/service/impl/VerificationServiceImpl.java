@@ -229,7 +229,7 @@ public class VerificationServiceImpl implements VerificationService {
                 config.revision() == 0 &&
                 tool.externalOnly()) {
                 row.setStatus("UNCOVERED");
-                row.setMessage("此部署未启用本机验收工具，应用验收未覆盖。");
+                row.setMessage("此部署未启用本机验收工具，未验证应用启动和重启。");
             } else {
                 Target verified = target.get();
                 ObjectNode saved = settings(config);
@@ -283,14 +283,24 @@ public class VerificationServiceImpl implements VerificationService {
             case "CROSS" -> "跨版本升级";
             default -> "静态分析";
         };
-        return (scope +
-            switch (findings.status()) {
-                case "PASSED" -> "，验收通过。";
-                case "UNCOVERED" -> "，有未覆盖项，请查看自动验收报告。";
-                default -> workflow
+        if ("FAILED".equals(findings.status())) {
+            return (scope +
+                (workflow
                     ? "，自动验收未通过，已阻止后续流程。"
-                    : "，手动验收未通过。";
-            });
+                    : "，手动验收未通过。"));
+        }
+        // VerificationTool 已核对范围及逐项证据。节点完成只表示满足策略，可能没有运行应用。
+        if ("STATIC".equals(findings.scope())) return "仅完成静态校验，未启动应用，未验证实际数据读写。";
+        long uncovered = findings
+            .checks()
+            .stream()
+            .filter(check -> "UNCOVERED".equals(check.status()))
+            .count();
+        return (scope +
+            "，已验证应用启动和重启。" +
+            (uncovered == 0
+                ? "验收通过。"
+                : "另有 " + uncovered + " 项未覆盖，请查看自动验收报告。"));
     }
 
     private Report report(VerificationReportDo row) {

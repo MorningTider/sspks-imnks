@@ -180,6 +180,13 @@ if [[ -n ${SPK_TOOLCHAIN_LOCK:-} ]]; then
             if [[ -f /dependency-cache/composer.lock ]]; then
                 [[ -f composer.lock && ! -L composer.lock ]] || exit 2
                 cp /dependency-cache/composer.lock composer.lock
+            elif [[ -f /dependency-cache/.sspks-composer.json ]]; then
+                [[ ! -e composer.lock && ! -L composer.lock ]] || exit 2
+                solver=$(mktemp -d /tmp/sspks-composer.XXXXXXXX)
+                export COMPOSER="$solver/composer.json"
+                cp /dependency-cache/.sspks-composer.json "$COMPOSER"
+                composer update --no-install --no-dev --no-plugins --no-scripts --no-audit --no-interaction
+                test -s "$solver/composer.lock"
             fi
             ;;
     esac

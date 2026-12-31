@@ -8,7 +8,7 @@ import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { elapsedBetween, formatElapsedTime } from "../utils/dateTime";
 import type { WorkflowRun } from "../api/upstreamWorkflow";
-import { rejectedNode } from "../utils/workflowTrace";
+import { rejectedNode, verificationSummaries } from "../utils/workflowTrace";
 
 const props = defineProps<{
     run: WorkflowRun;
@@ -40,6 +40,7 @@ const outcome = computed(() => {
 const rejected = computed(() =>
     props.run.nodes.some((node) => rejectedNode(props.run, node)),
 );
+const verification = computed(() => verificationSummaries(props.run));
 const counts = computed(() => {
     const count = (state: string) =>
         props.run.nodes.filter((n) => n.state === state).length;
@@ -154,6 +155,23 @@ function locate(id: string) {
                 />
             </details>
         </div>
+        <section
+            v-if="verification.length"
+            class="verification"
+            aria-label="应用验收范围"
+        >
+            <strong>应用验收范围</strong>
+            <div v-for="item in verification" :key="item.id">
+                <button
+                    type="button"
+                    class="secondary"
+                    @click="locate(item.id)"
+                >
+                    {{ title(item.id) }}
+                </button>
+                <span>{{ item.message }}</span>
+            </div>
+        </section>
         <WorkflowRunFlow
             v-if="!graph"
             :run="run"
@@ -221,6 +239,30 @@ function locate(id: string) {
 }
 .stats strong {
     color: #193c4b;
+}
+.verification {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #d4e3e7;
+    font-size: 0.88rem;
+    color: #193c4b;
+    overflow-wrap: anywhere;
+}
+.verification div {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-top: 6px;
+}
+.verification button {
+    padding: 4px 8px;
+    max-width: 100%;
+    white-space: normal;
+    min-height: 30px;
+}
+.verification span {
+    flex: 1 1 20rem;
 }
 .failed {
     color: #a32435;

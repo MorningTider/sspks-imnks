@@ -169,6 +169,36 @@ class VerificationApiTest {
     }
 
     @Test
+    void distinguishesStaticOnlyFromRuntimeAndEnforcesSavedStartupPolicy() throws Exception {
+        Report complete = service.verify("example", "runtime", target);
+        assertEquals("PASSED", complete.status());
+        assertTrue(complete.message().contains("已验证应用启动和重启"));
+        assertTrue(complete.message().contains("未验证跨版本升级"));
+        Files.writeString(root.resolve("sspks_acceptance.py"),
+            VerificationToolTest.WRITER +
+                """
+                report.update(scope='STATIC',status='UNCOVERED',checks=report['checks'][:2])
+                report['checks'][1]['status']='UNCOVERED'
+                output.write_text(json.dumps(report))
+                """);
+        Report archive = service.verify("example", "static", target);
+        assertEquals("UNCOVERED", archive.status());
+        assertTrue(archive.message().contains("仅完成静态校验"));
+        assertTrue(archive.message().contains("未启动应用"));
+        assertFalse(archive.message().contains("验收通过"));
+
+        ObjectNode required = mapper.createObjectNode().put("mode", "REQUIRED");
+        service.save("example", 0, required, "admin");
+        assertEquals("FAILED",
+            service.verify("example", "required", target).status());
+        ObjectNode entry = mapper.createObjectNode().put("mode", "AUTO");
+        entry.putArray("entrypoint").add("bin/application");
+        service.save("example", 1, entry, "admin");
+        assertEquals("FAILED",
+            service.verify("example", "explicit", target).status());
+    }
+
+    @Test
     void workflowRejectsAnEarlierReportAfterApprovalButDraftIsHarmless() {
         db.update("""
             INSERT INTO upstream_workflow_runs (id,project_id,revision,steps_json,candidate_json,state,next_step,artifact_id,created_at,available_at)
@@ -320,6 +350,9 @@ class VerificationApiTest {
         Report first = service.verify("example", "flow1", target);
         assertEquals("GENERATED", first.aiStatus());
         assertEquals("UNCOVERED", first.status());
+        assertTrue(first.message().contains("已验证应用启动和重启"));
+        assertTrue(first.message().contains("1 项未覆盖"));
+        assertFalse(first.message().contains("验收通过"));
         assertEquals("/health",
             first.report().plan().path("checks").get(0).path("path").asText());
         assertEquals("/private-route",

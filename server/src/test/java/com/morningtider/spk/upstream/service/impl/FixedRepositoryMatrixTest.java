@@ -8,6 +8,7 @@ import com.morningtider.spk.artifact.support.SpkInspector;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -28,10 +29,15 @@ class FixedRepositoryMatrixTest {
         ReflectionTestUtils.setField(service, "objectMapper", mapper);
         var results = new ArrayList<>();
         var pinned = Files.readAllLines(root.resolve("pins.txt"));
-        assertEquals(24, pinned.stream().distinct().count());
+        assertEquals(24, pinned.size());
+        boolean strict = "1".equals(System.getenv("SPK_VERIFICATION_MATRIX_STRICT"));
+        var repositories = new HashSet<String>();
         int i = 0;
         for (String line : pinned) {
             String[] pair = line.split(" ");
+            assertEquals(2, pair.length);
+            assertTrue(repositories.add(pair[0]),
+                "Duplicate repository " + pair[0]);
             assertTrue(pair[0].matches("[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+") &&
                     pair[1].matches("[0-9a-f]{40}"));
             Path repository = root
@@ -41,6 +47,13 @@ class FixedRepositoryMatrixTest {
             var locations = service.buildLocations(files);
             Path spk = root.resolve("sample" + ++i + ".spk");
             boolean packaged = Files.isRegularFile(spk);
+            if (strict) {
+                assertTrue(packaged, "Missing " + spk);
+                assertTrue(locations
+                        .stream()
+                        .anyMatch(location -> !location.templates().isEmpty()),
+                    "No build candidate for " + pair[0]);
+            }
             if (packaged) assertEquals("matrix" + i,
                 SpkInspector.inspectForStorage(spk).fields().get("package"));
             results.add(Map.of("sample",

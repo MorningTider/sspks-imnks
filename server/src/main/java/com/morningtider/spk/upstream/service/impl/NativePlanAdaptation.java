@@ -18,11 +18,11 @@ final class NativePlanAdaptation {
         "GOPROXY=\"${GOPROXY:-off}\" go build -mod=readonly -o dist/app ";
     private static final String NODE_PREFIX = "#!/bin/sh\n# sspks-node=";
     private static final Pattern COMMAND = Pattern.compile("cmd/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}");
-    private static final Pattern NODE = Pattern.compile("dist/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}/){0,5}[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}[.](?:js|mjs|cjs)");
+    private static final Pattern NODE = Pattern.compile("(?:dist|app/(?:dist|build))/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}/){0,5}[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}[.](?:js|mjs|cjs)");
 
     private NativePlanAdaptation() {}
 
-    /** 保留完整运行时路径、参数和就绪检查，仅允许 dist 目录内的入口变化。 */
+    /** 保留完整运行时路径、参数和就绪检查，只更新同一类产物目录内的入口。 */
     static String node(String script, SourcePlan plan) {
         if (script == null || !script.startsWith(NODE_PREFIX)) return script;
         int end = script.indexOf('\n', NODE_PREFIX.length());
@@ -31,7 +31,8 @@ final class NativePlanAdaptation {
             plan.nodeEntry() == null ||
             !NODE.matcher(plan.nodeEntry()).matches()) throw changed();
         String previous = script.substring(NODE_PREFIX.length(), end);
-        if (!NODE.matcher(previous).matches()) throw changed();
+        if (!NODE.matcher(previous).matches() ||
+            previous.startsWith("app/") != plan.nodeEntry().startsWith("app/")) throw changed();
         if (previous.equals(plan.nodeEntry())) return script;
         Pattern command = Pattern.compile("(?m)^        nohup /bin/sh -c 'exec (?:/var/packages/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}/target/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}/){0,6})?node [.]/(" +
                 Pattern.quote(previous) +

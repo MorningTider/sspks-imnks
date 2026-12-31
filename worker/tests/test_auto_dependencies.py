@@ -101,6 +101,34 @@ class AutoDependenciesTest(unittest.TestCase):
         self.add("package-lock.json", json.dumps(lock), mode)
         return lock
 
+    def test_generated_npm_runtime_lock_is_scoped_and_conflicting_managers_stop(self):
+        project = {**self.package, "files": ["lib"]}
+        self.add("package.json", json.dumps(project))
+        self.add(".npmrc", "package-lock=false\nmin-release-age=7")
+        with self.assertRaisesRegex(DependencyArchiveError, "package-lock"):
+            self.stage("npm")
+        self.assertEqual(self.requests, [])
+        record = {"name": "example", "version": "1.0.0", "dist": {
+            "integrity": sri(self.tarball), "tarball": "https://" + auto.NPM + self.resource}}
+        self.content[(auto.NPM, "/example")] = json.dumps({
+            "name": "example", "versions": {"1.0.0": record}, "time": {"1.0.0": "2020-01-01T00:00:00Z"}
+        }).encode()
+        cache = self.stage("npm", command="sspks:package")
+        lock = json.loads((cache / "npm-runtime/package-lock.json").read_text())
+        self.assertEqual(lock["packages"]["node_modules/example"]["integrity"], sri(self.tarball))
+        self.assertEqual(self.requests, [(auto.NPM, "/example"), (auto.NPM, self.resource)])
+        self.add("package.json", json.dumps({**project, "scripts": {"sspks:package": "echo original"}}))
+        with self.assertRaisesRegex(DependencyArchiveError, "package-lock"):
+            self.stage("npm", command="sspks:package")
+        self.add("package.json", json.dumps(project))
+        self.add("package-lock.json", "null")
+        with self.assertRaisesRegex(DependencyArchiveError, "Invalid npm lock"):
+            self.stage("npm", command="sspks:package")
+        self.add("yarn.lock", "")
+        with self.assertRaisesRegex(DependencyArchiveError, "Conflicting"):
+            self.stage("npm", command="sspks:package")
+        self.assertEqual(len(self.requests), 2)
+
     def test_npm_uses_pinned_tree_and_rechecks_cache(self):
         lock = self.npm()
         (self.workspace / "src").mkdir()
@@ -220,6 +248,38 @@ class AutoDependenciesTest(unittest.TestCase):
             for path, data in files.items():
                 output.writestr(path, data)
         return binary.getvalue()
+
+    def test_manifest_only_composer_uses_verified_production_tree_and_rejects_metadata_drift(self):
+        commit = "4" * 40
+        body = b'{"name":"sample/demo","autoload":{"psr-4":{"Lib":"src"}}}'
+        meta = (auto.PACKAGIST, "/p2/sample/demo.json")
+        github = (auto.GITHUB, f"/repos/example/demo/git/trees/{commit}?recursive=1")
+        source = (auto.CODELOAD, f"/example/demo/zip/{commit}")
+        package = {"name": "sample/demo", "version": "1.1.0", "source": {"reference": commit},
+                   "dist": {"type": "zip", "reference": commit,
+                            "url": f"https://api.github.com/repos/example/demo/zipball/{commit}"},
+                   "autoload": {"files": ["ignored.php"]}, "scripts": {"install": "ignored"}}
+        self.add("composer.json", json.dumps({"require": {"sample/demo": "^1"},
+                                             "require-dev": {"ignored/dev": "*"}}))
+        self.content[meta] = json.dumps({"packages": {"sample/demo": [package]}}).encode()
+        obj = hashlib.sha1(f"blob {len(body)}\0".encode() + body, usedforsecurity=False).hexdigest()
+        self.content[github] = json.dumps({"sha": commit, "truncated": False, "tree": [
+            {"path": "composer.json", "sha": obj, "type": "blob", "mode": "100644"}]}).encode()
+        self.content[source] = self.zip_archive({"root/composer.json": body}, commit)
+        self.content[(auto.COMPOSER, "/download/2.9.0/composer.phar")] = b"test phar"
+        lock = "linux/amd64;composer=2.9.0;php=8.3.7;sha256=" + sha(b"test phar")
+        directory = self.stage("composer", toolchainLock=lock)
+        local = json.loads((directory / ".sspks-composer.json").read_text())
+        self.assertNotIn("require-dev", local)
+        self.assertEqual({"packagist.org": False}, local["repositories"][-1])
+        installed, = local["repositories"][0]["package"]
+        self.assertEqual(installed["autoload"], json.loads(body)["autoload"])
+        self.assertNotIn("scripts", installed)
+        self.assertEqual("/dependency-cache/composer/sample/demo", installed["dist"]["url"])
+        package["require"] = {"php": "^8"}
+        self.content[meta] = json.dumps({"packages": {"sample/demo": [package]}}).encode()
+        with self.assertRaisesRegex(DependencyArchiveError, "differs"):
+            self.stage("composer", toolchainLock=lock)
 
     def test_composer_checks_git_objects_and_uses_read_only_path_install(self):
         commit = "4" * 40
@@ -623,6 +683,27 @@ checksum="{sha(archive)}"
         self.central(item + ".jar", b"demo")
         self.assertEqual((self.stage("gradle") / (item + ".jar")).read_bytes(), b"demo")
 
+    def test_maven_transitive_range_materializes_index_after_dual_verification(self):
+        self.add("pom.xml", """<project><packaging>pom</packaging>
+            <dependencies><dependency><groupId>org.example</groupId><artifactId>bridge</artifactId>
+            <version>1.0</version></dependency></dependencies></project>""")
+        self.artifact("bridge", body="""<profiles><profile>
+            <activation><jdk>[17,)</jdk></activation>
+            <dependencies><dependency><groupId>org.example</groupId><artifactId>library</artifactId>
+            <version>[2.5,2.6)</version></dependency></dependencies></profile></profiles>""")
+        path = self.artifact("library", "2.5") + ".jar"
+        self.content[auto.CENTRAL_MIRROR, "/maven2/" + path] = b"mismatch"
+        lock = "linux/amd64;maven=3.10.3;jdk=21.0.1"
+        with self.assertRaisesRegex(DependencyArchiveError, "checksum mismatch"):
+            self.stage("maven", toolchainLock=lock)
+        self.assertFalse(list(self.workspace.glob("stage-*-dependencies")))
+        self.central(path, b"library")
+        cache = self.stage("maven", toolchainLock=lock)
+        index = cache / "org/example/library/maven-metadata-local.xml"
+        self.assertIn("<version>2.5</version>", index.read_text())
+        self.assertIn(sha(b"library") + "  " + path, (cache / ".sspks-central.sha256").read_text())
+        self.assertFalse(any("metadata" in resource for _, resource in self.requests))
+
     def test_maven_dynamic_versions_extensions_and_dtd_fail_closed(self):
         for document in ("<!DOCTYPE foo><project/>", "<project><build><extensions/></build></project>",
                          """<project><dependencies><dependency><groupId>org.example</groupId>
@@ -740,6 +821,46 @@ tasks.register("verify") {
             response.read1.side_effect = [encoded, b""]
             with self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
                 REAL_FETCH(auto.NPM, "/demo", time.monotonic() + 5, 100, self.fail)
+
+    def test_pnpm_stream_has_bounded_expansion_and_leaves_regular_metadata_limit_intact(self):
+        stage = auto.Stage(self.workspace, self.home / "cache", time.monotonic() + 10)
+        pinned = {"versions": {"1.0.0": {"dist": {"integrity": sri(self.tarball)}}}}
+        with patch.object(auto, "fetch", REAL_FETCH), patch.object(auto, "MAX_METADATA", 300_000), \
+                patch.object(auto.http.client, "HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+
+            def serve(size):
+                encoded = auto.gzip.compress(json.dumps({**pinned, "other": "x" * size}).encode())
+                response.getheader.side_effect = ["gzip", str(len(encoded))]
+                response.read1.side_effect = [encoded, b""]
+
+            serve(550_000)
+            self.assertEqual(stage.pnpm_metadata("demo", {"1.0.0"}), pinned)
+            serve(550_000)
+            with self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
+                stage.metadata(auto.NPM, "/demo")
+            serve(650_000)
+            with self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
+                stage.pnpm_metadata("demo", {"1.0.0"})
+            self.assertFalse(auto.STREAMING_INDEX.get())
+
+    def test_pypi_json_compression_is_bounded_and_does_not_apply_to_wheels(self):
+        data = b'{"releases":{}}' + b' ' * 120
+        encoded = auto.gzip.compress(data)
+        with patch.object(auto.http.client, "HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.getheader.side_effect = ["gzip", str(len(encoded))] * 3
+            response.read1.side_effect = [encoded, b"", encoded, b""]
+            result = bytearray()
+            deadline = time.monotonic() + 5
+            REAL_FETCH("pypi.org", "/pypi/example/json", deadline, len(encoded), result.extend)
+            self.assertEqual(result, data)
+            with patch.object(auto, "MAX_METADATA", len(data) - 1), self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
+                REAL_FETCH("pypi.org", "/pypi/example/1.1/json", deadline, len(encoded), self.fail)
+            with self.assertRaisesRegex(DependencyArchiveError, "rejected"):
+                REAL_FETCH(auto.WHEELS, "/packages/demo.whl", deadline, len(encoded), self.fail)
 
     def test_python_wheels_match_abi_and_target_architecture(self):
         filenames = [
@@ -958,6 +1079,46 @@ dependencies = ["demo[client]==2.1", "unused==2; sys_platform == 'win32'"]
         self.assertNotIn(("pypi.org", "/pypi/demo/json"), self.requests)
         self.assertIn(sha(b"build"), (directory / ".sspks-python.sha256").read_text())
 
+    def test_pyproject_locks_bare_runtime_names_and_keeps_transitive_constraints(self):
+        self.add("pyproject.toml", """[build-system]
+requires = ["builder"]
+build-backend = "builder"
+[project]
+name = "application"
+dynamic = ["version"]
+dependencies = ["builder", "library", "unused; python_version < '3.10'"]
+""")
+        backend = self.pypi("builder", "4.0", b"backend", ["library<3"])
+        library = self.pypi("library", "2.9", b"stable")
+        self.pypi("library", "2.10", b"withdrawn", yanked=True)
+        self.pypi("library", "3.0", b"conflict")
+        cache = self.python_stage()
+        self.assertEqual({p.name for p in cache.glob("*.whl")}, {backend, library})
+        self.assertIn(f"{sha(b'stable')}  {library}", (cache / ".sspks-python.sha256").read_text())
+        self.assertFalse(any("/pypi/unused" in path for _, path in self.requests))
+
+    def test_pyproject_bare_runtime_keeps_explicit_locks_authoritative(self):
+        self.add("pyproject.toml", '[project]\nname="another"\nversion="1"\ndependencies=["other"]')
+        self.add("uv.lock", 'version=1\npackage=[]')
+        with self.assertRaisesRegex(DependencyArchiveError, "lock does not satisfy"):
+            self.python_stage()
+        self.assertFalse(self.requests)
+
+    def test_pyproject_bare_name_waits_for_constraints_from_pinned_consumers(self):
+        self.add("pyproject.toml", """[build-system]
+requires = ["backend"]
+[project]
+name = "sample-lib"
+version = "2.0"
+dependencies = ["common", "client==3.0"]
+""")
+        self.pypi("backend", "1.0", b"backend")
+        self.pypi("client", "3.0", b"client", ["common<2"])
+        wheel = self.pypi("common", "1.2", b"compatible")
+        self.pypi("common", "2.0", b"incompatible")
+        self.assertEqual((self.python_stage() / wheel).read_bytes(), b"compatible")
+        self.assertNotIn(("pypi.org", "/pypi/common/2.0/json"), self.requests)
+
     def test_pyproject_keeps_existing_uv_runtime_and_prepares_unlocked_build_backend(self):
         self.add("pyproject.toml", """[build-system]
 requires = ["backend==2.0"]
@@ -1020,7 +1181,7 @@ wheels=[{{url="{url}",hash="sha256:{sha(b'demo')}"}}]
             self.stage("gradle")
         self.assertFalse(self.requests)
 
-    def test_pip_build_isolation_installs_a_synthetic_backend_from_the_mount(self):
+    def synthetic_python_build(self, omit_runtime=False):
         if not importlib.util.find_spec("pip"):
             self.skipTest("pip is required for the offline build integration")
         # Only the test's own backend runs here. There is no checkout or package downloaded from a registry.
@@ -1032,10 +1193,13 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     target = pathlib.Path(wheel_directory) / "sample-1.0-py3-none-any.whl"
     with zipfile.ZipFile(target, "w") as output:
         output.writestr("sample-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        output.writestr("sample-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: sample\nVersion: 1.0\n")
-        output.writestr("sample-1.0.dist-info/RECORD", "")
+        output.writestr("sample-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: sample\nVersion: 1.0\nRequires-Dist: sample-runtime\n")
+        output.writestr("sample.py", "from sample_runtime import answer\n")
+        output.writestr("sample-1.0.dist-info/RECORD", "\n".join(path + ",," for path in output.namelist()))
     return target.name
 '''
+        if omit_runtime:
+            backend = backend.replace("Requires-Dist: sample-runtime", r"Requires-Dist: sample-runtime\nRequires-Dist: pip")
         archive = io.BytesIO()
         directory = "sample_backend-1.0.dist-info/"
         with zipfile.ZipFile(archive, "w") as wheel:
@@ -1044,17 +1208,72 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
             wheel.writestr(directory + "WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
             wheel.writestr(directory + "RECORD", "\n".join(path + ",," for path in wheel.namelist()))
         self.pypi("sample-backend", "1.0", archive.getvalue())
+        runtime = "sample_runtime-2.0.dist-info/"
+        self.pypi("sample-runtime", "2.0", self.zip_archive({
+            "sample_runtime.py": b"answer = 123\n",
+            runtime + "METADATA": b"Metadata-Version: 2.1\nName: sample-runtime\nVersion: 2.0\n",
+            runtime + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            runtime + "RECORD": b"sample_runtime.py,,\n",
+        }))
         project = '[build-system]\nrequires=["sample-backend==1.0"]\nbuild-backend="sample_backend"\n'
+        project += '[project]\nname="sample"\nversion="1.0"\ndependencies=["sample-runtime"]\n'
         self.add("pyproject.toml", project)
         cache = self.python_stage()
         (self.home / "pyproject.toml").write_text(project)
+        (self.home / "pip.py").write_text('raise RuntimeError("unexpected source import")\n')
         script = (Path(__file__).resolve().parents[1] / "build-application.sh").read_text().replace("/dependency-cache", str(cache))
         env = {**self.env, "SPK_TOOLCHAIN_LOCK": "linux/amd64;python=3.12.10", "PYTHONNOUSERSITE": "1",
                "PATH": str(Path(sys.executable).parent) + ":" + self.env["PATH"]}
-        subprocess.run(["bash", "-eu", "-c", script, "test", "python", "dist", "payload"], env=env, cwd=self.home,
-                       timeout=45, check=True, stdout=subprocess.DEVNULL)
+        if omit_runtime:
+            # Simulate an incomplete build despite a populated mount and pip in the image.
+            env["PIP_NO_DEPS"] = "1"
+        return subprocess.run(["bash", "-eu", "-c", script, "test", "python", "dist", "payload"], env=env,
+                              cwd=self.home, timeout=45, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def test_python_omitted_wheels_fail_before_copy_even_when_cached_or_installed(self):
+        result = self.synthetic_python_build(omit_runtime=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("requires sample-runtime, which is not installed", result.stdout)
+        self.assertIn("requires pip, which is not installed", result.stdout)
+        self.assertNotIn("unbound variable", result.stdout)
+        self.assertFalse((self.home / "payload").exists())
+
+    def test_python_explicit_archive_and_custom_stage_keep_original_artifact_contract(self):
+        cache = self.home / "dependencies"
+        cache.mkdir()
+        archive = self.home / "python3"
+        archive.write_text("""#!/bin/bash
+set -eu
+[[ "$*" == "-m pip wheel --no-index --no-build-isolation --find-links "* ]] || exit 9
+mkdir dist
+echo archive > dist/result
+""")
+        archive.chmod(0o700)
+        command = self.home / "command"
+        command.write_text("mkdir output; echo custom > output/result\n")
+        script = (Path(__file__).resolve().parents[1] / "build-application.sh").read_text()
+        script = script.replace("/dependency-cache", str(cache)).replace("/stage-command", str(command))
+        env = {**self.env, "PATH": f"{self.home}:{self.env['PATH']}", "SPK_TOOLCHAIN_LOCK": "linux/amd64;python=3.12"}
+        for template, path, expected in (("python", "dist", "archive"), ("custom", "output", "custom")):
+            if template == "custom":
+                (cache / ".sspks-auto-v1").write_text("python\n")
+                (cache / ".sspks-python.sha256").touch()
+            subprocess.run(["bash", "-eu", "-c", script, "test", template, path, "payload"], env=env,
+                           cwd=self.home, timeout=10, check=True)
+            self.assertEqual((self.home / "payload" / path / "result").read_text().strip(), expected)
+
+    def test_pip_build_isolation_installs_a_synthetic_backend_from_the_mount(self):
+        result = self.synthetic_python_build()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("No broken requirements found", result.stdout)
         self.assertTrue((self.home / "payload/dist/sample-1.0-py3-none-any.whl").exists())
         self.assertFalse(any(p.name.startswith("sample_backend") for p in (self.home / "payload/dist").iterdir()))
+        subprocess.run([sys.executable, "-IB", "-m", "pip", "--disable-pip-version-check", "install", "--no-index",
+                        "--ignore-installed", "--no-cache-dir", "--target", "runtime", "--find-links", "payload/dist",
+                        "sample==1.0"], env={**self.env, "PIP_CONFIG_FILE": os.devnull}, cwd=self.home, timeout=30,
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([sys.executable, "-IBS", "-c", 'import sys; sys.path.insert(0, "runtime"); import sample; '
+                        'assert sample.answer == 123'], cwd=self.home, check=True, timeout=10)
 
 
 class ParallelLocksTest(unittest.TestCase):

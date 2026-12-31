@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
     traceDiagram,
     nodeFailureHint,
+    verificationSummaries,
     traceNodeId,
     rejectedNode,
 } from "../src/utils/workflowTrace.ts";
@@ -24,6 +25,37 @@ function makeRun() {
         nextStep: 3,
     };
 }
+
+test("流程完成不代表应用已启动，按校验节点标识展示本次验收说明", () => {
+    const run = makeRun();
+    run.steps[0].kind = "PACKAGE_SPK";
+    run.nodes[0].message = "已组包";
+    assert.deepEqual(verificationSummaries(run), []);
+    const partial = "同版重放，已验证应用启动和重启。另有 2 项未覆盖。";
+    const archive = "仅完成静态校验，未启动应用。";
+    run.steps.push(
+        { id: "x", kind: "VERIFY_SPK" },
+        { id: "y", kind: "VERIFY_SPK" },
+        { id: "z", kind: "VERIFY_SPK" },
+    );
+    run.nodes.push(
+        { id: "y", state: "SUCCEEDED", message: partial },
+        { id: "z", state: "RUNNING", message: "历史结果" },
+        { id: "x", state: "SUCCEEDED", message: archive },
+    );
+    assert.deepEqual(verificationSummaries(run), [
+        { id: "x", message: archive },
+        { id: "y", message: partial },
+    ]);
+    run.nodes[3].state = "SKIPPED";
+    run.nodes[4].state = "FAILED";
+    run.nodes[4].message = "未满足必测条件";
+    run.nodes[5].message = null;
+    const summaries = verificationSummaries(run);
+    assert.match(summaries[0].message, /缺少.*无法确认/);
+    assert.match(summaries[1].message, /跳过/);
+    assert.equal(summaries[2].message, "未满足必测条件");
+});
 
 test("组包失败提示优先使用当前构建的静态校验阶段，兼容只有消息的旧记录", () => {
     const node = { state: "FAILED", buildId: "current", message: "组包失败" };

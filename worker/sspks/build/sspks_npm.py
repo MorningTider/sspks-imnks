@@ -1,0 +1,250 @@
+"""Construct a production-only lock for explicitly selected, script-free npm packaging."""
+from __future__ import annotations
+
+import base64
+from collections import deque
+from datetime import datetime, timezone
+import hashlib
+import json
+import re
+
+from sspks.build.sspks_auto_dependencies import (
+    MAX_FILES, MAX_LOCK, NPM, NPM_NAME, check, integrity, npm_tarball,
+)
+from sspks.build.sspks_versions import satisfies
+
+STABLE = re.compile(r"(?:0|[1-9]\d{0,7})[.](?:0|[1-9]\d{0,7})[.](?:0|[1-9]\d{0,7})", re.ASCII)
+RANGE = re.compile(r"[0-9xX~^|v*=<>. -]{1,160}")
+UNSUPPORTED = ("workspaces", "overrides", "peerDependencies", "optionalDependencies", "bundledDependencies",
+               "bundleDependencies", "os", "cpu", "libc")
+
+
+def age_limit(config):
+    """Keep project freshness constraints. Do not reinterpret a private or custom registry."""
+    days = 0
+    for line in config.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")) or line in ("package-lock=false", "package-lock=true",
+                                                                "ignore-scripts=true", "allow-git=none"):
+            continue
+        match = re.fullmatch(r"min-release-age=([0-9]{1,5})", line)
+        check(match, "Custom npm configuration requires a complete lock or an offline archive.")
+        days = max(days, int(match[1]))
+    return days
+
+
+def release_data(meta, name, version):
+    check(meta["name"] == name and meta["version"] == version, "npm metadata identity mismatch.")
+    dist = meta["dist"]
+    integrity(dist["integrity"])
+    _, pkg, filename = npm_tarball(dist["tarball"])
+    check(pkg == name and filename == f"{name.split('/')[-1]}-{version}.tgz", "npm metadata tarball mismatch.")
+    return {"version": version, "resolved": dist["tarball"], "integrity": dist["integrity"]}
+
+
+def pinned_packages(stage, manifest, lock):
+    """Do not resolve ranges or replace existing strong hashes for a locked tree."""
+    packages = lock["packages"]
+    check(isinstance(packages, dict) and lock["lockfileVersion"] in (2, 3) and packages[""].get("dependencies", {}) == manifest["dependencies"],
+          "npm runtime dependency declarations differ from the lock.")
+    result = {"": manifest}
+    check(len(packages) <= MAX_FILES + 1, "Too many npm packages.")
+    queue = deque([""])
+    reachable = set()
+    while queue:
+        parent = queue.popleft()
+        entry = manifest if not parent else packages[parent]
+        check(not any(entry.get(k) for k in UNSUPPORTED) and not entry.get("hasInstallScript"),
+              "Complex npm runtime needs an approved build.")
+        for name in entry.get("dependencies", {}):
+            check(re.fullmatch(NPM_NAME, name), "Unsupported npm package name.")
+            prefix = parent
+            while True:
+                path = (prefix + "/" if prefix else "") + "node_modules/" + name
+                if path in packages:
+                    break
+                check(prefix, "Missing production package in npm lock.")
+                prefix = prefix.rpartition("node_modules/")[0].rstrip("/")
+            if path not in reachable:
+                reachable.add(path)
+                queue.append(path)
+    for path in sorted(reachable):
+        entry = packages[path]
+        check(re.fullmatch(rf"node_modules/{NPM_NAME}(?:/node_modules/{NPM_NAME})*", path)
+              and not entry.get("link") and not entry.get("inBundle"), "Unsupported npm runtime package path.")
+        item = result[path] = dict(entry)
+        item.pop("dev", None)
+        old = item.get("integrity", "")
+        if item.get("resolved") and old and not old.startswith("sha1-"):
+            continue
+        name = item.get("name", path.rsplit("node_modules/", 1)[1])
+        version = item["version"]
+        check(re.fullmatch(NPM_NAME, name) and STABLE.fullmatch(version), "npm repair requires exact coordinates.")
+        if item.get("resolved"):
+            npm_tarball(item["resolved"])
+        meta = stage.metadata(NPM, "/" + name.replace("/", "%2F") + "/" + version)
+        release = release_data(meta, name, version)
+        check(not item.get("resolved") or item["resolved"] == release["resolved"],
+              "npm metadata disagrees with pinned URL.")
+        if old.startswith("sha1-"):
+            # SHA-1 is only a compatibility check. Installation always uses a separate strong integrity.
+            raw = base64.b64decode(old[5:], validate=True)
+            check(len(raw) == 20 and raw.hex() == meta["dist"]["shasum"], "npm legacy digest mismatch.")
+        else:
+            check(not old or old == release["integrity"], "npm metadata disagrees with locked integrity.")
+        item.update(release)
+    return result
+
+
+def candidates(stage, name, days, now):
+    doc = stage.metadata(NPM, "/" + name.replace("/", "%2F"))
+    check(doc.get("name") == name, "npm registry package name mismatch.")
+    versions = [v for v in doc["versions"] if STABLE.fullmatch(v)]
+    for version in sorted(versions, key=lambda v: tuple(map(int, v.split("."))), reverse=True):
+        data = doc["versions"][version]
+        if data.get("deprecated"):
+            continue
+        if days:
+            stamp = doc.get("time", {}).get(version)
+            check(isinstance(stamp, str) and stamp.endswith("Z"), "Missing npm release date.")
+            if (now - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).days < days:
+                continue
+        yield version, data
+
+
+def resolve(stage, manifest, days):
+    """Bounded breadth-first hoisting. npm ci independently checks the generated graph offline."""
+    packages = {"": manifest}
+    queue = deque([""])
+    now = datetime.now(timezone.utc)
+    while queue:
+        parent = queue.popleft()
+        check(parent.count("node_modules/") <= 32, "npm runtime dependency tree is too deep.")
+        for name, constraint in sorted(packages[parent].get("dependencies", {}).items()):
+            check(re.fullmatch(NPM_NAME, name) and RANGE.fullmatch(constraint), "Unsupported npm dependency range.")
+            # Reuse the nearest installed ancestor, or place a conflict next to its consumer.
+            prefix = parent
+            while True:
+                existing = packages.get((prefix + "/" if prefix else "") + "node_modules/" + name)
+                if existing or not prefix:
+                    break
+                prefix = prefix.rpartition("node_modules/")[0].rstrip("/")
+            if existing and satisfies(existing["version"], constraint):
+                continue
+            path = (parent + "/" if existing else "") + "node_modules/" + name
+            check(path not in packages and len(packages) <= MAX_FILES, "Conflicting or excessive npm dependencies.")
+            chosen = next(((v, r) for v, r in candidates(stage, name, days, now) if satisfies(v, constraint)), None)
+            check(chosen, "No compatible stable npm release. Provide a complete lock or offline archive.")
+            version, data = chosen
+            check(not any(data.get(key) for key in UNSUPPORTED) and not data.get("scripts", {}).keys() &
+                  {"preinstall", "install", "postinstall"}, "Nonstandard npm runtime needs an approved lock.")
+            entry = release_data(data, name, version)
+            if data.get("dependencies"):
+                entry["dependencies"] = data["dependencies"]
+            packages[path] = entry
+            queue.append(path)
+    return packages
+
+
+def runtime_lock(stage, project, lock, config):
+    check(isinstance(project.get("files"), list) and project["files"] and not any(project.get(k) for k in UNSUPPORTED)
+          and not project.get("scripts", {}).keys() & {"build", "compile", "prepare", "prepack", "preinstall",
+                                                     "install", "postinstall", "sspks:package"}
+          and project.get("packageManager", "npm@").startswith("npm@"),
+          "Automatic npm packaging requires an explicit files list and no build or install hooks.")
+    check(re.fullmatch(NPM_NAME, project["name"]) and STABLE.fullmatch(project["version"]),
+          "Automatic npm packaging requires a named, versioned project.")
+    check(all(isinstance(f, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,159}", f)
+              and ".." not in f and "//" not in f for f in project["files"]),
+          "Use explicit relative file or directory names for npm runtime packaging.")
+    manifest = {"name": project["name"], "version": project["version"], "dependencies": project.get("dependencies", {})}
+    days = age_limit(config)
+    packages = pinned_packages(stage, manifest, lock) if lock is not None else resolve(stage, manifest, days)
+    result = {"lockfileVersion": 3, "requires": True, "packages": packages}
+    for filename, value in (("package.json", manifest), ("package-lock.json", result)):
+        body = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        check(len(body) <= MAX_LOCK, "Generated npm runtime lock exceeds the size limit.")
+        stage.generated["npm-runtime/" + filename] = body
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    stage.log(f"npm runtime lock {'projected' if lock else 'generated'}: {len(packages)-1} packages, SHA-256 {digest}.")
+    return result
+
+
+class RegistryReader:
+    """Read one JSON field at a time from the two npm package index maps."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.text = ""
+        self.index = 0
+        self.decoder = json.JSONDecoder()
+
+    def fill(self):
+        data = self.stream.read(128 * 1024)
+        check(len(self.text) - self.index < 2 * 1024 * 1024, "Individual npm metadata entry too large.")
+        self.text = self.text[self.index:] + data
+        self.index = 0
+        return bool(data)
+
+    def peek(self):
+        while True:
+            while self.index < len(self.text):
+                value = self.text[self.index]
+                if value not in " \t\r\n":
+                    return value
+                self.index += 1
+            if not self.fill():
+                return ""
+
+    def read(self):
+        check(self.peek(), "Incomplete npm metadata.")
+        while True:
+            try:
+                value, end = self.decoder.raw_decode(self.text, self.index)
+                # A token can span two reads, especially a number.
+                if end < len(self.text):
+                    self.index = end
+                    return value
+            except json.JSONDecodeError:
+                pass
+            check(self.fill(), "Malformed npm metadata.")
+
+    def fields(self):
+        check(self.peek() == "{", "Expected an npm metadata object.")
+        self.index += 1
+        if self.peek() != "}":
+            while True:
+                key = self.read()
+                check(isinstance(key, str) and self.peek() == ":", "Invalid npm metadata key.")
+                self.index += 1
+                yield key
+                if self.peek() == "}":
+                    break
+                check(self.peek() == ",", "Invalid npm metadata delimiter.")
+                self.index += 1
+        self.index += 1
+
+
+def selected_releases(stream, versions):
+    data = {}
+    reader = RegistryReader(stream)
+    for field in reader.fields():
+        if field not in ("versions", "time"):
+            reader.read()
+            continue
+        check(field not in data, "Duplicate registry metadata map.")
+        data[field] = {}
+        for version in reader.fields():
+            entry = reader.read()
+            if version in versions:
+                check(version not in data[field], "Duplicate release.")
+                if field == "versions":
+                    check(isinstance(entry, dict) and isinstance(entry.get("dist"), dict),
+                          "Malformed npm release record.")
+                    value = entry["dist"].get("integrity")
+                    check(isinstance(value, str) and len(value) <= 128, "Invalid npm integrity.")
+                    entry = {"dist": {"integrity": value}}
+                else:
+                    check(isinstance(entry, str) and len(entry) <= 32, "Invalid release date.")
+                data[field][version] = entry
+    check(not reader.peek(), "Trailing npm metadata.")
+    return data

@@ -15,7 +15,7 @@ const nodeManagers = new Set(["npm", "pnpm", "yarn"]);
 const nodeExecutable =
     /^\/var\/packages\/([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})\/target\/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\/){0,6}node$/;
 const nodeEntry =
-    /^dist\/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\/){0,5}[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\.(?:cjs|js|mjs)$/;
+    /^(?:dist|app\/(?:dist|build))\/(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\/){0,5}[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\.(?:cjs|js|mjs)$/;
 const goTarget = /^(?:\.|cmd\/[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63})$/;
 const embedded = /^(?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}\/){1,8}dist$/;
 
@@ -100,6 +100,11 @@ export function sourceCandidates(
         if (
             nodeManagers.has(candidate.template) &&
             plan.nodeEntry &&
+            ((candidate.artifactPath === "dist" &&
+                plan.nodeEntry.startsWith("dist/")) ||
+                (candidate.artifactPath === "app" &&
+                    candidate.command === "sspks:app" &&
+                    plan.nodeEntry.startsWith("app/"))) &&
             plan.nodeEntry.length <= 180 &&
             nodeEntry.test(plan.nodeEntry)
         ) {
@@ -113,7 +118,9 @@ export function sourceCandidates(
                 (path ? executable : "node") + " ./" + plan.nodeEntry;
             candidate.dependency = path?.[1];
             candidate.hint = path
-                ? "使用 DSM 套件中的 Node.js，组包包含 dist。"
+                ? "使用 DSM 套件中的 Node.js，组包包含 " +
+                  candidate.artifactPath +
+                  "。"
                 : "未指定 DSM 运行时，请核实套件启动环境中能找到 node，或在上方填写套件内的 Node.js 路径并重新分析。";
         }
     }

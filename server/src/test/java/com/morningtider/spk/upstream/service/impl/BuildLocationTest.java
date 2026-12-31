@@ -162,6 +162,74 @@ class BuildLocationTest {
     }
 
     @Test
+    void onlyExplicitRuntimeFilesEnableProductionPackagingWithoutAnNpmLock() {
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        String source = """
+        {"name":"lib","version":"1.0.0","files":["lib/","index.js"],"dependencies":{"sample":"^1.0"}}
+        """;
+        Map<String, String> manifests = Map.of("package.json",
+            source,
+            "alt/package.json",
+            source.replace("lib/", "src/"),
+            "foreign/package.json",
+            source,
+            "other/package.json",
+            source.replace("dependencies", "workspaces"),
+            "scripts/package.json",
+            source
+                .replace("dependencies", "scripts")
+                .replace("sample", "prepare"));
+        List<BuildLocation> found = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("package.json"),
+                manifests,
+                List.of("alt/package.json",
+                    "foreign/package.json",
+                    "foreign/bun.lock",
+                    "other/package.json",
+                    "scripts/package.json"),
+                false));
+        assertEquals(List.of("npm"), found.getFirst().templates());
+        assertTrue(found.getFirst().checks().isEmpty());
+        assertEquals("NODE_PACKAGE", found.get(1).packageMode());
+        for (BuildLocation row : found.subList(2, 5)) {
+            assertTrue(row.templates().isEmpty());
+            assertFalse(row.checks().isEmpty());
+        }
+    }
+
+    @Test
+    void identifiesRuntimeWithoutCopyingPrivateCommandsIntoTheRecommendation() {
+        UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(service,
+            "objectMapper",
+            new ObjectMapper());
+        Map<String, String> manifests = Map.of("package.json",
+            """
+            {"scripts":{"compile":"secret","start":"node build/main.js"},"files":["build/"]}
+            """,
+            "php/composer.json",
+            """
+            {"autoload":{"psr-4":{"Acme":"lib"}}}
+            """,
+            "bad/composer.json",
+            """
+            {"autoload":{"psr-4":{"Acme":"../lib"}}}
+            """);
+        List<BuildLocation> found = service.buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("package.json", "pnpm-lock.yaml"),
+                manifests,
+                List.of("php/composer.json", "bad/composer.json"),
+                false));
+        assertEquals("NODE_APP", found.getFirst().packageMode());
+        assertTrue(found.getFirst().checks().isEmpty());
+        assertFalse(found.toString().contains("secret"));
+        assertEquals("PHP_LIBRARY", found.get(1).packageMode());
+        assertEquals(List.of("lib"), found.get(1).outputs());
+        assertFalse(found.getLast().checks().isEmpty());
+    }
+
+    @Test
     void alternateNodeScriptsAreOnlySafeManualHints() {
         UpstreamAnalysisServiceImpl service = new UpstreamAnalysisServiceImpl();
         ReflectionTestUtils.setField(service,

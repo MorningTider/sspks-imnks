@@ -34,6 +34,7 @@ from sspks.build import sspks_dependency_routes as routes
 from sspks.build.sspks_dependency_routes import DependencyAccessError
 from sspks.build.sspks_dependencies import dependency_log
 from sspks.sources.sspks_images import BoundedTarReader
+from sspks.build.sspks_composer import resolve_packages
 from sspks.build.sspks_maven import MavenResolver, xml
 from sspks.runtime.sspks_workspace import minimum_workspace_bytes
 from sspks.sources.sspks_resources import Adapters, POLICY, SOURCE, resource_cache_root, approved_proxy, retry_transient
@@ -69,13 +70,15 @@ CENTRAL = "repo.maven.apache.org"
 CENTRAL_MIRROR = "maven-central.storage-download.googleapis.com"
 GO = "proxy.golang.org"
 COMPOSER = "getcomposer.org"
+PACKAGIST = "repo.packagist.org"
 CODELOAD = "codeload.github.com"
 GITHUB = "api.github.com"
 PUBLIC = {NPM, WHEELS, CENTRAL, CENTRAL_MIRROR, GO, "pypi.org", "static.crates.io", "api.nuget.org",
-          COMPOSER, CODELOAD, GITHUB}
+          COMPOSER, PACKAGIST, CODELOAD, GITHUB}
 NAME = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}"
 NPM_NAME = rf"(?:@{NAME}/)?{NAME}"
 VERSION = r"[0-9][a-zA-Z0-9.+_-]{0,119}"
+GITHUB_REF = r"(?:[a-f0-9]{40}|v?[0-9]+[.][0-9]+[.][0-9]+(?:-[a-zA-Z0-9.-]+)?)"
 HEX = re.compile("[a-f0-9]{64}")
 WHEEL_PIN = re.compile(r"([a-zA-Z0-9](?:[a-zA-Z0-9._-]{0,178}[a-zA-Z0-9])?)==([0-9]+(?:\.[0-9]+)*(?:\.post[0-9]+)?)")
 TEMPORARY_HTTP = (408, 429, 500, 502, 503, 504)
@@ -150,7 +153,10 @@ def public_path(origin, resource):
               "Only pinned public GitHub trees are supported.")
         return
     if origin == CODELOAD:
-        check(re.fullmatch(rf"/{NAME}/{NAME}/zip/{NAME}", resource), "Invalid public ZIP reference.")
+        check(re.fullmatch(rf"/{NAME}/{NAME}/(?:zip/{NAME}|legacy[.]tar[.]gz/{GITHUB_REF})", resource),
+              "Invalid public GitHub archive reference.")
+    if origin == PACKAGIST:
+        check(re.fullmatch(rf"/p2/{NAME}/{NAME}[.]json", resource), "Invalid Packagist package path.")
     if origin == COMPOSER:
         check(re.fullmatch(r"/download/[0-9]+[.][0-9]+[.][0-9]+/composer[.]phar", resource),
               "Invalid Composer distribution path.")
@@ -160,6 +166,7 @@ def public_path(origin, resource):
           "Only canonical public registry paths are supported.")
 
 
+STREAMING_INDEX = ContextVar("streaming_pnpm_metadata", default=False)
 CONNECTIONS = ContextVar("dependency_connections", default=None)
 MISSING_ROUTES = ContextVar("dependency_missing_routes", default=None)
 
@@ -271,6 +278,7 @@ def _transfer(origin, resource, deadline, limit, write, target):
     if client is None:
         client = https_client(destination, deadline, proxy=target.proxy_url() if target else None)
     metadata = ((origin == NPM and not resource.endswith(".tgz")) or
+                (origin == "pypi.org" and resource.endswith("/json")) or
                 (origin == "api.nuget.org" and resource.endswith(".json")))
     try:
         client.timeout = _transfer_timeout(deadline)
@@ -290,6 +298,7 @@ def _transfer(origin, resource, deadline, limit, write, target):
                   f"Public registry {origin} rejected a pinned file (HTTP {response.status}). Redirects are blocked.")
             decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
             expanded = 0
+            expanded_limit = MAX_METADATA * (2 if origin == NPM and metadata and STREAMING_INDEX.get() else 1)
             length = response.getheader("Content-Length")
             if length is not None:
                 check(length.isdecimal() and 0 < int(length) <= limit, "Dependency size exceeds the limit.")
@@ -303,12 +312,17 @@ def _transfer(origin, resource, deadline, limit, write, target):
                     break
                 received += len(chunk)
                 check(received <= limit, "Dependency size exceeds the limit.")
-                if decoder:
-                    chunk = decoder.decompress(chunk, MAX_METADATA - expanded + 1)
-                    expanded += len(chunk)
-                    check(expanded <= MAX_METADATA and not decoder.unused_data, "Oversized or invalid registry metadata.")
                 try:
-                    write(chunk)
+                    if not decoder:
+                        write(chunk)
+                        continue
+                    while chunk:
+                        segment = decoder.decompress(chunk, min(256 * 1024, expanded_limit - expanded + 1))
+                        expanded += len(segment)
+                        check(expanded <= expanded_limit and not decoder.unused_data,
+                              "Oversized or invalid registry metadata.")
+                        write(segment)
+                        chunk = decoder.unconsumed_tail
                 except OSError as error:
                     raise DependencyArchiveError("Cannot write the temporary dependency file.") from error
             if not received or (length and received != int(length)) or (decoder and not decoder.eof):
@@ -445,6 +459,23 @@ class Stage:
         check(self.metadata_left >= 0, "Registry metadata exceeds decompression budget.")
         return json.loads(data)
 
+    def pnpm_metadata(self, name, selected):
+        from sspks.build.sspks_npm import selected_releases
+
+        with tempfile.TemporaryFile(dir=self.directory) as stream:
+            token = STREAMING_INDEX.set(True)
+            try:
+                received = self.download(NPM, "/" + name.replace("/", "%2F"), MAX_LOCK, stream)
+            finally:
+                STREAMING_INDEX.reset(token)
+            with self.lock:
+                self.left -= received or stream.tell()
+                self.metadata_left -= stream.tell()
+                check(self.metadata_left >= 0 and self.left >= 0, "Registry metadata exceeds budget.")
+            stream.seek(0)
+            with io.TextIOWrapper(stream, encoding="utf-8") as text:
+                return selected_releases(text, selected)
+
     def maven_file(self, path):
         """Verify an immutable release against two public origins when no project checksum exists."""
         remaining(self.deadline)
@@ -559,31 +590,35 @@ class Stage:
                 remaining(self.deadline)
                 target.write(block)
 
-    def locked_downloads(self, blobs):
-        """Bound parallelism to independent immutable registry files. Only one wave can be active."""
+    def registry_batches(self, items, action, parallel):
+        """Run bounded waves in request order. One connection pool per isolated context."""
         lanes = [copy_context() for _ in range(4)]
         for lane in lanes:
             lane.run(CONNECTIONS.set, {})
+        results = []
         try:
             with ThreadPoolExecutor(max_workers=len(lanes), thread_name_prefix="spk-pinned") as workers:
-                for offset in range(0, len(blobs), len(lanes)):
-                    wave = blobs[offset:offset + len(lanes)]
-                    # Reserve for all temporary downloads and independent staging copies.
-                    # Never race two copies of one digest, even with a private per-attempt cache.
-                    if (len(set(b.digest for b in wave)) != len(wave)
-                            or self.budget() < MAX_BLOB * len(wave)
-                            or shutil.disk_usage(self.directory).free - minimum_workspace_bytes() < 2 * MAX_BLOB * len(wave)):
-                        for blob in wave:
-                            self.materialize(blob)
+                for offset in range(0, len(items), len(lanes)):
+                    wave = items[offset:offset + len(lanes)]
+                    if not parallel(wave):
+                        results.extend(action(item) for item in wave)
                         continue
-                    pending = [workers.submit(lane.run, self.materialize, blob)
-                               for lane, blob in zip(lanes, wave)]
-                    for future in pending:
-                        future.result()
+                    pending = [workers.submit(lane.run, action, item) for lane, item in zip(lanes, wave)]
+                    results.extend(future.result() for future in pending)
         finally:
             for lane in lanes:
                 for client in lane.get(CONNECTIONS).values():
                     client.close()
+        return results
+
+    def locked_downloads(self, blobs):
+        def parallel(wave):
+            # Reserve for both temporary and staged copies. Do not race two copies of one digest.
+            free = shutil.disk_usage(self.directory).free - minimum_workspace_bytes()
+            return (len(set(b.digest for b in wave)) == len(wave)
+                    and self.budget() >= MAX_BLOB * len(wave) and free >= 2 * MAX_BLOB * len(wave))
+
+        self.registry_batches(blobs, self.materialize, parallel)
 
     def finish(self, tool):
         pending = [b for b in self.plan.values() if b.path not in self.ready]
@@ -650,10 +685,16 @@ def npm_lock(stage, text):
               "npm lock omits resolved. Regenerate with registry URLs or supply an offline archive.")
         check(isinstance(item.get("integrity"), str) and item["integrity"],
               "npm lock omits integrity. Supply an HTTPS tarball with SHA-256, SHA-384 or SHA-512 integrity.")
-        path, _, _ = npm_tarball(item["resolved"])
         algorithm, digest = integrity(item["integrity"])
+        github = re.fullmatch(rf"https://github[.]com/({NAME}/{NAME})/tarball/({GITHUB_REF})", item["resolved"])
+        if github:
+            # Use the archive route directly. Never forward registry credentials or follow a URL redirect.
+            origin, path = CODELOAD, f"/{github[1]}/legacy.tar.gz/{github[2]}"
+        else:
+            origin = NPM
+            path, _, _ = npm_tarball(item["resolved"])
         cache = f"_cacache/content-v2/{algorithm}/{digest[:2]}/{digest[2:4]}/{digest[4:]}"
-        stage.add(Blob(cache, NPM, path, digest, algorithm))
+        stage.add(Blob(cache, origin, path, digest, algorithm))
 
 
 def yarn_lock(stage, text):
@@ -774,9 +815,9 @@ def pnpm_lock(stage, text):
         versions.setdefault(name, {})[version] = (sri, resource)
     # Newer pnpm checks release age even with a frozen lock. Verify registry integrity first,
     # then publish only the selected versions and timestamps on the isolated loopback mirror.
-    packages = {}
-    for name, selected in versions.items():
-        meta = stage.metadata(NPM, "/" + name.replace("/", "%2F"))
+    def document(name):
+        selected = versions[name]
+        meta = stage.pnpm_metadata(name, selected)
         doc = {"name": name, "versions": {}, "time": {}, "dist-tags": {}}
         for version, (sri, path) in selected.items():
             release = meta["versions"][version]
@@ -785,7 +826,14 @@ def pnpm_lock(stage, text):
                   "pnpm registry metadata does not match the lock.")
             doc["time"][version] = date
             doc["versions"][version] = {"name": name, "version": version, "dist": {"integrity": sri, "tarball": path}}
-        packages[name] = doc
+        return doc
+
+    def parallel(wave):
+        expanded = MAX_METADATA * 2 * len(wave)
+        free = shutil.disk_usage(stage.directory).free - minimum_workspace_bytes()
+        return stage.budget() >= MAX_LOCK * len(wave) and stage.metadata_left >= expanded and free >= 2 * expanded
+
+    packages = dict(zip(versions, stage.registry_batches(list(versions), document, parallel)))
     if packages:
         stage.generated["registry.json"] = json.dumps(packages, separators=(",", ":"))
 
@@ -905,7 +953,7 @@ class PythonResolver:
               "Invalid Python version requirement.")
         return not requires_python or self.environment["python_full_version"] in self.SpecifierSet(requires_python)
 
-    def require(self, expression, extras=(), *, locked=False, explicit=False):
+    def require(self, expression, extras=(), *, locked=False, explicit=False, allow_bare=False):
         self.remaining -= 1
         check(self.remaining >= 0 and isinstance(expression, str) and 0 < len(expression) <= 1024,
               "Unsupported or excessive Python requirements.")
@@ -922,7 +970,8 @@ class PythonResolver:
                   f"The Python lock does not satisfy {name}. Regenerate the lock for this target.")
             return
         if explicit:
-            check(any(item.operator in ("==", "~=", ">", ">=", "<", "<=") for item in req.specifier),
+            check((allow_bare and not req.specifier) or
+                  any(item.operator in ("==", "~=", ">", ">=", "<", "<=") for item in req.specifier),
                   f"Pin or constrain Python runtime dependency {name} or provide a lock.")
         specs = self.constraints.setdefault(name, set())
         specs.add(req.specifier)
@@ -990,14 +1039,22 @@ class PythonResolver:
         check(isinstance(dependencies, list), "Expected a Python project dependency list.")
         for expression in build["requires"]:
             self.require(expression)
+        # A complete PEP 621 project can declare bare runtime names. Resolve those
+        # through the same SHA-256 wheel plan as build and transitive dependencies.
+        # Never use index resolution to repair an incomplete explicit lock.
+        allow_bare = bool(re.fullmatch(NAME, project.get("name", "")) and
+                          (project.get("version") or "version" in project.get("dynamic", [])))
         for expression in dependencies:
-            self.require(expression, locked=locked, explicit=True)
+            self.require(expression, locked=locked, explicit=True, allow_bare=allow_bare)
         self.resolve_queue()
 
     def resolve_queue(self, *, pins=None):
         while self.queue:
             remaining(self.stage.deadline)
-            name = self.queue.pop(0)
+            # Resolve versioned consumers before unconstrained names so their
+            # Requires-Dist bounds participate in the first release selection.
+            position = next((i for i, key in enumerate(self.queue) if any(self.constraints[key])), 0)
+            name = self.queue.pop(position)
             if pins is not None:
                 check(name in pins, f"Add an exact version for {name} to the Python wheel declaration.")
             if name not in self.selected:
@@ -1463,8 +1520,34 @@ def composer_package(stage, package):
 def composer_inputs(stage, filename, text):
     doc = json.loads(text)
     if filename == "composer.json":
-        check(not any("/" in name for name in doc.get("require", {})),
-              "Provide a composer.lock with exact dependency versions.")
+        if any("/" in name for name in doc.get("require", {})) or (doc.get("require-dev") and "sha256" in stage.versions):
+            check("sha256" in stage.versions, "A verified Composer toolchain is required to resolve packages.")
+            packages = resolve_packages(doc, stage.versions.get("php"),
+                                        lambda name: stage.metadata(PACKAGIST, f"/p2/{name}.json"))
+            for package in packages:
+                composer_package(stage, package)
+                manifest = stage.directory / "composer" / package["name"] / "composer.json"
+                verified = json.loads(manifest.read_bytes())
+                check(verified["name"] == package["name"] and verified.get("type", "library") == "library"
+                      and verified.get("require", {}) == package.get("require", {}),
+                      "Composer metadata differs from the verified package.")
+                # Use autoload paths from the verified Git tree. Do not import repository options,
+                # scripts, unrelated metadata or plugin settings from Packagist.
+                keep = {key: package[key] for key in ("name", "version", "dist", "transport-options")}
+                keep.update({key: verified[key] for key in ("require", "autoload", "conflict", "bin")
+                             if key in verified})
+                package.clear()
+                package.update(keep)
+            # Use only the production graph. The actual Composer solver validates PHP, extensions and
+            # target package versions against local repositories in the isolated build container.
+            local = {k: doc[k] for k in ("name", "type", "version", "autoload", "require") if k in doc}
+            local["repositories"] = [{"packagist.org": False}]
+            if packages:
+                local["repositories"].insert(0, {"type": "package", "package": packages})
+            body = json.dumps(local, separators=(",", ":"), sort_keys=True)
+            stage.generated[".sspks-composer.json"] = body
+            stage.log(f"Verified {len(packages)} Composer releases. Production manifest SHA-256 " +
+                      hashlib.sha256(body.encode()).hexdigest() + ".")
     else:
         packages = doc["packages"]
         check(isinstance(packages, list) and len(packages) <= 256, "Too many Composer dependencies.")
@@ -1520,7 +1603,8 @@ def python_dependencies(stage, filename, text, platform):
 
 def jvm_dependencies(stage, filename, text, platform):
     if filename == "pom.xml":
-        MavenResolver(stage.maven_file).project(text, stage.versions.get("maven"))
+        resolver = MavenResolver(stage.maven_file, jdk=stage.versions.get("jdk"))
+        stage.generated.update(resolver.project(text, stage.versions.get("maven")))
     elif filename in ("build.gradle", "build.gradle.kts"):
         dependency_free_gradle(text)
     elif filename == "gradle.lockfile":
@@ -1562,7 +1646,16 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
     check(not destination.exists() and not destination.is_symlink(), "Dependency mount already exists.")
     filename = LOCKS[tool][0]
     try:
-        for filename in LOCKS[tool]:
+        npm_project = None
+        filenames = LOCKS[tool]
+        if tool == "npm" and step.get("command") == "sspks:package":
+            raw_project = read_lock(workspace, tree, directory, "package.json", environment, deadline)
+            check(raw_project, "npm packaging requires package.json.")
+            package = json.loads(raw_project)
+            if "sspks:package" not in package.get("scripts", {}):
+                npm_project = package
+                filenames += ("package.json",)
+        for filename in filenames:
             body = read_lock(workspace, tree, directory, filename, environment, deadline)
             if body is not None:
                 break
@@ -1593,6 +1686,17 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
             stage.platform = platform
             lock = step.get("toolchainLock") or ""
             stage.versions = dict(field.split("=", 1) for field in lock.split(";")[1:])
+            if npm_project is not None:
+                from sspks.build.sspks_npm import runtime_lock
+                for other in ("yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"):
+                    check(read_lock(workspace, tree, directory, other, environment, deadline) is None,
+                          "Conflicting package manager lock. Select an explicit toolchain.")
+                config = read_lock(workspace, tree, directory, ".npmrc", environment, deadline)
+                source = None
+                if filename != "package.json":
+                    source = json.loads(body)
+                    check(isinstance(source, dict), "Invalid npm lock. Refusing to replace an existing lock.")
+                body = json.dumps(runtime_lock(stage, npm_project, source, config or ""))
             plan(stage, tool, filename, body, platform)
             if tool == "gradle" and filename in ("build.gradle", "build.gradle.kts"):
                 for other in ("settings.gradle", "settings.gradle.kts", "build.gradle.kts", "buildSrc"):
@@ -1609,7 +1713,7 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
                     dependency_log(log_path, f"Python build requirements: pyproject.toml SHA-256 {digest}.")
                     PythonResolver(stage).resolve(project_text, locked=True)
             remaining(deadline)
-            if not stage.plan:
+            if not stage.plan and not stage.generated:
                 dependency_log(log_path, f"No public {tool} downloads required. Build remains offline.")
                 return None
             stage.finish(tool)

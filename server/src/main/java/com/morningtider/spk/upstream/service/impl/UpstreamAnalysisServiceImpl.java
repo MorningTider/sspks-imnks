@@ -364,12 +364,17 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
         List<UpstreamAnalysisDto.BuildLocation> locations = new ArrayList<>();
         for (Map.Entry<String, List<String>> entry : byDirectory.entrySet()) {
             List<String> candidates = templates(entry.getValue(), preferences);
+            LanguageRules.Rule npmRule = preferences.get("npm");
+            boolean defaultNpm =
+                npmRule == null ||
+                (npmRule.enabled() && npmRule.markers().isEmpty());
             if (!candidates.isEmpty() ||
                 entry.getValue().contains("package.json")) {
                 locations.add(describe(entry.getKey(),
                         candidates,
                         entry.getValue(),
-                        files.manifests()));
+                        files.manifests(),
+                        defaultNpm));
             }
             if (locations.size() > MAX_BUILD_LOCATIONS) {
                 break;
@@ -383,7 +388,9 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
     private UpstreamAnalysisDto.BuildLocation describe(String folder,
         List<String> templates,
         List<String> files,
-        Map<String, String> manifests) {
+        Map<String, String> manifests,
+        boolean defaultNpm) {
+        String packageMode = null;
         String prefix = ".".equals(folder) ? "" : folder + "/";
         TreeSet<String> dependencies = new TreeSet<>(nodeDependencies(manifests.get(prefix + "package.json")));
         dependencies.addAll(mavenDependencies(manifests.get(prefix + "pom.xml")));
@@ -396,15 +403,22 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 .filter(name -> name.endsWith(".csproj"))
                 .count() > 1) checks.add("同一目录有多个 .NET 项目，请指定构建目标");
         if (files.contains("package.json")) {
-            if (!files.contains("pnpm-lock.yaml") &&
-                !files.contains("package-lock.json") &&
-                !files.contains("npm-shrinkwrap.json") &&
-                !files.contains("yarn.lock")) checks.add("缺少当前目录的锁文件，请检查工作区根目录");
+            boolean unlocked = files
+                .stream()
+                .noneMatch(List.of("pnpm-lock.yaml",
+                        "package-lock.json",
+                        "npm-shrinkwrap.json",
+                        "yarn.lock")::contains);
             try {
                 JsonNode node = readPackage(manifests.getOrDefault(prefix + "package.json", ""));
                 if (node == null || !node.isObject()) checks.add("无法读取 package.json");
                 else {
                     String manager = ToolDeclarations.packageManager(node);
+                    if (unlocked &&
+                        defaultNpm &&
+                        !templates.contains("npm") &&
+                        runtimePackage(node, files)) templates.add("npm");
+                    if (unlocked && !templates.contains("npm")) checks.add("缺少当前目录的锁文件，请检查工作区根目录");
                     if (!manager.isEmpty()) {
                         templates.removeIf(template ->
                                 ToolDeclarations.NODE_MANAGERS.contains(template) && !template.equals(manager));
@@ -417,13 +431,21 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                             .count() > 1) {
                         checks.add("发现多种包管理器的锁文件，请用 packageManager 指定所用工具或移除旧锁文件");
                     }
-                    checkBuildScript(node.path("scripts"), checks);
                     if (node.path("scripts").path("start").isTextual()) entries.add("scripts.start");
                     addPath(entries, node.path("main").asText(""));
                     addPath(outputs,
                         node.path("directories").path("lib").asText(""));
                     if (node.path("files").isArray()) for (JsonNode file : node.path("files"))
                         addPath(outputs, file.asText(""));
+                    // 单入口、单产物且可直接运行的旧 build 步骤保留 dist，避免重锁改动已审批的交付目录。
+                    if (entries.size() > 1 ||
+                        outputs.size() > 1 ||
+                        !presentScript(node.path("scripts").path("build")) ||
+                        NativeSourcePlans.standaloneNodeEntry(node) == null) {
+                        packageMode = nodeMode(node, files, templates);
+                    }
+                    if (packageMode == null) checkBuildScript(node.path("scripts"),
+                        checks);
                 }
             } catch (JsonProcessingException error) {
                 checks.add("package.json 格式错误");
@@ -476,7 +498,21 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
                 .forEach(line ->
                     entries.add("stage/" + line.substring(line.lastIndexOf(' ') + 1)));
         }
-        if (entries.size() > 1 || outputs.size() > 1) checks.add("有多个入口或输出，请核对选择");
+        if (templates.equals(List.of("composer"))) {
+            try {
+                JsonNode project = readPackage(manifests.getOrDefault(prefix + "composer.json", ""));
+                TreeSet<String> paths = new TreeSet<>();
+                if (project != null &&
+                    outputs.isEmpty() &&
+                    composerPaths(project, paths)) {
+                    packageMode = "PHP_LIBRARY";
+                    outputs.addAll(paths);
+                } else checks.add("请确认 Composer 应用源码及运行资源目录");
+            } catch (JsonProcessingException malformed) {
+                checks.add("composer.json 格式错误");
+            }
+        }
+        if (packageMode == null && (entries.size() > 1 || outputs.size() > 1)) checks.add("有多个入口或输出，请核对选择");
         List<ToolRequirement> tools = ToolDeclarations.inspect(objectMapper,
             folder,
             templates,
@@ -489,7 +525,115 @@ public class UpstreamAnalysisServiceImpl implements UpstreamAnalysisService {
             entries.stream().limit(12).toList(),
             outputs.stream().limit(12).toList(),
             checks,
-            tools);
+            tools,
+            null,
+            packageMode);
+    }
+
+    private static boolean runtimePackage(JsonNode node, List<String> files) {
+        if (files
+                .stream()
+                .anyMatch(List.of("pnpm-workspace.yaml",
+                        "pnpm-lock.yaml",
+                        "yarn.lock",
+                        "bun.lock",
+                        "bun.lockb")::contains) ||
+            !node.path("files").isArray() ||
+            node.path("files").isEmpty() ||
+            !node.path("name").isTextual() ||
+            !node
+                .path("version")
+                .asText()
+                .matches("[0-9]+[.][0-9]+[.][0-9]+") ||
+            (node.has("packageManager") &&
+                !"npm".equals(ToolDeclarations.packageManager(node)))) return false;
+        for (String key : List.of("workspaces",
+            "overrides",
+            "peerDependencies",
+            "optionalDependencies",
+            "bundledDependencies",
+            "bundleDependencies",
+            "cpu",
+            "os",
+            "libc"))
+            if (node.has(key)) return false;
+        for (String name : List.of("build",
+            "compile",
+            "prepare",
+            "prepack",
+            "install",
+            "preinstall",
+            "postinstall",
+            "sspks:package"))
+            if (node.path("scripts").has(name)) return false;
+        for (JsonNode path : node.path("files"))
+            if (!path.isTextual() ||
+                !path.asText().matches("[A-Za-z0-9_][A-Za-z0-9_./-]{0,159}") ||
+                path.asText().contains("..") ||
+                path.asText().contains("//")) return false;
+        return true;
+    }
+
+    /** 运行包、应用和库只选取公开声明的常规入口。脚本文本不进入步骤。 */
+    private static String nodeMode(JsonNode node,
+        List<String> files,
+        List<String> templates) {
+        if (templates
+                .stream()
+                .filter(ToolDeclarations.NODE_MANAGERS::contains)
+                .count() != 1) return null;
+        if (templates.contains("npm") && runtimePackage(node, files)) return "NODE_PACKAGE";
+        if (!templates.contains("npm") && !templates.contains("pnpm")) return null;
+        JsonNode scripts = node.path("scripts");
+        boolean build = presentScript(scripts.path("build"));
+        if (scripts.has("sspks:app") || node.has("workspaces")) return null;
+        String start = scripts.path("start").asText("");
+        if (build != presentScript(scripts.path("compile")) &&
+            start.matches("node (?:[.]/)?(?:(?:build|dist)/[a-zA-Z0-9_/-]+[.][cm]?js|--run [a-zA-Z0-9:_-]+)") &&
+            (start.contains("--run ")
+                ? scripts
+                      .path(start.substring("node --run ".length()))
+                      .asText("")
+                      .matches("node (?:--import=[a-zA-Z0-9_-]+ )?(?:[.]/)?[a-zA-Z0-9_/-]+[.][cm]?js")
+                : node.path("files").isArray())) return "NODE_APP";
+        if (build &&
+            node
+                .path("main")
+                .asText("")
+                .matches("(?:[.]/)?lib/[a-zA-Z0-9_./-]+[.][cm]?js") &&
+            node.path("files").isArray()) {
+            for (JsonNode entry : node.path("files"))
+                if (entry.asText().matches("lib/?")) return "NODE_LIBRARY";
+        }
+        return null;
+    }
+
+    /** 仅识别明确声明的库目录或单文件类，拒绝整仓拷贝。 */
+    private static boolean composerPaths(JsonNode manifest,
+        TreeSet<String> outputs) {
+        JsonNode autoload = manifest.path("autoload");
+        if (!manifest.path("type").asText("library").equals("library") ||
+            !autoload.isObject() ||
+            autoload.size() != 1) return false;
+        JsonNode psr = autoload.has("psr-4")
+            ? autoload.path("psr-4")
+            : autoload.path("psr-0");
+        if (!psr.isObject() || psr.isEmpty() || psr.size() > 12) return false;
+        for (String name : psr
+            .properties()
+            .stream()
+            .map(Map.Entry::getKey)
+            .toList()) {
+            if (!psr.get(name).isTextual()) return false;
+            String path = psr.get(name).textValue().replaceFirst("/$", "");
+            if (path.isEmpty() &&
+                autoload.has("psr-0") &&
+                name.matches("[a-zA-Z][a-zA-Z0-9]{0,90}")) path = name + ".php";
+            if (!path.matches("[a-zA-Z0-9_][a-zA-Z0-9_-]{0,90}([.]php)?") ||
+                List.of("vendor", "app").contains(path)) return false;
+            outputs.add(path);
+        }
+        return true;
     }
 
     // 只推断常规、无条件的独立入口。遇到多行注释或原始字符串时不猜测其内外边界。

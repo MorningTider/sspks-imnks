@@ -1805,3 +1805,31 @@ test("可信工具目录按项目读取，手动同步一次，刷新只读；�
         ]),
     );
 });
+
+test("按打包目标选择 Node 和 PHP 产物，不在旧分析或其他执行器上替换命令", async () => {
+    const { candidates } = await vite.ssrLoadModule("/src/utils/recipeCandidates.ts");
+    const candidate = (template, packageMode, outputs) =>
+        candidates({buildLocations: [{workDirectory:"src", templates:[template],packageMode,outputs}]})[0];
+    for(const [template,mode,command,output] of [
+        ["npm","NODE_PACKAGE","sspks:package","app"],["pnpm","NODE_APP","sspks:app","app"],
+        ["npm","NODE_LIBRARY","build","lib"],["npm",undefined,"","dist"],["pnpm","NODE_PACKAGE","","dist"]
+    ]){
+        const step = candidate(template,mode);
+        assert.equal(step.command,command);
+        assert.equal(step.artifactPath,output);
+    }
+    const php = candidate("composer","PHP_LIBRARY",["src","Extra.php"]);
+    assert.match(php.command,/cp -R -- vendor composer.json src Extra.php app\//);
+    assert.equal(php.artifactPath,"app");
+    assert.match(php.command,/composer check-platform-reqs --no-dev/);
+    assert.match(php.command,/app\/vendor\/autoload.php/);
+    for (const [entry, command] of [["app/build/cli.js", "node ./app/build/cli.js"], ["dist/web.js", undefined], ["app/dist/../cli.js", undefined]]) {
+        const [app] = candidates({buildLocations: [{workDirectory:".",templates:["pnpm"],tools:[{tool:"node"}], packageMode:"NODE_APP", plan:{nodeEntry:entry}}]}, {sourcePlans:true});
+        assert.equal(app.launch,command);
+    }
+    for (const bad of ["../lib","app","vendor","src; echo wrong","src\n"]) {
+        const step = candidate("composer","PHP_LIBRARY",[bad]);
+        assert.equal(step.artifactPath,"vendor");
+        assert.doesNotMatch(step.command,/cp -R/);
+    }
+});

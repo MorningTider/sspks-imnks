@@ -252,7 +252,7 @@ NODE
     port=$(cat "$mirror/port")
     [[ "$port" =~ ^[0-9]+$ ]] || exit 2
     export npm_config_registry="http://127.0.0.1:$port/" pnpm_config_registry="http://127.0.0.1:$port/"
-    pnpm install --frozen-lockfile --registry="$npm_config_registry" --store-dir "$mirror/store" --config.fetch-retries=0
+    pnpm install --frozen-lockfile --registry="$npm_config_registry" --store-dir "$mirror/store" --config.fetch-retries=0 "$@"
 )
 
 build_maven() {
@@ -264,20 +264,221 @@ build_maven() {
     mvn "${arguments[@]}" package
 }
 
+# Only an explicit request for the built-in action can select it. Existing scripts take precedence.
+node_operation() {
+    node_operation_mode=
+    if [[ "$node_script" != sspks:package && "$node_script" != sspks:app ]]; then return; fi
+    local mode
+    mode=$(node - "$node_script" <<'NODE'
+const pkg = JSON.parse(require('fs').readFileSync('package.json', 'utf8'));
+const scripts = pkg.scripts || {};
+if (Object.prototype.hasOwnProperty.call(scripts, process.argv[2])) process.exit(0);
+if (process.argv[2] === 'sspks:package') console.log('package');
+else {
+    const targets = ['build','compile'].filter(name => typeof scripts[name] === 'string');
+    if (targets.length !== 1 || !scripts.start) throw Error('Application needs one build target and a start script.');
+    console.log(targets[0]);
+}
+NODE
+    )
+    if [[ -n "$mode" ]]; then
+        if [[ "$artifact" != app || "${automatic_tool:-}" != "$template" ]]; then
+            echo "Node runtime artifacts require an automatic toolchain and the app output." >&2
+            exit 2
+        fi
+        node_operation_mode=$mode
+    fi
+}
+
+node_app_entry() {
+    node - <<'NODE'
+const scripts = JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).scripts;
+const nested = /^node --run ([\w:.-]+)$/.exec(scripts.start);
+const start = nested ? scripts[nested[1]] : scripts.start;
+const launch = /^node (?:--import=([\w@/-]+) )?((?:\.\/)?(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.[cm]?[jt]s)$/.exec(start);
+if (!launch) throw Error('Expected a single static Node entry.');
+console.log(launch[2], launch[1] || '');
+NODE
+}
+
+# Never export the checkout wholesale. Copy only published paths or a declared server entry,
+# its local imports and one compiled frontend. The resulting artifact contains no symlinks.
+node_runtime() {
+    local launch=
+    if [[ "$node_operation_mode" != package ]]; then launch=$(node_app_entry); fi
+    mkdir app
+    node - "$launch" <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const pkg = JSON.parse(fs.readFileSync('package.json','utf8'));
+const copied = new Set();
+const sources = [];
+function include(name, dependency=false) {
+    name = path.normalize(name).replace(/\/$/, '');
+    if (!name || name === '.' || path.isAbsolute(name) || name.split('/').includes('..'))
+        throw Error('Invalid runtime path.');
+    if (copied.has(name)) return;
+    const blocked = /^\.|^(?:tests?|__tests__|coverage|fixtures?|secrets?|credentials)(?:\.|$)|\.(?:pem|key|pfx|p12|crt|env|map)$|\.(?:spec|test)\.[cm]?[jt]sx?$/i;
+    if (name.split('/').some(part => blocked.test(part))) return;
+    if (!dependency && ['app','node_modules'].includes(name.split('/')[0])) throw Error('Invalid source path.');
+    const stat = fs.lstatSync(name);
+    if (stat.isSymbolicLink() || fs.realpathSync(name) !== path.resolve(name)) throw Error('Runtime symlink refused.');
+    copied.add(name);
+    if (stat.isDirectory()) {
+        for (const entry of fs.readdirSync(name)) include(path.join(name, entry), dependency);
+        return;
+    }
+    if (!stat.isFile()) throw Error('Nonregular runtime file.');
+    fs.mkdirSync(path.dirname('app/' + name), {recursive:true});
+    fs.copyFileSync(name, 'app/' + name, fs.constants.COPYFILE_EXCL);
+    if (!dependency && /\.[cm]?[jt]s$/.test(name)) sources.push(name);
+}
+include('package.json');
+if (Array.isArray(pkg.files) && pkg.files.length) {
+    for (const file of pkg.files) {
+        if (!/^(?:\.\/)?[a-zA-Z0-9_][\w./-]*$/.test(file)) throw Error('Unsupported npm files pattern.');
+        include(file);
+    }
+} else {
+    const frontend = ['dist','build'].filter(name => fs.existsSync(name + '/index.html'));
+    if (frontend.length !== 1) throw Error('One compiled frontend required.');
+    include(frontend[0]);
+    sources.length = 0;
+    const server = path.dirname(process.argv[2].split(' ')[0]);
+    include(server);
+    for (const source of sources) {
+        if (fs.statSync(source).size > 2*1024*1024) throw Error('Large source needs explicit npm files.');
+        const text = fs.readFileSync(source,'utf8');
+        for (const [, ref] of text.matchAll(/(?:require\(\s*|from\s+|import\(\s*)['"](\.{1,2}\/[-\w./]+)['"]/g)) {
+            const relative = path.join(path.dirname(source), ref);
+            const file = ['', '.ts', '.js', '.json', '/index.js'].map(ext => relative+ext).find(f=>fs.existsSync(f));
+            if (file) include(file);
+        }
+        for (const [, asset] of text.matchAll(/['"]\.\/([\w/-]+\.(?:db|sqlite|sql))['"]/g))
+            if (fs.existsSync(asset)) include(asset);
+        // Include statically named migration directories and templated SQL filenames.
+        for (const [, dir] of text.matchAll(/['"]\.\/([\w/-]+\/[\w-]+)['"]/g)) {
+            if (fs.existsSync(dir) && fs.statSync(dir).isDirectory())
+                for (const file of fs.readdirSync(dir))
+                    if (/\.(?:[cm]?[jt]s|sql)$/.test(file)) include(path.join(dir, file));
+        }
+        for (const [, dir, prefix] of text.matchAll(/\x60\.\/([\w/-]+)\/([\w-]*)\$\{\w+\}\.sql\x60/g)) {
+            if (fs.existsSync(dir) && fs.statSync(dir).isDirectory())
+                for (const file of fs.readdirSync(dir))
+                    if (file.startsWith(prefix) && file.endsWith('.sql')) include(path.join(dir, file));
+        }
+    }
+}
+if (fs.existsSync('node_modules')) include('node_modules', true);
+NODE
+    check_node_runtime "$launch"
+}
+
+# Resolve only against the final artifact. Never import project code or start a service.
+check_node_runtime() (
+    cd app
+    unset NODE_OPTIONS NODE_PATH
+    node --input-type=module - "$node_operation_mode" "$1" <<'NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+const resolve = createRequire(import.meta.url).resolve;
+const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+const [entry, preload] = process.argv[3].split(' ');
+const files = new Set();
+const regular = name => fs.statSync(name, {throwIfNoEntry:false})?.isFile();
+function verify(name, label, main=false) {
+    if (typeof name !== 'string' || !name || path.isAbsolute(name) || name.split('/').includes('..'))
+        throw Error('Invalid ' + label);
+    const file = path.resolve(name);
+    const resolved = main ? resolve(file) : file;
+    if (!resolved.startsWith(process.cwd() + '/') || !regular(resolved))
+        throw Error('Missing ' + label + ' in runtime artifact.');
+    if (!files.has(resolved)) {
+        execFileSync(process.execPath, ['--check', resolved], {stdio:['ignore','ignore','inherit']});
+        files.add(resolved);
+    }
+}
+if (process.argv[2] === 'package') verify(pkg.main ?? 'index.js', 'package main', true);
+else verify(entry, 'application entry');
+for (const bin of typeof pkg.bin === 'string' ? [pkg.bin] : Object.values(pkg.bin || {}))
+    verify(bin, 'CLI entry');
+
+const deps = new Set(Object.keys(pkg.dependencies || {}));
+if (preload) deps.add(preload);
+function available(name, ref) {
+    const base = path.resolve('node_modules', name) + '/';
+    const local = file => file.startsWith(base) && regular(file);
+    try { if (local(resolve(ref))) return true; } catch {}
+    try { return local(fileURLToPath(import.meta.resolve(ref))); } catch { return false; }
+}
+// A dependency can expose subpaths only. Check actual static references, not guessed exports.
+const subpaths = new Map();
+for (const name of deps) {
+    if (!/^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(name) || !regular('node_modules/' + name + '/package.json'))
+        throw Error('Missing production dependency: ' + name);
+    if (!available(name, name)) subpaths.set(name, new Set());
+}
+function references(dir) {
+    for (const item of fs.readdirSync(dir, {withFileTypes:true})) {
+        if (item.name === 'node_modules') continue;
+        const file = path.join(dir, item.name);
+        if (item.isDirectory()) { references(file); continue; }
+        if (!/\.[cm]?[jt]s$/.test(file) || fs.statSync(file).size > 2*1024*1024) continue;
+        const text = fs.readFileSync(file,'utf8');
+        for (const [, ref, name] of text.matchAll(/(?:require\(\s*|from\s+|import(?:\(\s*|\s+))['"](((?:@[\w.-]+\/)?[\w.-]+)\/[\w./-]+)['"]/g))
+            subpaths.get(name)?.add(ref);
+    }
+}
+if (subpaths.size) references('.');
+for (const [name, refs] of subpaths)
+    if (!refs.size || name === preload || [...refs].some(ref => !available(name, ref)))
+        throw Error('Cannot resolve production dependency in runtime artifact: ' + name);
+console.log('Verified Node runtime entries:', files.size, 'production dependencies:', deps.size);
+NODE
+)
+
 build_npm() {
     arguments=(--offline)
     if [[ -d /dependency-cache ]]; then
         prepare_cache
         arguments+=(--cache "$dependency_copy")
     fi
-    npm ci "${arguments[@]}"
-    npm run "$node_script"
+    node_operation
+    if [[ ${node_operation_mode:-} == package ]]; then
+        local projected="$dependency_copy/npm-runtime"
+        (cd "$projected" && npm ci "${arguments[@]}" --omit=dev --ignore-scripts --no-bin-links)
+        if [[ -d "$projected/node_modules" ]]; then
+            [[ ! -e node_modules && ! -L node_modules ]] || exit 2
+            mv "$projected/node_modules" .
+        fi
+        node_runtime
+    else
+        npm ci "${arguments[@]}"
+        npm run "${node_operation_mode:-$node_script}"
+        if [[ -n ${node_operation_mode:-} ]]; then
+            npm prune --omit=dev --ignore-scripts "${arguments[@]}"
+            node_runtime
+        fi
+    fi
 }
 
 build_pnpm() {
     if [[ ${automatic_tool:-} == pnpm ]]; then
+        node_operation
         install_locked_pnpm
-        pnpm run "$node_script"
+        pnpm run "${node_operation_mode:-$node_script}"
+        if [[ -n ${node_operation_mode:-} ]]; then
+            local production
+            production=$(mktemp -d /output/production.XXXXXXXX)
+            cp package.json pnpm-lock.yaml "$production/"
+            (cd "$production" && install_locked_pnpm --prod --ignore-scripts --config.node-linker=hoisted)
+            mv node_modules "$production/development"
+            mv "$production/node_modules" .
+            node_runtime
+        fi
         return
     fi
     arguments=(--offline --frozen-lockfile)
@@ -289,14 +490,37 @@ build_pnpm() {
     pnpm run "$node_script"
 }
 
+check_python_wheels() (
+    wheel_check_dir=$(mktemp -d /tmp/sspks-wheel-check.XXXXXXXX)
+    trap 'rm -rf -- "$wheel_check_dir"' EXIT
+    unset PIP_FIND_LINKS
+    echo "Checking Python runtime dependencies from output wheels only."
+    python3 -IB -m pip --isolated --disable-pip-version-check --no-cache-dir install \
+        --no-index --no-deps --only-binary=:all: --ignore-installed --no-compile \
+        --target "$wheel_check_dir/runtime" "$PWD/$artifact"/*.whl
+
+    # Older pip has no --python. Expose its code without its distribution metadata or
+    # the image's site-packages. -S also prevents loading .pth files from the output.
+    cd "$wheel_check_dir"
+    ln -s "$(python3 -IB -c 'import pip; print(pip.__path__[0])')" pip
+    python3 -IBS - --isolated --disable-pip-version-check check <<'PY'
+import os
+import runpy
+import sys
+sys.path.extend([os.getcwd(), os.path.abspath("runtime")])
+runpy.run_module("pip", run_name="__main__")
+PY
+)
+
 build_python() {
-    arguments=(--no-index)
     if [[ ${automatic_tool:-} == python && -f /dependency-cache/.sspks-python.sha256 ]]; then
         # pip bootstraps the declared backend from the verified local wheelhouse only.
         export PIP_CONFIG_FILE=/dev/null PIP_ONLY_BINARY=:all:
-    else
-        arguments+=(--no-build-isolation)
+        python3 -IB -m pip wheel --no-index --find-links /dependency-cache --wheel-dir "$artifact" .
+        check_python_wheels
+        return
     fi
+    arguments=(--no-index --no-build-isolation)
     if [[ -d /dependency-cache ]]; then
         arguments+=(--find-links /dependency-cache)
     fi

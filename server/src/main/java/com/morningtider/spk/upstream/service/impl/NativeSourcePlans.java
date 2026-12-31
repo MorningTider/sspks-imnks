@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 final class NativeSourcePlans {
 
     private static final String SEGMENT = "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,63}";
-    private static final Pattern NODE = Pattern.compile("node[ \\t]+(?:[.]/)?(dist/(?:" +
+    private static final Pattern NODE = Pattern.compile("node[ \\t]+(?:[.]/)?((?:dist|build)/(?:" +
             SEGMENT +
             "/){0,5}" +
             SEGMENT +
@@ -57,7 +57,8 @@ final class NativeSourcePlans {
                           location.outputs(),
                           location.checks(),
                           location.tools(),
-                          plan));
+                          plan,
+                          location.packageMode()));
         }
         return result;
     }
@@ -72,7 +73,9 @@ final class NativeSourcePlans {
             : location.workDirectory() + "/";
         String template = location.templates().getFirst();
         if (ToolDeclarations.NODE_MANAGERS.contains(template)) {
-            return node(files.manifests().get(prefix + "package.json"), mapper);
+            return node(files.manifests().get(prefix + "package.json"),
+                mapper,
+                location.packageMode());
         }
         if (!"go".equals(template)) return null;
         String file = goSource(prefix, files.regularPaths());
@@ -126,29 +129,54 @@ final class NativeSourcePlans {
         return new SourcePlan(target, null, root, output);
     }
 
-    private static SourcePlan node(String manifest, ObjectMapper mapper) {
+    private static SourcePlan node(String manifest,
+        ObjectMapper mapper,
+        String mode) {
         if (manifest == null) return null;
         try {
             JsonNode pkg = mapper.readTree(manifest.startsWith("\uFEFF") ? manifest.substring(1) : manifest);
-            JsonNode scripts = pkg.path("scripts");
-            if (!scripts.path("start").isTextual() ||
-                scripts.has("prestart") ||
-                scripts.has("poststart")) return null;
-            Matcher start = NODE.matcher(scripts.get("start").textValue());
-            if (!start.matches() || start.group(1).length() > 180) return null;
-            // dist 之外不随包交付。存在生产依赖或依赖 package.json 决定模块类型时交由维护者处理。
-            for (String key : List.of("dependencies",
-                "optionalDependencies",
-                "peerDependencies",
-                "imports")) {
-                if (pkg.has(key) &&
-                    (!pkg.get(key).isObject() || !pkg.get(key).isEmpty())) return null;
+            if (mode == null) {
+                String entry = standaloneNodeEntry(pkg);
+                return entry == null
+                    ? null
+                    : new SourcePlan(null, entry, null, null);
             }
-            if ("module".equals(pkg.path("type").asText()) &&
-                start.group(1).endsWith(".js")) return null;
-            return new SourcePlan(null, start.group(1), null, null);
+            if (!"NODE_APP".equals(mode) || !pkg.path("files").isArray()) return null;
+            String entry = nodeEntry(pkg);
+            if (entry == null || entry.length() > 176) return null;
+            for (JsonNode file : pkg.path("files")) {
+                String name = file.asText("").replaceFirst("/$", "");
+                if (entry.equals(name) || entry.startsWith(name + "/")) return new SourcePlan(null, "app/" + entry, null, null);
+            }
+            return null;
         } catch (JsonProcessingException invalid) {
             return null;
         }
+    }
+
+    /** 首次分析和重锁共用旧 dist 规则，归档内没有 package.json 或外部运行依赖。 */
+    static String standaloneNodeEntry(JsonNode pkg) {
+        String entry = nodeEntry(pkg);
+        if (entry == null || !entry.startsWith("dist/")) return null;
+        for (String key : List.of("dependencies",
+            "optionalDependencies",
+            "peerDependencies",
+            "imports")) {
+            if (pkg.has(key) &&
+                (!pkg.get(key).isObject() || !pkg.get(key).isEmpty())) return null;
+        }
+        if ("module".equals(pkg.path("type").asText()) && entry.endsWith(".js")) return null;
+        return entry;
+    }
+
+    private static String nodeEntry(JsonNode pkg) {
+        JsonNode scripts = pkg.path("scripts");
+        if (!scripts.path("start").isTextual() ||
+            scripts.has("prestart") ||
+            scripts.has("poststart")) return null;
+        Matcher start = NODE.matcher(scripts.get("start").textValue());
+        return start.matches() && start.group(1).length() <= 180
+            ? start.group(1)
+            : null;
     }
 }

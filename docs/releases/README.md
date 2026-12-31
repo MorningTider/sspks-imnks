@@ -8,6 +8,8 @@
 
 升级前保存数据库、运行目录、凭据配置和当前发行清单。按[备份及演练](../operations/platform-backup.md)核对独立摘要、隔离恢复和回滚目录保护。暂停入队并等待在途执行结束，再同步升级服务端、前端和 Worker，核对三端实际修订及新心跳。数据库增加调度、复核、接入、授权、执行许可和回执记录。降级前排空任务，沿用同一次备份的数据库和发行文件，避免旧组件忽略新门槛。
 
+[固定仓库复验](../development/git-build-recheck.md)覆盖 npm 运行依赖、pnpm 冻结安装、Python wheel 隔离安装和 `pip check`、PHP 库离线解析、Maven 传递版本范围以及验收结果展示。升级时同时核对前端、服务端与 Worker 运行清单中的 `sspks_npm.py` 和 `sspks_composer.py`，检查新增的 [Packagist 依赖源](../operations/dependency-sources.md)。原有固定归档、脚本与审批保持原绑定。回退旧 Worker 前停用依赖新增组包模式的步骤并排空租约。静态校验不能代替应用运行测试。
+
 [群晖更新日志](../platform/publishing.md#群晖更新日志)新增「使用本次提交标题（含私有仓库）」（`COMMIT`）。升级后分别用带 Release 的公开标签和绑定 Git 凭证的测试分支核对包内 `INFO`。此模式始终优先使用锁定提交的首行，标题随包公开，不发送给 AI，读取失败时显示套件名称和版本。核对原自动模式和两种 AI 模式仍优先读取公开发行说明，缺少正文或按分支构建时尝试公开提交标题，均不可用时显示标签或短提交号。绑定 Git 凭证的项目沿用原模式时不外发私有内容。回退前将使用 `COMMIT` 的节点切回旧版支持的模式并保存流水线。已有 SPK 的更新日志保持不变。
 
 检查[交付健康](../development/continuous-delivery.md)中的正常跳过、临时失败、候选变化和旧确认失效。核对[后台接入与模板授权](../development/onboarding-review.md)、[失败补试与资源保护](../operations/build-recovery.md)、[依赖源与指定 Worker 检测](../operations/dependency-sources.md)。验证旧 Worker 失联不会盲目重试，已放行的命令不会二次执行。

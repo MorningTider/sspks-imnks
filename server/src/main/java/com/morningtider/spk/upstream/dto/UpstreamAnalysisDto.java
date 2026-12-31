@@ -79,7 +79,27 @@ public record UpstreamAnalysisDto(String commitSha,
         List<String> outputs,
         List<String> checks,
         List<ToolRequirement> tools,
-        SourcePlan plan) {
+        SourcePlan plan,
+        String packageMode) {
+        public BuildLocation(String workDirectory,
+            List<String> templates,
+            List<String> dependencies,
+            List<String> entries,
+            List<String> outputs,
+            List<String> checks,
+            List<ToolRequirement> tools,
+            SourcePlan plan) {
+            this(workDirectory,
+                templates,
+                dependencies,
+                entries,
+                outputs,
+                checks,
+                tools,
+                plan,
+                null);
+        }
+
         public BuildLocation(String workDirectory,
             List<String> templates,
             List<String> dependencies,

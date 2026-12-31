@@ -46,7 +46,8 @@ public record UpstreamAnalysisVo(String commitSha,
                         location.outputs(),
                         location.checks(),
                         location.tools(),
-                        sourcePlan(location.plan())))
+                        sourcePlan(location.plan()),
+                        location.packageMode()))
                 .toList(),
             result.containerManifest(),
             result.containerBuildFiles(),
@@ -140,7 +141,8 @@ public record UpstreamAnalysisVo(String commitSha,
         List<String> outputs,
         List<String> checks,
         List<ToolRequirement> tools,
-        SourcePlan plan) {
+        SourcePlan plan,
+        String packageMode) {
         public BuildLocation {
             tools = tools == null ? List.of() : List.copyOf(tools);
         }

@@ -35,6 +35,7 @@ _SAMPLES = {
     "nuget-files": ("api.nuget.org", _NUGET_FILE,
                     "872fc189e638ab1056555b03aaa38f68bcb54286e221aa646eb1129babf63c77"),
     "nuget": ("api.nuget.org", _NUGET_CATALOG, None),
+    "packagist": (auto.PACKAGIST, "/p2/composer/composer.json", None),
     "composer": (auto.COMPOSER, "/download/2.8.9/composer.phar",
                  "8e8829ec2b97fcb05158236984bc252bef902e7b8ff65555a1eeda4ec13fb82b"),
     "github-tree": (auto.GITHUB, f"/repos/octocat/Hello-World/git/trees/{_COMMIT}?recursive=1", None),
@@ -61,6 +62,9 @@ def _metadata(ecosystem, body, entry):
     data = json.loads(body, object_pairs_hook=routes._unique)
     if ecosystem == "pypi":
         return any(item["digests"]["sha256"] == _WHEEL for item in data["urls"])
+    if ecosystem == "packagist":
+        return any(p["version"] == "2.8.9" and p["source"]["reference"] == "b4e6bff2db7ce756ddb77ecee958a0f41f42bd9d"
+                   for p in data["packages"]["composer/composer"])
     if ecosystem == "github-tree":
         return data["sha"] == _COMMIT and data["tree"][0]["sha"] == "980a0d5f19a64b4b30a87d4206aade58726b60e3"
     return (ecosystem == "nuget" and data["@id"] == entry and data["id"].lower() == "newtonsoft.json"

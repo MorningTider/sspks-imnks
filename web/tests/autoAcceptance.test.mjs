@@ -22,6 +22,40 @@ after(() => vite.close());
 const { default: Page } = await vite.ssrLoadModule(
     "/src/pages/AdminAutoAcceptancePage.vue",
 );
+
+test("流程跟踪在已完成的运行下直接显示校验节点的验收范围", async () => {
+    const { default: Monitor } = await vite.ssrLoadModule(
+        "/src/components/WorkflowRunMonitor.vue",
+    );
+    const run = {
+        id: "flow",
+        state: "SUCCEEDED",
+        steps: [{ id: "verify", kind: "VERIFY_SPK", after: [] }],
+        nodes: [
+            {
+                id: "verify",
+                state: "SUCCEEDED",
+                log: [],
+                message: "仅完成静态校验，未启动应用，未验证实际数据读写。",
+            },
+        ],
+    };
+    const rendered = await renderToString(
+        h(Monitor, {
+            run,
+            title: () => "本次校验",
+            labels: { SUCCEEDED: "完成" },
+            active: "verify",
+            status: () => "完成",
+            graph: true,
+            follow: false,
+        }),
+    );
+    assert.match(rendered, /应用验收范围/);
+    assert.match(rendered, /仅完成静态校验，未启动应用/);
+    assert.doesNotMatch(rendered, /验收通过/);
+});
+
 const projects = [
     { id: "other", name: "第二个项目" },
     { id: "flow A", parentName: "独立仓库", name: "测试流水线" },

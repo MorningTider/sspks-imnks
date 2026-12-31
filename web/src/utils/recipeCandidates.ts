@@ -47,6 +47,7 @@ interface RepositoryLayout extends ReviewSource {
     buildLocations: {
         workDirectory: string;
         templates: string[];
+        packageMode?: string | null;
         plan?: SourcePlan | null;
         tools?: ToolRequirement[];
         dependencies?: string[];
@@ -116,6 +117,75 @@ const choices: Record<string, [StepExecutor, string, string, string]> = {
         "匹配编译器和 CMake，请确认项目提供 install 规则。",
     ],
 };
+/** 仅在模板与固定提交的目录证据一致时生成打包步骤。历史分析沿用原设置。 */
+function packageSelection(
+    template: string,
+    mode: string | null | undefined,
+    outputs: string[] | undefined,
+    selected: [StepExecutor, string, string, string],
+): [StepExecutor, string, string, string] {
+    if (template === "npm" && mode === "NODE_PACKAGE") {
+        return [
+            "npm",
+            "sspks:package",
+            "app",
+            "按 files 收集库和生产依赖。缺少锁文件时由 Worker 解析兼容版本，核对摘要后离线安装。",
+        ];
+    }
+    if ((template === "npm" || template === "pnpm") && mode === "NODE_APP") {
+        return [
+            selected[0],
+            "sspks:app",
+            "app",
+            "同时打包应用、编译输出和生产依赖。请在运行验证中检查后端和静态资源。",
+        ];
+    }
+    if (
+        mode === "NODE_LIBRARY" &&
+        (template === "npm" || template === "pnpm")
+    ) {
+        return [
+            selected[0],
+            "build",
+            "lib",
+            "构建 package.json 中声明的 lib 库产物。",
+        ];
+    }
+    if (
+        template === "composer" &&
+        mode === "PHP_LIBRARY" &&
+        outputs?.length &&
+        outputs.length <= 12 &&
+        outputs.every(
+            (path) =>
+                /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,90}(?:[.]php)?$/.test(path) &&
+                !["app", "vendor"].includes(path) &&
+                !path.includes("\n"),
+        )
+    ) {
+        const sources = outputs.join(" ");
+        const command = [
+            "set -eu",
+            "unexpected=$(find " +
+                sources +
+                " -name '.*' -o ! -type d ! -name '*.php' -o -type l)",
+            'test -z "$unexpected" || { echo "Unexpected files in PHP library source." >&2; exit 2; }',
+            selected[1],
+            "composer check-platform-reqs --no-dev --no-plugins --no-scripts",
+            "mkdir app",
+            "cp -R -- vendor composer.json " + sources + " app/",
+            "php -r 'require \"app/vendor/autoload.php\";'",
+        ].join("\n");
+        return [
+            "shell",
+            command,
+            "app",
+            "收集自动加载声明中的类库源码和离线安装的运行依赖。",
+        ];
+    }
+    return selected;
+}
+
 export function candidates(
     layout: RepositoryLayout,
     options: RecipeInputs & { sourcePlans?: boolean } = {},
@@ -124,6 +194,7 @@ export function candidates(
         ({
             workDirectory,
             templates,
+            packageMode,
             tools,
             entries,
             outputs,
@@ -142,7 +213,8 @@ export function candidates(
                               "平台登记的编译工具。请确认构建命令和输出目录。",
                           ]
                         : choices[template];
-                const [executor, command, defaultArtifact, hint] = selection;
+                const [executor, command, defaultArtifact, hint] =
+                    packageSelection(template, packageMode, outputs, selection);
                 const output =
                     templates.length === 1 &&
                     !entries?.length &&

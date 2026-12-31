@@ -63,6 +63,47 @@ class NativeSourcePlansTest {
     }
 
     @Test
+    void keepsStandaloneBuildAndDistEntryWithOrWithoutFiles() {
+        for (String fields : List.of("",
+            ",\"files\":[\"dist\"]",
+            ",\"files\":[\"dist/api.cjs\"],\"type\":\"module\",\"dependencies\":{}")) {
+            BuildLocation location = node("node ./dist/api.cjs", fields);
+            assertNull(location.packageMode());
+            assertEquals("dist/api.cjs", location.plan().nodeEntry());
+        }
+        for (String key : List.of("dependencies",
+            "peerDependencies",
+            "optionalDependencies",
+            "imports")) {
+            String dependency = ",\"" + key + "\":{\"runtime\":\"1\"}";
+            assertNull(node("node dist/index.js", dependency).plan());
+            assertEquals("app/dist/index.js",
+                node("node dist/index.js", dependency + ",\"files\":[\"dist\"]")
+                    .plan()
+                    .nodeEntry());
+        }
+        assertEquals("app/dist/index.js",
+            node("node dist/index.js",
+                ",\"type\":\"module\",\"files\":[\"dist\"]")
+                .plan()
+                .nodeEntry());
+    }
+
+    @Test
+    void onlyLaunchesShippedNodeAppFilesAndKeepsOldDistBindingsSeparate() {
+        String fields =
+            ",\"type\":\"module\",\"files\":[\"build/\"],\"dependencies\":{\"dep\":\"1.2.3\"}";
+        BuildLocation app = node("node ./build/web.js", fields);
+        assertEquals("app/build/web.js", app.plan().nodeEntry());
+        assertNull(node("node ./dist/not-included.js", fields).plan());
+        assertNull(node("node build/unsafe.js; echo bad", fields).plan());
+        assertNull(node("node build/web.js", "").plan());
+        assertThrows(UpstreamException.class, () ->
+            NativePlanAdaptation.node("#!/bin/sh\n# sspks-node=dist/web.js\n",
+                app.plan()));
+    }
+
+    @Test
     void acceptsUniqueApplicationUnderCmdOnly() {
         String entry = "api/cmd/serve/main.go";
         assertEquals(entry,

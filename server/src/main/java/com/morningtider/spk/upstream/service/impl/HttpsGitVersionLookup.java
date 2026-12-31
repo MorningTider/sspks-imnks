@@ -66,6 +66,9 @@ public class HttpsGitVersionLookup {
         "composer.json",
         "composer.lock",
         "npm-shrinkwrap.json",
+        "bun.lock",
+        "bun.lockb",
+        "pnpm-workspace.yaml",
         "requirements.lock",
         "poetry.lock",
         "gradle/wrapper/gradle-wrapper.properties",
@@ -628,6 +631,8 @@ public class HttpsGitVersionLookup {
             file.endsWith(".csproj") ||
             (toolFile(path) &&
                 !file.endsWith(".lock") &&
+                !file.equals("bun.lockb") &&
+                !file.equals("pnpm-workspace.yaml") &&
                 !file.equals("npm-shrinkwrap.json")));
     }
 

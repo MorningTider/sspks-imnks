@@ -303,7 +303,7 @@ class DependencyRoutingTest(unittest.TestCase):
 
     def test_default_proxy_inheritance_and_supported_catalog(self):
         catalog = json.loads(routes._CONFIG.read_bytes())
-        self.assertEqual({item["origin"] for item in catalog["ecosystems"]}, auto.PUBLIC)
+        self.assertEqual({item["origin"] for item in routes.ecosystems_for(catalog).values()}, auto.PUBLIC)
         token = POLICY.set({"network": {"dependency": "relay"}})
         try:
             with routes.bind(self.policy):

@@ -73,7 +73,7 @@ record DependencySamples(String path, String expected) {
                 "586399d9b308be2f280c41fb0d45b9d7c0d53878ae4f99961b7dd0086a679522");
             case "tool-npm" -> new DependencySamples("/yarn", null);
             case "tool-pypi" -> new DependencySamples("/pypi/cmake/json", null);
-            case "tool-packagist" -> new DependencySamples("/p2/composer/composer.json",
+            case "packagist", "tool-packagist" -> new DependencySamples("/p2/composer/composer.json",
                 null);
             case "tool-composer" -> new DependencySamples("/download/2.8.9/composer.phar.sha256sum",
                 null);
@@ -97,7 +97,7 @@ record DependencySamples(String path, String expected) {
                 case "tool-pypi" -> hasFile(data.at("/releases/3.31.6"),
                     "2297e9591307d9c61e557efe737bcf4d7c13a30f1f860732f684a204fee24dca");
                 case "tool-npm" -> "sha512-prL3kGtyG7o9Z9Sv8IPfBNrWTDmXB4Qbes8A9rEzt6wkJV8mUvoirjU0Mp3GGAU06Y0XQyA3/2/RQFVuK7MTfg==".equals(data.at("/versions/1.22.22/dist/integrity").asText());
-                case "tool-packagist" -> hasComposer(data.at("/packages/composer~1composer"));
+                case "packagist", "tool-packagist" -> hasComposer(data.at("/packages/composer~1composer"));
                 case "nuget" -> nugetEntry != null &&
                     nugetEntry.equals(data.path("@id").asText()) &&
                     data.path("packageSize").isIntegralNumber() &&

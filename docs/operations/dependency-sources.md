@@ -94,6 +94,7 @@
 | `nuget` | NuGet V3 注册及目录记录，未设置文件组时也负责包文件 | 可登记 |
 | `nuget-files` | .NET 包文件，基址替换官方地址中含 `/v3-flatcontainer` 的前缀 | 可登记 |
 | `composer` | Composer 发行工具 | 可登记 |
+| `packagist` | PHP 正式依赖的 Packagist P2 元数据。与查询 Composer 自身版本的 `tool-packagist` 分开选择 | 可登记 |
 | `github-tree`、`github-zip` | GitHub 提交树与锁定的 ZIP，分开选择 API 与文件源 | 可登记 |
 
 镜像、私有仓库需实现对应协议并提供相同的相对路径和元数据格式。除 Maven 和 NuGet 文件前缀替换外，文件路径附加到基址下。Worker 按既有[锁文件规则](automatic-dependencies.md#支持范围)解析。npm 和 Yarn 的锁文件还可引用选定仓库的 HTTPS 基址，此时所有出口必须使用同一基址，可用不同代理。其他格式使用原支持的规范坐标。遇到自定义地址、特殊锁格式或依赖登录重定向的站点时，请使用已校验的离线归档。

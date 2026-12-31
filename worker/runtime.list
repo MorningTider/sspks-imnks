@@ -20,6 +20,7 @@ sspks/assets/default-package-icon-64.png
 sspks/build/__init__.py
 sspks/build/sspks_auto_dependencies.py
 sspks/build/sspks_catalog.py
+sspks/build/sspks_composer.py
 sspks/build/sspks_containers.sh
 sspks/build/sspks_dependencies.py
 sspks/build/sspks_dependency_probe.py
@@ -28,6 +29,7 @@ sspks/build/sspks_dockerfile.py
 sspks/build/sspks_environment.py
 sspks/build/sspks_inputs.sh
 sspks/build/sspks_maven.py
+sspks/build/sspks_npm.py
 sspks/build/sspks_outputs.sh
 sspks/build/sspks_project_trial.py
 sspks/build/sspks_requirements.py

@@ -55,6 +55,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 真实 SQLite 修订、工作流快照及 Mapper 读写，外部目录与 Git 使用隔离数据。 */
@@ -391,6 +392,14 @@ class AutomaticToolchainFlowTest {
         String lock,
         String image,
         String executor) {
+        return save(template, lock, image, executor, "#!/bin/sh\nexit 0");
+    }
+
+    private BuildPipelineDto save(String template,
+        String lock,
+        String image,
+        String executor,
+        String service) {
         BuildPipelineStageDto step = new BuildPipelineStageDto("compile",
             image,
             ".",
@@ -420,7 +429,7 @@ class AutomaticToolchainFlowTest {
             ".",
             "dist",
             info,
-            "#!/bin/sh\nexit 0",
+            service,
             null,
             null,
             null,
@@ -474,6 +483,46 @@ class AutomaticToolchainFlowTest {
             0,
             List.of());
         when(analysis.preview("p", COMMIT, List.of())).thenReturn(report);
+    }
+
+    @Test
+    void preservesApprovedDistBuildAndServiceUntilRuntimeRequirementsChange() {
+        String service =
+            "#!/bin/sh\n# sspks-node=dist/api.js\n        nohup /bin/sh -c 'exec node ./dist/api.js' >> log\n";
+        BuildPipelineDto saved = save("npm", LOCK, IMAGE, "npm", service);
+        String original = snapshots.write(List.of(new Step(Kind.BUILD_SPK, saved.id())));
+        UpstreamAnalysisServiceImpl reader = new UpstreamAnalysisServiceImpl();
+        ReflectionTestUtils.setField(reader,
+            "objectMapper",
+            new ObjectMapper());
+        for (String fields : List.of("",
+            "\"files\":[\"dist\"],",
+            "\"files\":[\"dist\"],\"type\":\"module\",",
+            "\"files\":[\"dist\"],\"dependencies\":{\"lib\":\"1\"},")) {
+            String manifest =
+                "{" +
+                fields +
+                "\"scripts\":{\"build\":\"tsc\",\"start\":\"node dist/api.js\"}}";
+            BuildLocation location = reader
+                .buildLocations(new HttpsGitVersionLookup.BuildFiles(List.of("package.json", "package-lock.json"),
+                        Map.of("package.json", manifest),
+                        List.of(),
+                        false))
+                .getFirst();
+            analyzeCommit(location);
+            if (fields.contains("module") || fields.contains("dependencies")) {
+                assertThrows(UpstreamException.class, () ->
+                    adaptation.adaptTools("p", COMMIT, original));
+            } else {
+                assertEquals(original,
+                    adaptation.adaptTools("p", COMMIT, original));
+            }
+        }
+        BuildPipelineStageDto step = mapper.findStages(saved.id()).getFirst();
+        assertEquals("build", step.command());
+        assertEquals("dist", step.artifactPath());
+        assertEquals(service,
+            mapper.findRevision("p", saved.id()).serviceScript());
     }
 
     @Test
