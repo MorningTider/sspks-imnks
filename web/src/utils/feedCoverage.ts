@@ -13,7 +13,8 @@ import { modelArchitecture } from "./dsmTarget";
 export function inventoryProblem(device: Device) {
     if (!device.enabled) return "设备已停用，请选择其他设备。";
     const snapshot = device.snapshot;
-    if (!snapshot?.packages) return "未采集到完整清单，请在设备管理中同步。";
+    if (!snapshot?.packages)
+        return "未采集到完整清单，请在「设备与验收 → 群晖服务器」同步。";
     if (!snapshot.packages.length)
         return "清单包含 0 个已安装套件，无需查询目录。";
     const arch = modelArchitecture(snapshot.model || "");

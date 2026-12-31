@@ -2,7 +2,7 @@ import type { Automation } from "../api/automation";
 
 export const automationSections = {
     workers: "队列与执行额度",
-    routes: "依赖源与下载时限",
+    routes: "锁文件镜像与时限",
     publishing: "校验与发布保护",
     retention: "日志与归档保留期限",
     monitoring: "告警与通知重试",

@@ -246,7 +246,7 @@ const diagnostics: [RegExp, string, string][] = [
     [
         /Tool version mismatch|Missing or unusable locked tool|Could not verify version of|conflicts with the pinned source manifest/i,
         "工具版本不符",
-        "在「构建环境 → 项目构建环境」核对该提交的版本要求、步骤锁和日志核验记录，修正预设或重新匹配工具后保存新修订。",
+        "在「构建资源 → 项目构建环境」核对该提交的版本要求、步骤锁和日志核验记录，修正预设或重新匹配工具后保存新修订。",
     ],
     [
         /Public toolchain discovery is disabled on this Worker|Unable to prepare the locked build image/i,

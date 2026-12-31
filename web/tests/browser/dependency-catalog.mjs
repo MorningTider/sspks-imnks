@@ -112,6 +112,7 @@ async function exercise(page, touch) {
             requiresReview: false,
         };
         window.attempts = [];
+        window.timeouts = {};
         window.fetch = async (url, options = {}) => {
             const input = options.body && JSON.parse(options.body);
             const ok = (data) => Response.json({ data });
@@ -156,15 +157,35 @@ async function exercise(page, touch) {
                     ),
                 });
             }
-            if (url === endpoint + "/verify")
+            if (url.startsWith(endpoint + "/timeouts/")) {
+                const current = window.timeouts[url] ?? {
+                    revision: 0,
+                    connectSeconds: 4,
+                    fileSeconds: 15,
+                };
+                if (!input) return ok(current);
+                if (input.revision !== current.revision)
+                    return Response.json({}, { status: 409 });
+                window.timeouts[url] = {
+                    ...input,
+                    revision: input.revision + 1,
+                };
+                return ok(window.timeouts[url]);
+            }
+            if (url === endpoint + "/verifications")
+                return ok({ id: "sample", report: null });
+            if (url === endpoint + "/verifications/sample")
                 return ok({
-                    ok: true,
-                    result: "核验成功",
-                    sha256: "a".repeat(64),
-                    bytes: 4096,
-                    sample: "sample.tar.gz",
-                    elapsedMillis: 6,
-                    status: 200,
+                    id: "sample",
+                    report: {
+                        ok: true,
+                        result: "核验成功",
+                        sha256: "a".repeat(64),
+                        bytes: 4096,
+                        sample: "sample.tar.gz",
+                        elapsedMillis: 6,
+                        status: 200,
+                    },
                 });
             if (url === endpoint + "/check")
                 return ok({
@@ -201,6 +222,46 @@ async function exercise(page, touch) {
             ),
             [],
         );
+    const timeoutDialog = page.getByRole("dialog", {
+        name: "检测超时",
+        exact: true,
+    });
+    await click(button("检测超时"));
+    await timeoutDialog.getByLabel("连接超时（秒）").fill("10");
+    const total = timeoutDialog.getByLabel("文件验证总时限（秒）");
+    const saveTimeout = button("保存时限", timeoutDialog);
+    await total.fill("301");
+    assert.ok(await saveTimeout.isDisabled());
+    await total.fill("7");
+    assert.ok(await saveTimeout.isDisabled());
+    await total.fill("240");
+    await checkFit();
+    await click(saveTimeout);
+    await timeoutDialog.waitFor({ state: "hidden" });
+    assert.deepEqual(await page.evaluate(() => window.attempts.at(-1).input), {
+        revision: 0,
+        connectSeconds: 10,
+        fileSeconds: 240,
+    });
+    await click(button("检测超时"));
+    assert.equal(await total.inputValue(), "240");
+    await total.fill("180");
+    await page.evaluate(() => Object.values(window.timeouts)[0].revision++);
+    await click(saveTimeout);
+    await timeoutDialog
+        .getByRole("alert")
+        .filter({ hasText: "其他管理员" })
+        .waitFor();
+    assert.ok(await saveTimeout.isDisabled());
+    await click(button("重新加载", timeoutDialog));
+    await click(button("放弃修改"));
+    await page.waitForFunction(
+        () =>
+            document.querySelector("dialog[open] input[max='300']")?.value ===
+            "240",
+    );
+    await click(button("关闭", timeoutDialog));
+    await timeoutDialog.waitFor({ state: "hidden" });
     const open = button("管理依赖源");
     await click(open);
     await row("npm-cn").waitFor();

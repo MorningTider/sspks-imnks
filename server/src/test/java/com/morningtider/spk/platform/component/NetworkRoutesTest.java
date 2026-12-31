@@ -35,7 +35,11 @@ class NetworkRoutesTest {
     void dependencyProbeUsesTheSelectedOriginAndNeverOverwritesGeneralDiagnostics() {
         NetworkRoutes routes = new NetworkRoutes() {
             @Override
-            int connect(URI uri, Proxy proxy, boolean managed) {
+            int connect(URI uri,
+                Proxy proxy,
+                boolean managed,
+                int timeoutMillis) {
+                assertEquals(17000, timeoutMillis);
                 assertEquals("https://repo.example:8443/archive/v1",
                     uri.toString());
                 assertEquals(Proxy.Type.HTTP, proxy.type());
@@ -45,7 +49,9 @@ class NetworkRoutesTest {
         };
         ReflectionTestUtils.setField(routes, "proxies", registered(""));
         NetworkRoutes.Check check = routes.probeDependency(URI.create("https://repo.example:8443/archive/v1"),
-            "gateway");
+            "gateway",
+            false,
+            17);
         assertEquals(401, check.status());
         assertEquals("可达，需核对授权", check.result());
         assertEquals(1, check.attempts());
@@ -93,7 +99,8 @@ class NetworkRoutesTest {
             @Override
             int connect(URI uri,
                 Proxy proxy,
-                boolean managed) throws SSLException {
+                boolean managed,
+                int timeoutMillis) throws SSLException {
                 assertFalse(managed);
                 assertEquals("https", uri.getScheme());
                 return switch (uri.getHost()) {
@@ -151,7 +158,10 @@ class NetworkRoutesTest {
     void checksTheSelectedVersionDirectoryAndHidesPreviousOriginResult() {
         NetworkRoutes routes = new NetworkRoutes() {
             @Override
-            int connect(URI uri, Proxy proxy, boolean managed) {
+            int connect(URI uri,
+                Proxy proxy,
+                boolean managed,
+                int timeoutMillis) {
                 assertFalse(managed);
                 assertEquals("https://mirror.example/v2/library/golang/tags/list",
                     uri.toString());

@@ -244,7 +244,7 @@ onMounted(load);
                     :disabled="busy"
             /></label>
             <p v-if="bound && !form.enabled" role="alert" class="error">
-                停用后 GitHub 版本检查将失败。可先在「构建与上游 →
+                停用后 GitHub 版本检查将失败。可先在「构建配置 →
                 定时检查与发现」切换为其他凭证或匿名查询。
             </p>
             <p v-else-if="bound" class="muted">

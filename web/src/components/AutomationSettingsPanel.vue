@@ -377,9 +377,11 @@ onMounted(load);
                     </p>
                 </details>
                 <details v-if="scope === 'routes' && limits" open>
-                    <summary>依赖源与下载时限</summary>
+                    <summary>下载时限与来源映射</summary>
                     <p>
-                        锁文件默认使用原站。映射只替换来源，保留路径和摘要。停用后停止访问该源。代理{{
+                        这里管理锁文件中的固定下载地址。要为自动构建按语言配置首选源和备用源，请打开「网络与下载
+                        →
+                        依赖源」。映射只替换来源，保留路径和摘要。停用后停止访问该源。代理{{
                             limits.proxy ? "已启用" : "未配置"
                         }}。
                     </p>

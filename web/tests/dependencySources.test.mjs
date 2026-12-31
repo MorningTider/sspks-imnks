@@ -304,14 +304,17 @@ test("文件验证发送固定来源与代理标识，分开报告成功、校�
     };
     const { state, calls, render } = await mount(t, [
         {
-            ...sample,
-            ok: false,
-            result: "需要 Worker 认证",
-            status: null,
-            sha256: null,
-            bytes: 0,
+            id: "private",
+            report: {
+                ...sample,
+                ok: false,
+                result: "需要 Worker 认证",
+                status: null,
+                sha256: null,
+                bytes: 0,
+            },
         },
-        sample,
+        { id: "official", report: sample },
     ]);
     state.add();
     state.add();
@@ -321,7 +324,7 @@ test("文件验证发送固定来源与代理标识，分开报告成功、校�
         calls.map((c) => [c.url, c.body]),
         [
             [
-                path + "/verify",
+                path + "/verifications",
                 {
                     catalog: data.catalog,
                     ecosystem: "npm",
@@ -330,7 +333,7 @@ test("文件验证发送固定来源与代理标识，分开报告成功、校�
                 },
             ],
             [
-                path + "/verify",
+                path + "/verifications",
                 {
                     catalog: data.catalog,
                     ecosystem: "npm",
@@ -458,4 +461,43 @@ test("NuGet 文件与元数据共用主机时不混入另一个源的记录", as
         state.recent.value.map((item) => item.transfer.source),
         ["v3-cache", "@official"],
     );
+});
+
+test("慢文件验证只提交一次，停止等待和返回错误的任务标识都不会显示成功", async (t) => {
+    const { verifyDependencySource } = await vite.ssrLoadModule(
+        "/src/api/dependencySources.ts",
+    );
+    let posts = 0,
+        gets = 0;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-CSRF-TOKEN", token: "fixture" },
+            });
+        if (options.method === "POST") {
+            ++posts;
+            return Response.json({ data: { id: "composer", report: null } });
+        }
+        assert.equal(url, path + "/verifications/composer");
+        ++gets;
+        return Response.json({
+            data: { id: "different", report: { ok: true } },
+        });
+    });
+    const start = (signal) =>
+        verifyDependencySource(
+            data.catalog,
+            "composer",
+            { source: "@official", proxy: "corp" },
+            signal,
+        );
+    const stop = new AbortController();
+    const pending = start(stop.signal);
+    await setImmediate();
+    stop.abort();
+    await assert.rejects(pending, { name: "AbortError" });
+    assert.equal(gets, 0);
+    await assert.rejects(start(new AbortController().signal), /本次任务/);
+    assert.equal(gets, 1);
+    assert.equal(posts, 2);
 });

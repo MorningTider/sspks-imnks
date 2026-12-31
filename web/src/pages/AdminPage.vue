@@ -1,4 +1,10 @@
 <script setup>
+import AdminNavigation from "../components/AdminNavigation.vue";
+import {
+    menuGroups,
+    environmentPanel,
+    panelSection,
+} from "../utils/adminNavigation";
 import { automationSections } from "../utils/automationSections";
 import { computed, nextTick, ref, onMounted, defineAsyncComponent } from "vue";
 import { version as platformVersion } from "../../package.json";
@@ -39,9 +45,6 @@ defineProps({ terminalDeviceId: String });
 const sessionChecked = ref(false);
 const AdminReleasesPage = defineAsyncComponent(
     () => import("./AdminReleasesPage.vue"),
-);
-const AdminStoragePage = defineAsyncComponent(
-    () => import("./AdminStoragePage.vue"),
 );
 const AdminBuildEnvironmentsPage = defineAsyncComponent(
     () => import("./AdminBuildEnvironmentsPage.vue"),
@@ -130,98 +133,31 @@ const listTrace = ref(null);
 const loginNotice = ref("");
 const registrationAvailable = ref(false);
 const showRegistration = ref(false);
+const requestedSection = entryQuery.get("section");
 const section = ref(
-    approvalLink ? "assigned-approval" : workflowLink ? "workflow" : "packages",
+    approvalLink
+        ? "assigned-approval"
+        : workflowLink
+          ? "workflow"
+          : menuGroups.some((group) =>
+                  group.items.some((item) => item.id === requestedSection),
+              )
+            ? requestedSection
+            : "packages",
 );
+const buildPanel = computed(() => environmentPanel(section.value));
+function openBuildPanel(panel) {
+    showSection(panelSection(panel));
+}
+function openWorkerPanel(settings) {
+    showSection(settings ? "workers" : "worker-status");
+}
 const workflowEditor = ref(false);
 const workflowWorkspace = computed(
     () =>
         (section.value === "workflow" || !!listTrace.value) &&
         workflowEditor.value,
 );
-const menuGroups = [
-    {
-        title: "套件发布",
-        items: [
-            { id: "packages", label: "安装包列表" },
-            { id: "reviews", label: "发布审批" },
-            { id: "releases", label: "发布渠道" },
-            { id: "upload", label: "上传安装包" },
-            { id: "sources", label: "第三方套件源" },
-            { id: "signing", label: "套件签名" },
-            { id: "publishing", label: "校验与发布保护" },
-        ],
-    },
-    {
-        title: "构建与上游",
-        items: [
-            { id: "upstream", label: "上游资源" },
-            { id: "discovery", label: "定时检查与发现" },
-            { id: "workflow", label: "流水线编排" },
-            { id: "auto-acceptance", label: "自动验收" },
-            { id: "workflow-library", label: "模板市场与迁移" },
-            { id: "project-space", label: "项目空间" },
-            { id: "run-monitor", label: "运行监控" },
-            { id: "workflow-logs", label: "日志检索" },
-            { id: "approval-inbox", label: "待我审批" },
-            { id: "schedules", label: "调度任务" },
-            { id: "git-credentials", label: "Git 凭证" },
-        ],
-    },
-    {
-        title: "构建配置",
-        items: [
-            { id: "build-environments", label: "构建环境" },
-            { id: "resource-fetch", label: "源码与依赖获取" },
-            { id: "routes", label: "依赖镜像源" },
-            { id: "workers", label: "Worker 与队列" },
-            { id: "build-history", label: "构建任务记录" },
-        ],
-    },
-    {
-        title: "设备管理",
-        items: [
-            { id: "devices", label: "群晖服务器" },
-            { id: "acceptance", label: "验收任务" },
-        ],
-    },
-    {
-        title: "AI 配置",
-        items: [
-            { id: "ai", label: "模型服务" },
-            { id: "budgets", label: "计费与预算" },
-            { id: "ai-mcp", label: "MCP 服务" },
-            { id: "mcp-access", label: "MCP 接入令牌" },
-            { id: "ai-skills", label: "Skill" },
-        ],
-    },
-    {
-        title: "系统管理",
-        items: [
-            { id: "account", label: "账号设置" },
-            { id: "member-access", label: "成员授权" },
-            { id: "platform-monitor", label: "平台服务器监控" },
-            { id: "events", label: "平台事件" },
-            { id: "audit", label: "账号审计" },
-            { id: "notifications", label: "通知配置" },
-            { id: "storage", label: "资源与存储" },
-
-            { id: "monitoring", label: "告警与通知重试" },
-            { id: "retention", label: "保留与归档" },
-            { id: "network", label: "服务连接与代理" },
-            { id: "settings", label: "部署信息" },
-        ],
-    },
-];
-const settingsLinks = menuGroups
-    .flatMap((group) => group.items)
-    .filter(
-        ({ id }) =>
-            Object.hasOwn(automationSections, id) ||
-            ["resource-fetch", "build-environments", "build-history"].includes(
-                id,
-            ),
-    );
 const memberMenu = [
     { id: "project-space", label: "项目空间" },
     { id: "approval-inbox", label: "待我审批" },
@@ -247,7 +183,18 @@ const bindingDirty = ref(false);
 function recordBindingChanges(value) {
     bindingDirty.value = value;
 }
-function confirmLeaveBindings() {
+const dependencyDirty = ref(false);
+function recordDependencyChanges(value) {
+    dependencyDirty.value = value;
+}
+
+function confirmLeave() {
+    if (dependencyDirty.value)
+        return confirmAdmin({
+            title: "放弃依赖源的未保存修改？",
+            message: "离开后将丢失尚未保存的出口顺序、代理或检测时限。",
+            confirmLabel: "放弃修改并离开",
+        });
     return confirmAdmin({
         title: "放弃受信绑定的未保存修改？",
         message: "离开自动验收会丢失尚未保存的参数。已提交的修订保持不变。",
@@ -255,16 +202,21 @@ function confirmLeaveBindings() {
     });
 }
 async function chooseSection(id) {
-    if (section.value !== id && bindingDirty.value) {
-        if (!(await confirmLeaveBindings())) return;
-        bindingDirty.value = false;
+    // 构建面板间共享 KeepAlive 缓存，离开这一组入口时才会销毁草稿。
+    if (
+        section.value !== id &&
+        (bindingDirty.value || (dependencyDirty.value && !environmentPanel(id)))
+    ) {
+        if (!(await confirmLeave())) return;
+        bindingDirty.value = dependencyDirty.value = false;
     }
     showSection(id);
+    window.scrollTo(0, 0);
 }
 async function returnToCatalog(event) {
-    if (!bindingDirty.value) return;
+    if (!bindingDirty.value && !dependencyDirty.value) return;
     event.preventDefault();
-    if (await confirmLeaveBindings()) window.location.hash = "";
+    if (await confirmLeave()) window.location.hash = "";
 }
 
 function showSection(id) {
@@ -301,7 +253,7 @@ function onRegistered(registeredUsername) {
 }
 
 function resetSessionView(notice) {
-    bindingDirty.value = false;
+    bindingDirty.value = dependencyDirty.value = false;
     user.value = null;
     initialDraftId.value = "";
     password.value = "";
@@ -326,7 +278,11 @@ function onPasswordChanged() {
 }
 
 async function logout() {
-    if (bindingDirty.value && !(await confirmLeaveBindings())) return;
+    if (
+        (bindingDirty.value || dependencyDirty.value) &&
+        !(await confirmLeave())
+    )
+        return;
     return run(async () => {
         await logoutAccount();
         resetSessionView("已退出登录。");
@@ -486,33 +442,12 @@ onMounted(() =>
                     {{ menuVisible ? "收起菜单" : "展开菜单" }}
                 </button>
             </div>
-            <nav
+            <AdminNavigation
                 v-if="user?.administrator"
-                class="admin-nav"
-                aria-label="管理功能"
-            >
-                <details
-                    v-for="group in menuGroups"
-                    :key="group.title"
-                    :open="true"
-                >
-                    <summary>{{ group.title }}</summary>
-                    <div class="nav-children">
-                        <button
-                            v-for="item in group.items"
-                            :key="item.id"
-                            type="button"
-                            class="nav-item"
-                            :aria-current="
-                                section === item.id ? 'page' : undefined
-                            "
-                            @click="chooseSection(item.id)"
-                        >
-                            {{ item.label }}
-                        </button>
-                    </div>
-                </details>
-            </nav>
+                :section="section"
+                :menu-visible="menuVisible"
+                @select="chooseSection"
+            />
             <nav v-else-if="user" class="admin-nav" aria-label="账号功能">
                 <button
                     v-for="item in memberMenu"
@@ -659,35 +594,40 @@ onMounted(() =>
             <PlatformEventsPanel v-else-if="section === 'events'" />
             <PlatformSettingsPanel
                 v-else-if="section === 'settings'"
-                :links="settingsLinks"
-                @navigate="showSection"
+                @navigate="chooseSection"
             />
             <ResourceFetchSettingsPanel
                 v-else-if="section === 'resource-fetch'"
                 :initial-project-id="initialProjectId"
             />
+            <AdminBuildEnvironmentsPage
+                v-else-if="buildPanel"
+                :panel="buildPanel"
+                @change="openBuildPanel"
+                @navigate="chooseSection"
+                @dependency-dirty="recordDependencyChanges"
+            />
+            <section
+                class="card"
+                v-else-if="section === 'workers' || section === 'worker-status'"
+            >
+                <BuildEnvironmentStatus
+                    management
+                    :settings="section === 'workers'"
+                    @settings="openWorkerPanel"
+                >
+                    <template #queue="{ refresh }">
+                        <AutomationSettingsPanel
+                            section="workers"
+                            @saved="refresh"
+                        />
+                    </template>
+                </BuildEnvironmentStatus>
+            </section>
             <template v-else-if="Object.hasOwn(automationSections, section)">
-                <section class="card" v-if="section === 'workers'">
-                    <BuildEnvironmentStatus management>
-                        <template #queue="{ refresh }">
-                            <AutomationSettingsPanel
-                                section="workers"
-                                @saved="refresh"
-                            />
-                        </template>
-                    </BuildEnvironmentStatus>
-                </section>
-                <AutomationSettingsPanel
-                    v-else
-                    :key="section"
-                    :section="section"
-                />
+                <AutomationSettingsPanel :key="section" :section="section" />
                 <DraftRetentionPanel v-if="section === 'retention'" />
             </template>
-            <AdminBuildEnvironmentsPage
-                @navigate="showSection"
-                v-else-if="section === 'build-environments'"
-            />
             <WorkflowNotificationSettings
                 v-else-if="section === 'notifications'"
             />
@@ -695,7 +635,6 @@ onMounted(() =>
             <AdminPlatformMonitorPage
                 v-else-if="section === 'platform-monitor'"
             />
-            <AdminStoragePage v-else-if="section === 'storage'" />
             <AdminSigningPage v-else-if="section === 'signing'" />
             <ExternalCatalogPanel v-else-if="section === 'sources'" />
             <AiProviderSettings v-else-if="section === 'ai'" />

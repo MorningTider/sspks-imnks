@@ -70,7 +70,7 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 
 ## 下载、缓存与失败处理
 
-- 宿主机仅从 Git 固定树读取普通文件。默认来源限于 `registry.npmjs.org`、`files.pythonhosted.org`、`pypi.org`、`repo.maven.apache.org`、`maven-central.storage-download.googleapis.com`、`proxy.golang.org` 和 `static.crates.io` 的固定 HTTPS 路径。NuGet 使用 `api.nuget.org`。Composer PHAR 使用 `getcomposer.org`。公开 GitHub 发行物限于 `api.github.com` 的固定提交文件树和 `codeload.github.com` 的 ZIP 路径。不跟随跳转，不读取项目提供的代理、凭证或自定义仓库配置。可在「构建环境 → 依赖源」[按生态设置可信镜像、代理和故障切换](dependency-sources.md)。相关包名、版本和文件路径会发送至所选仓库。含私有坐标的项目应只配置可信内网出口，或使用离线归档。
+- 宿主机仅从 Git 固定树读取普通文件。默认来源限于 `registry.npmjs.org`、`files.pythonhosted.org`、`pypi.org`、`repo.maven.apache.org`、`maven-central.storage-download.googleapis.com`、`proxy.golang.org` 和 `static.crates.io` 的固定 HTTPS 路径。NuGet 使用 `api.nuget.org`。Composer PHAR 使用 `getcomposer.org`。公开 GitHub 发行物限于 `api.github.com` 的固定提交文件树和 `codeload.github.com` 的 ZIP 路径。不跟随跳转，不读取项目提供的代理、凭证或自定义仓库配置。可在「网络与下载 → 依赖源」[按生态设置可信镜像、代理和故障切换](dependency-sources.md)。相关包名、版本和文件路径会发送至所选仓库。含私有坐标的项目应只配置可信内网出口，或使用离线归档。
 - 默认直连。管理员可在 Worker 进程环境设置 `SPK_TOOLCHAIN_HTTPS_PROXY=http://proxy.example:7890`。仅允许无认证的 HTTP CONNECT 代理，不得附带用户信息、路径或查询参数。隧道目标固定为已准入的 HTTPS 仓库及其授权端口，默认 443，Worker 仍校验原站证书。该地址不会传入构建容器。连接仅在当前依赖准备步骤内复用。
 - 项目缓存键包含项目范围、目标架构、工具、依赖源策略和内容摘要。缺少项目范围时按固定源码树隔离。命中后仍会复核摘要。元数据及双源核验可能仍需 HTTPS 请求。镜像和包管理器自身的固定制品独立处理。
 - Worker 私有缓存位于工作状态目录下的 `auto-dependencies`。按最近命中时间裁剪至 2 GiB、最多 60000 个文件。单个锁文件或元数据响应最多 12 MiB，npm 元数据解压后单份最多 32 MiB，累计最多 4 GiB，单个制品最多 128 MiB。单次准备最多 4096 个依赖文件，预算 1 GiB，计入镜像核对数据、元数据和解压内容。任务还受磁盘预留空间、步骤时限和租约取消约束。

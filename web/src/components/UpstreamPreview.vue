@@ -96,7 +96,8 @@ const quickArchitecture = ref<SourceArchitecture>("auto");
 const setupArchitecture = ref<SourceArchitecture>("auto");
 const sourceTrigger = ref<"LATEST_TAG" | "BRANCH" | "RELEASE">("LATEST_TAG");
 const tagFilter = ref("");
-const branchFilter = ref("main");
+const branchFilter = ref("");
+const quickFallback = ref("");
 const checkMinute = ref(0);
 
 const forgePath = "/api/admin/upstream/forges";
@@ -261,11 +262,10 @@ async function connectRepository() {
         if (source === "BRANCH" && !refName)
             throw new Error("请指定要构建的分支。");
         const releaseTagPrefix = source === "RELEASE" ? prefix : "";
-        async function probe(kind: string, branch = "") {
+        async function probe(kind: string) {
             const params = new URLSearchParams({
                 repository: repo,
                 source: kind,
-                fallbackBranch: branch,
             });
             if (refName) params.set("ref", refName);
             if (releaseTagPrefix)
@@ -293,17 +293,22 @@ async function connectRepository() {
             source = "LATEST_TAG";
             if (!tag?.commitSha) {
                 let latest = await probe("DEFAULT_BRANCH");
-                // 旧 Git 服务可能没有返回 HEAD 对应的分支名。
-                if (!latest?.commitSha)
-                    latest = await probe("FALLBACK", "main");
-                if (!latest?.commitSha)
-                    latest = await probe("FALLBACK", "master");
-                if (!latest?.commitSha || !latest.ref)
-                    throw new Error(
-                        "未找到可构建的发行版、稳定标签或默认分支。请手动指定分支。",
-                    );
+                if (!latest?.commitSha || !latest.ref) {
+                    refName = quickFallback.value.trim();
+                    if (!refName)
+                        throw new Error(
+                            "未发现发行版、稳定标签或远端默认分支。请填写备用分支后重新接入。",
+                        );
+                    latest = await probe("BRANCH");
+                    if (!latest?.commitSha || latest.ref !== refName)
+                        throw new Error(
+                            "未能确认备用分支，请核对分支名和访问权限。",
+                        );
+                }
+                if (latest.source !== "BRANCH")
+                    throw new Error("未能确认分支来源，请重新预览。");
                 source = latest.source;
-                if (source === "BRANCH") refName = latest.ref;
+                refName = latest.ref;
             }
         }
         const project = await request<Project>(path, {
@@ -333,7 +338,8 @@ async function connectRepository() {
         quickUrl.value = "";
         quickArchitecture.value = "auto";
         tagFilter.value = "";
-        branchFilter.value = "main";
+        branchFilter.value = "";
+        quickFallback.value = "";
         await loadProjectPage();
     } catch (e) {
         projectNotice.value = e instanceof Error ? e.message : "接入失败";
@@ -1130,6 +1136,14 @@ onMounted(loadCredentials);
                     <option value="BRANCH">指定分支</option>
                 </select>
             </label>
+            <label v-if="quickMode === 'auto'"
+                >备用分支（可选）
+                <input
+                    v-model.trim="quickFallback"
+                    :disabled="quickBusy"
+                    placeholder="无默认分支时使用"
+                />
+            </label>
             <template v-if="quickMode !== 'auto'">
                 <label
                     v-if="quickMode === 'source' && sourceTrigger === 'BRANCH'"
@@ -1185,9 +1199,7 @@ onMounted(loadCredentials);
                 <summary>自动接入会做什么？</summary>
                 <p>
                     平台依次查找正式
-                    Release、稳定标签和远端默认分支。若服务未返回默认分支，再尝试
-                    main 和
-                    master。根据源码和目标架构匹配构建工具、依赖和流水线。遇到成品
+                    Release、稳定标签和远端默认分支。若均无结果，仅尝试你填写的备用分支。根据源码和目标架构匹配构建工具、依赖和流水线。遇到成品
                     SPK、自定义脚本或多种可选方案时，先核对再启用。
                 </p>
                 <p>
@@ -1859,6 +1871,9 @@ onMounted(loadCredentials);
     align-items: end;
     gap: 14px;
 }
+.git-fields[data-mode="auto"] {
+    grid-template-columns: 10rem minmax(0, 1fr) 12rem 11rem max-content;
+}
 .git-fields[data-mode="release"] {
     grid-template-columns: 14rem minmax(0, 1fr) 9rem 9rem max-content;
 }
@@ -1944,9 +1959,11 @@ onMounted(loadCredentials);
 }
 @container (max-width: 56rem) {
     .git-fields,
+    .git-fields[data-mode="auto"],
     .git-fields[data-mode="release"] {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .git-fields[data-mode="auto"] .list-keyword,
     .git-fields[data-mode="source"] label:first-child,
     .git-fields[data-mode="release"] label:first-child {
         grid-column: 1 / -1;
@@ -1954,6 +1971,7 @@ onMounted(loadCredentials);
 }
 @container (max-width: 32rem) {
     .git-fields,
+    .git-fields[data-mode="auto"],
     .git-fields[data-mode="release"] {
         grid-template-columns: minmax(0, 1fr);
     }

@@ -32,6 +32,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class NetworkRoutes {
 
+    // 同步连接检测的重试预算，给反向代理的 120 秒读超时预留余量。
+    private static final long RETRY_BUDGET_MILLIS = TimeUnit.SECONDS.toMillis(100);
+
     @Resource
     private DeploymentProxies proxies;
 
@@ -206,7 +209,7 @@ public class NetworkRoutes {
     /** 真实 HTTPS 检测，只对瞬时失败重试一次。Docker 401 只代表服务可达。 */
     public Check probe(Test test) {
         String digest = proxies.digest();
-        Check result = probe(test, target(test), null);
+        Check result = probe(test, target(test), null, 3000);
         if (!Objects.equals(digest, proxies.digest())) throw new BuildException(BuildErrorCode.TOOLCHAIN_ROUTE_CHANGED);
         checks.put(test.kind(), new ProbeResult(digest, result));
         return result;
@@ -220,47 +223,42 @@ public class NetworkRoutes {
      * @return 已批准的网络出口
      */
     Proxy dependencyProbeProxy(boolean metadata, String id) {
+        return route(dependencyTest(metadata, id));
+    }
+
+    private Test dependencyTest(boolean metadata, String id) {
         String selection = id;
         if ("@inherit".equals(id)) {
             selection = metadata
                 ? settings.automation().services().toolchainProxy()
                 : settings.automation().services().dependencyProxy();
         }
-        return route(new Test(metadata ? Kind.toolchain : Kind.dependency, selection));
+        return new Test(metadata ? Kind.toolchain : Kind.dependency, selection);
     }
 
     /**
-     * 测试服务端从部署目录选出的依赖仓库，不使用 Worker 凭据，也不覆盖通用出口检测。
+     * 连接检测与文件验证选择相同的代理，保留其他网络诊断的独立时限。
      *
      * @param endpoint 已登记的仓库基址
      * @param proxyId 已登记的代理、直连或继承策略
+     * @param metadata 是否为平台工具元数据
+     * @param connectSeconds 每次建连或等候响应头的时限
      * @return 平台侧本次连接结果
      */
-    public Check probeDependency(URI endpoint, String proxyId) {
-        String selection = "@inherit".equals(proxyId)
-            ? settings.automation().services().dependencyProxy()
-            : proxyId;
-        return probe(new Test(Kind.dependency, selection),
+    public Check probeDependency(URI endpoint,
+        String proxyId,
+        boolean metadata,
+        int connectSeconds) {
+        return probe(dependencyTest(metadata, proxyId),
             new Target(endpoint.getRawAuthority()),
-            endpoint);
+            endpoint,
+            connectSeconds * 1000);
     }
 
-    /**
-     * 按工具目录的代理策略检测元数据服务，不改变镜像站选择。
-     * @param endpoint 经过目录校验的服务地址
-     * @param proxyId 授权出口或继承标识
-     * @return 连接结果
-     */
-    public Check probeMetadata(URI endpoint, String proxyId) {
-        String selection = "@inherit".equals(proxyId)
-            ? settings.automation().services().toolchainProxy()
-            : proxyId;
-        return probe(new Test(Kind.toolchain, selection),
-            new Target(endpoint.getRawAuthority()),
-            endpoint);
-    }
-
-    private Check probe(Test test, Target target, URI endpoint) {
+    private Check probe(Test test,
+        Target target,
+        URI endpoint,
+        int timeoutMillis) {
         long started = System.nanoTime();
         String host = target.host();
         Proxy proxy = route(test);
@@ -281,10 +279,18 @@ public class NetworkRoutes {
                     ? URI.create("https://" + host + path)
                     : endpoint;
             while (attempts < 2) {
+                // 连接和读取分别计时。长时限的重试需要给页面与代理预留响应时间。
+                if (attempts > 0 &&
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) +
+                        2L * timeoutMillis >
+                        RETRY_BUDGET_MILLIS) break;
                 attempts++;
                 status = null;
                 try {
-                    status = connect(uri, proxy, target.managed());
+                    status = connect(uri,
+                        proxy,
+                        target.managed(),
+                        timeoutMillis);
                     if (status >= 200 && status < 300) result = "可达";
                     else if (status == 401 || status == 403 || status == 407) result = "可达，需核对授权";
                     else if (status == 429) result = "请求受限，请稍后重试";
@@ -314,15 +320,18 @@ public class NetworkRoutes {
             Instant.now());
     }
 
-    int connect(URI uri, Proxy proxy, boolean managed) throws IOException {
+    int connect(URI uri,
+        Proxy proxy,
+        boolean managed,
+        int timeoutMillis) throws IOException {
         HttpsURLConnection connection = managed
             ? PublicMirrorSockets.openToolchain(uri, proxy)
             : (HttpsURLConnection) (proxy == null
                   ? uri.toURL().openConnection()
                   : uri.toURL().openConnection(proxy));
         try {
-            connection.setConnectTimeout(3000);
-            connection.setReadTimeout(3000);
+            connection.setConnectTimeout(timeoutMillis);
+            connection.setReadTimeout(timeoutMillis);
             connection.setInstanceFollowRedirects(false);
             connection.setUseCaches(false);
             connection.setRequestProperty("Accept", "application/json");

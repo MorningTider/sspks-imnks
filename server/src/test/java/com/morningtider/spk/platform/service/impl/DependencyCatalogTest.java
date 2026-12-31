@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -146,7 +147,34 @@ class DependencyCatalogTest {
     @WithMockUser(roles = "USER")
     void requiresAdministrator() throws Exception {
         mvc.perform(get(CATALOG)).andExpect(status().isForbidden());
+        mvc.perform(get(API + "/timeouts/composer")).andExpect(status().isForbidden());
+        mvc.perform(get(API + "/verifications/other")).andExpect(status().isForbidden());
         save(json.createObjectNode()).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void staleJobCannotBeReadAsAPassingCheckForANewCatalog() throws Exception {
+        ObjectNode before = current();
+        ObjectNode request = json
+            .createObjectNode()
+            .put("catalog", before.path("catalog").asText())
+            .put("ecosystem", "npm")
+            .put("source", "team")
+            .put("proxy", "@direct");
+        String api = API + "/verifications";
+        byte[] response = mvc
+            .perform(post(api)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsBytes(request)))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        String id = json.readTree(response).at("/data/id").asText();
+        mvc.perform(get(api + "/" + id)).andExpect(status().isOk());
+        save(before).andExpect(status().isOk());
+        mvc.perform(get(api + "/" + id)).andExpect(status().isConflict());
     }
 
     @Test

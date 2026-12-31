@@ -309,7 +309,19 @@ test("管理页清空全部实例后仍保留管理入口，刷新失败标记�
             return Response.json({ data: { executor: "HTTP_WORKER" } });
         return Response.json({ data: [] });
     });
-    const panel = await mount("BuildEnvironmentStatus", { management: true });
+    const settingsPage = await mount("BuildEnvironmentStatus", {
+        management: true,
+        settings: true,
+    });
+    assert.equal(settingsPage.state.showQueue.value, false);
+    await settingsPage.state.refresh();
+    assert.match(await settingsPage.render(), /常驻实例数.*最大实例数/s);
+
+    const changes = [];
+    const panel = await mount("BuildEnvironmentStatus", {
+        management: true,
+        onSettings: (active) => changes.push(active),
+    });
     await panel.state.refresh();
     const page = await panel.render();
     assert.match(page, /当前没有 Worker 执行进程/);
@@ -320,6 +332,7 @@ test("管理页清空全部实例后仍保留管理入口，刷新失败标记�
     assert.match(settings, /常驻实例数.*最大实例数/s);
     assert.doesNotMatch(settings, /当前没有 Worker 执行进程|资源趋势/);
     panel.state.selectView("nodes");
+    assert.deepEqual(changes, [true, false]);
     assert.doesNotMatch(page, /暂无 Worker 上报|尚未收到预检报告/);
     const compact = await mount("BuildEnvironmentStatus", {
         management: false,

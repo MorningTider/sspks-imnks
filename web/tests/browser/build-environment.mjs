@@ -55,7 +55,7 @@ async function exercise(page, touch) {
     await page.setContent(`<!doctype html>
         <meta name="viewport" content="width=device-width,initial-scale=1">
         <div id="app"><div class="admin-shell" style="display:block">
-        <main><div v-show="!network"><page @navigate="navigate"></page></div>
+        <main><div v-show="!network"><page :panel="panel" @change="panel=$event" @navigate="navigate"></page></div>
         <form v-if="network" @submit.prevent="unexpectedSubmit">
         <fields v-model="services" section="network"></fields>
         <button type="button" @click="network=false">返回镜像缓存</button>
@@ -417,8 +417,9 @@ async function exercise(page, touch) {
             }
             throw new Error("unexpected request: " + url);
         };
-        Vue.createApp({
+        window.screenApp = Vue.createApp({
             data: () => ({
+                panel: "catalog",
                 network: false,
                 services: {
                     httpSeconds: 20,
@@ -446,6 +447,10 @@ async function exercise(page, touch) {
     });
     const click = (el) => (touch ? el.tap() : el.click());
     const button = (name) => page.getByRole("button", { name, exact: true });
+    const switchPanel = (id) =>
+        page.evaluate((panel) => {
+            window.screenApp.panel = panel;
+        }, id);
     const fits = async () =>
         assert.deepEqual(
             await page.evaluate(() =>
@@ -483,7 +488,7 @@ async function exercise(page, touch) {
     }
     assert.equal(await status.inputValue(), "WORKFLOW_DELETED");
     assert.equal(await page.getByText("准备工具", { exact: true }).count(), 0);
-    await click(button("Docker 资源"));
+    await switchPanel("docker");
     await click(page.locator("summary").filter({ hasText: "引用 1" }));
     await fits();
     await click(page.getByRole("button", { name: /查看长项目名.*的容器明细/ }));
@@ -646,7 +651,7 @@ async function exercise(page, touch) {
         "authorize",
     ]);
     // 从空预设开始，跨分区返回时重新读取选项，保存后直接预选新工具。
-    await click(button("语言与工具规则"));
+    await switchPanel("languageRules");
     await click(button("新增编译工具"));
     const rule = page.getByRole("dialog");
     await click(rule.getByRole("button", { name: "前往环境预设" }));
@@ -663,7 +668,7 @@ async function exercise(page, touch) {
     await page.getByRole("textbox", { name: /工具版本/ }).fill("zig=0.13.0");
     await click(button("保存预设"));
     await page.getByText(/预设已保存/).waitFor();
-    await click(button("语言与工具规则"));
+    await switchPanel("languageRules");
     await click(button("新增编译工具"));
     await rule.getByRole("textbox", { name: "工具可执行文件" }).fill("zig");
     await rule
@@ -681,7 +686,7 @@ async function exercise(page, touch) {
     );
     await page.getByRole("textbox", { name: "zig 版本要求" }).waitFor();
     await fits();
-    await click(button("镜像缓存"));
+    await switchPanel("images");
     await page.getByRole("heading", { name: "手动预热镜像" }).waitFor();
     await click(
         page.locator("summary").filter({ hasText: "在哪里配置镜像仓库？" }),
@@ -808,7 +813,7 @@ async function exercise(page, touch) {
         await page.evaluate(() => document.activeElement.textContent.trim()),
         "镜像站管理",
     );
-    await click(button("镜像缓存"));
+    await switchPanel("images");
     await click(page.locator("summary").filter({ hasText: "自动故障切换" }));
     await page
         .getByText("primary.example → backup.example", { exact: true })

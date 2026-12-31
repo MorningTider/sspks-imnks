@@ -4,6 +4,7 @@ import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.DependencyCatalog;
 import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
 import com.morningtider.spk.platform.dto.DependencySources;
+import com.morningtider.spk.platform.dto.DependencyTimeout;
 import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
 import java.net.Proxy;
 import java.util.List;
@@ -12,6 +13,26 @@ import java.util.List;
  * 管理自动构建的依赖下载源。
  */
 public interface DependencySourcesService {
+    /**
+     * 获取本生态的连接检测和文件验证时间。
+     *
+     * @param ecosystem 生态标识
+     * @return 生效值，无覆盖时为默认值
+     */
+    DependencyTimeout timeout(String ecosystem);
+
+    /**
+     * 仅修改当前生态的手动检测设置。
+     *
+     * @param ecosystem 生态标识
+     * @param input 时限及原修订
+     * @param actor 管理员
+     * @return 更新后的修订及生效值
+     */
+    DependencyTimeout saveTimeout(String ecosystem,
+        DependencyTimeout input,
+        String actor);
+
     /**
      * 查询有序策略及部署允许的选项。
      *

@@ -1,6 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.morningtider.spk.platform.mapper.DependencySourcesMapper">
+    <select id="timeout" resultType="com.morningtider.spk.platform.mapper.DependencySourcesMapper$TimeoutRow">
+        SELECT revision,connect_seconds AS connectSeconds,file_seconds AS fileSeconds
+        FROM spk_dependency_timeouts WHERE ecosystem = #{ecosystem}
+    </select>
+    <insert id="saveTimeout">
+        INSERT INTO spk_dependency_timeouts(ecosystem,revision,connect_seconds,file_seconds,actor,updated_at)
+        SELECT #{ecosystem},#{revision}+1,#{connect},#{file},#{actor},#{time}
+        WHERE #{revision}=0 OR EXISTS (
+            SELECT 1 FROM spk_dependency_timeouts WHERE ecosystem=#{ecosystem} AND revision=#{revision}
+        )
+        ON CONFLICT(ecosystem) DO UPDATE SET revision=excluded.revision,
+            connect_seconds=excluded.connect_seconds,file_seconds=excluded.file_seconds,
+            actor=excluded.actor,updated_at=excluded.updated_at
+        WHERE spk_dependency_timeouts.revision=#{revision}
+    </insert>
     <select id="current" resultType="com.morningtider.spk.platform.entity.DependencySourcesDo">
         SELECT s.revision, s.catalog, s.groups_json AS groupsJson, d.revision AS catalogRevision,
             d.digest AS catalogDigest, d.content AS catalogContent

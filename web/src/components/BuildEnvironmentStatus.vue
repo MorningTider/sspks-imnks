@@ -52,12 +52,14 @@ const props = withDefaults(
     defineProps<{
         active?: boolean;
         management?: boolean;
+        settings?: boolean;
         refreshSeconds?: number;
     }>(),
     {
         active: true,
     },
 );
+const loaded = ref(false);
 const workers = ref<WorkerStatus[]>([]);
 const pools = ref<WorkerPool[]>([]);
 const poolFailed = ref(false);
@@ -75,7 +77,15 @@ const views = [
     },
 ] as const;
 type View = (typeof views)[number]["id"];
-const view = ref<View>("nodes");
+const emit = defineEmits<{ settings: [editing: boolean] }>();
+const view = ref<View>(props.settings ? "settings" : "nodes");
+watch(
+    () => props.settings,
+    (settings) => {
+        if (settings) view.value = "settings";
+        else if (view.value === "settings") view.value = "nodes";
+    },
+);
 const processView = ref(false);
 const showProcesses = computed(
     () =>
@@ -90,12 +100,16 @@ const activePool = computed(
         pools.value[0],
 );
 const showQueue = computed(
-    () => view.value === "settings" && (queue.value || !pools.value.length),
+    () =>
+        view.value === "settings" &&
+        (queue.value || (loaded.value && !pools.value.length)),
 );
 watch(showQueue, (visible) => {
     if (visible) queueVisited.value = true;
 });
 function selectView(next: View) {
+    if ((next === "settings") !== (view.value === "settings"))
+        emit("settings", next === "settings");
     view.value = next;
 }
 function openOverview() {
@@ -138,7 +152,6 @@ const environment = ref<BuildEnvironment>();
 const errors = ref<string[]>([]);
 const workerFailed = ref(false);
 const pending = ref(false);
-const loaded = ref(false);
 const interval = useRefreshInterval("workers");
 const lastRefresh = ref<number>();
 let clock: number;

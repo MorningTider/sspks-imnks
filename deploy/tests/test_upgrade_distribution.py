@@ -25,6 +25,11 @@ class UpgradeDistributionTest(unittest.TestCase):
         self.source = self.root / "source"
         for name in ("worker", "deploy", "server/src/main/resources"):
             shutil.copytree(ROOT / name, self.source / name, ignore=shutil.ignore_patterns("__pycache__"))
+        # The pre-packaging check compares the two project policy lists with Worker probes.
+        for name in ("web/src/components/ProjectEnvironmentPolicy.vue",
+                     "server/src/main/java/com/morningtider/spk/build/service/impl/BuildEnvironmentServiceImpl.java"):
+            (self.source / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, self.source / name)
         web = self.source / "web/dist"
         web.mkdir(parents=True)
         (web / "assets").mkdir()
@@ -153,6 +158,14 @@ curl() {
         with self.assertRaises(subprocess.CalledProcessError) as failure:
             self.stage("stage-macos.sh", stderr=subprocess.PIPE)
         self.assertIn("sspks/build/example.py", failure.exception.stderr.decode())
+        self.assertFalse((self.root / "release/SHA256SUMS").exists())
+
+    def test_release_builder_rejects_unsupported_tool_in_project_policy(self):
+        policy = self.source / "web/src/components/ProjectEnvironmentPolicy.vue"
+        policy.write_text(policy.read_text().replace("bash buildx", "bash buildx unsupported_probe"))
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.stage("stage-macos.sh", stderr=subprocess.PIPE)
+        self.assertIn("unsupported_probe", failure.exception.stderr.decode())
         self.assertFalse((self.root / "release/SHA256SUMS").exists())
 
     def test_systemd_rejects_repo_and_project_branches_in_nested_deployment_tools(self):

@@ -1,5 +1,7 @@
 package com.morningtider.spk.platform.component;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
@@ -15,7 +17,35 @@ record DependencySamples(String path, String expected) {
         "8e8829ec2b97fcb05158236984bc252bef902e7b8ff65555a1eeda4ec13fb82b";
     private static final String COMMIT =
         "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = new ObjectMapper()
+        .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final String NUGET_OFFICIAL = "https://api.nuget.org";
+    private static final String NUGET_FILE =
+        "/v3-flatcontainer/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg";
+    private static final String NUGET_CATALOG =
+        "/v3/catalog0/data/2023.03.08.07.46.17/newtonsoft.json.13.0.3.json";
+
+    // 仅比较已知路径，绝不将注册记录中的任意 URL 传给 HTTP 客户端。
+    static String nugetEntry(byte[] bytes, String base) {
+        try {
+            JsonNode entry = JSON.readTree(bytes);
+            String catalog = entry.path("catalogEntry").asText();
+            String file = entry.path("packageContent").asText();
+            if ((catalog.equals(NUGET_OFFICIAL + NUGET_CATALOG) ||
+                    catalog.equals(base + NUGET_CATALOG)) &&
+                (file.equals(NUGET_OFFICIAL + NUGET_FILE) ||
+                    file.equals(base + NUGET_FILE))) return catalog;
+        } catch (IOException invalid) {
+            return null;
+        }
+        return null;
+    }
+
+    static DependencySamples nugetRegistration() {
+        return new DependencySamples("/v3/registration5-gz-semver2/newtonsoft.json/13.0.3.json",
+            null);
+    }
 
     static DependencySamples select(String ecosystem) {
         return switch (ecosystem) {
@@ -32,8 +62,7 @@ record DependencySamples(String path, String expected) {
                 "49f1f14873335454500d59611f1cf4a4b0f786f9ac11f4312a78e4cf2566695b");
             case "nuget-files" -> new DependencySamples("/newtonsoft.json/13.0.3/newtonsoft.json.13.0.3.nupkg",
                 "872fc189e638ab1056555b03aaa38f68bcb54286e221aa646eb1129babf63c77");
-            case "nuget" -> new DependencySamples("/v3/catalog0/data/2023.03.08.07.46.17/newtonsoft.json.13.0.3.json",
-                null);
+            case "nuget" -> new DependencySamples(NUGET_CATALOG, null);
             case "composer" -> new DependencySamples("/download/2.8.9/composer.phar",
                 PHAR);
             case "github-tree" -> new DependencySamples("/repos/octocat/Hello-World/git/trees/" +
@@ -52,7 +81,10 @@ record DependencySamples(String path, String expected) {
         };
     }
 
-    boolean matches(String ecosystem, byte[] bytes, String digest) {
+    boolean matches(String ecosystem,
+        byte[] bytes,
+        String digest,
+        String nugetEntry) {
         if (expected != null) return expected.equals(digest);
         if ("tool-composer".equals(ecosystem)) return new String(bytes,
             StandardCharsets.US_ASCII)
@@ -66,7 +98,11 @@ record DependencySamples(String path, String expected) {
                     "2297e9591307d9c61e557efe737bcf4d7c13a30f1f860732f684a204fee24dca");
                 case "tool-npm" -> "sha512-prL3kGtyG7o9Z9Sv8IPfBNrWTDmXB4Qbes8A9rEzt6wkJV8mUvoirjU0Mp3GGAU06Y0XQyA3/2/RQFVuK7MTfg==".equals(data.at("/versions/1.22.22/dist/integrity").asText());
                 case "tool-packagist" -> hasComposer(data.at("/packages/composer~1composer"));
-                case "nuget" -> "Newtonsoft.Json".equalsIgnoreCase(data.path("id").asText()) &&
+                case "nuget" -> nugetEntry != null &&
+                    nugetEntry.equals(data.path("@id").asText()) &&
+                    data.path("packageSize").isIntegralNumber() &&
+                    "2441966".equals(data.path("packageSize").asText()) &&
+                    "Newtonsoft.Json".equalsIgnoreCase(data.path("id").asText()) &&
                     "13.0.3".equals(data.path("version").asText()) &&
                     "SHA512".equalsIgnoreCase(data.path("packageHashAlgorithm").asText()) &&
                     "mbJSvHfRxfX3tR/U6n1WU+mWHXswYc+SB/hkOpx8yZZe68hNZGfymJu0cjsaJEkVzCMqePiU6LdIyogqfIn7kg==".equals(data.path("packageHash").asText());

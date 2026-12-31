@@ -203,7 +203,7 @@ sequenceDiagram
 
 ### 工具目录与拉取权限
 
-管理员在「构建配置 → 构建环境 → 工具目录 → 配置版本目录」新增镜像站。平台保存候选地址，核验通过并启用后，后续目录查询才会向该站点请求版本和镜像摘要。登记与切换均无需重启。现有部署通过 `SPK_TOOLCHAIN_MIRRORS` 提供的站点仍可选择，工作台不能覆盖部署端维护的地址。
+管理员在「构建资源 → 工具目录 → 配置版本目录」新增镜像站。平台保存候选地址，核验通过并启用后，后续目录查询才会向该站点请求版本和镜像摘要。登记与切换均无需重启。现有部署通过 `SPK_TOOLCHAIN_MIRRORS` 提供的站点仍可选择，工作台不能覆盖部署端维护的地址。
 
 [平台目录查询](../../server/src/main/java/com/morningtider/spk/build/toolchain/RegistryIndex.java)使用模板对应的仓库和目标架构，工作台新增的站点只允许公网 HTTPS 直连。[Worker 租约](../../server/src/main/java/com/morningtider/spk/build/component/WorkerRoutePolicy.java)只传递本次任务需要的出口标识。平台登记的地址不会进入 Worker 拉取授权。若版本预览成功而下载失败，应检查目标 Worker 的部署授权、Docker 配置和固定摘要。详见[目录登记与核验](../operations/network.md#二核验并切换版本目录)。
 

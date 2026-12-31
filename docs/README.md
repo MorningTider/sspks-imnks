@@ -42,32 +42,37 @@
 
 ## 按工作台菜单查找
 
+侧栏分成「工作台」和「设置」。在工作台处理项目、构建资源、监控、验收和发布。在设置里维护网络、构建、发布、通知、AI 和账号。可在顶部输入关键词查找入口，只有一个匹配项时按回车即可打开。管理员可以用 `/?section=dependencySources#admin` 直达依赖源，成员仍按现有授权访问。
+
 | 菜单组 | 工作台入口 | 使用说明 |
 | --- | --- | --- |
 | 套件发布 | 安装包列表、发布审批、上传安装包 | [保留流水线限制并上传新草稿](platform/source-policy.md#保留流水线限制并上传新草稿) · [发布状态、验收、回退和保留策略](platform/publishing.md) |
 | 套件发布 | 发布渠道 | [按设备或组分配渠道与回退](platform/release-channels.md) |
 | 套件发布 | 安装包来源策略、版本详情 | [来源与白名单](platform/source-policy.md) · [逐包审核可信导入](platform/trusted-import.md) · [比较两个 SPK](platform/artifact-diff.md) |
-| 构建与上游 | 多架构组包、运行依赖 | [多架构统一发布](platform/multi-architecture.md) · [发布前依赖检查](platform/dependency-availability.md) · [测试机安装计划和回退](verification/test-plan.md) |
-| 设备管理 | 验收任务 | [流水线实机验收和审批](verification/acceptance-workflow.md) · [隔离测试机执行器](verification/nas-execution.md) · [菜单可见性](verification/menu-verification.md) |
-| 设备管理 | 群晖服务器 → 服务器详情 | [设备连接与同步](verification/device-connection.md) · [Agent 一键配置与手动配对](verification/device-agent.md) · [检查和升级采集脚本](verification/device-agent.md#更新监控采集脚本) · [套件清单、预检和命令行](verification/device-preflight.md) |
-| 构建与上游 | 生成正式 SPK | [生命周期、健康检查与失败恢复](verification/lifecycle.md) · [迁移已有组包修订](verification/lifecycle-migration.md) · [声明式数据库升级验收](verification/schema-verification.md) · [四个项目的升级风险](verification/upgrade-risk-review.md) |
+| 项目与流水线 | 多架构组包、运行依赖 | [多架构统一发布](platform/multi-architecture.md) · [发布前依赖检查](platform/dependency-availability.md) · [测试机安装计划和回退](verification/test-plan.md) |
+| 设备与验收 | 验收任务 | [流水线实机验收和审批](verification/acceptance-workflow.md) · [隔离测试机执行器](verification/nas-execution.md) · [菜单可见性](verification/menu-verification.md) |
+| 设备与验收 | 群晖服务器 → 服务器详情 | [设备连接与同步](verification/device-connection.md) · [Agent 一键配置与手动配对](verification/device-agent.md) · [检查和升级采集脚本](verification/device-agent.md#更新监控采集脚本) · [套件清单、预检和命令行](verification/device-preflight.md) |
+| 项目与流水线 | 生成正式 SPK | [生命周期、健康检查与失败恢复](verification/lifecycle.md) · [迁移已有组包修订](verification/lifecycle-migration.md) · [声明式数据库升级验收](verification/schema-verification.md) · [四个项目的升级风险](verification/upgrade-risk-review.md) |
 | 套件发布 | 第三方套件源 | [标准目录、JSON 和 HTML 解析](platform/sources.md) · [健康检查](platform/feed-health.md) |
-| 构建与上游 | 流水线模板、导入导出 | [复用模板和迁移配置](projects/workflow-library.md) · [Git 导入、同步与冲突处理](projects/workflow-git.md) |
-| 构建与上游 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](projects/usage.md) |
-| 构建与上游 | Git 凭证、调度任务 | [凭证与触发规则](projects/configuration.md) |
-| 构建与上游 | 运行监控、日志检索 | [分阶段排障](operations/troubleshooting.md) |
-| 构建配置 | 构建环境 → 工具目录、环境预设、镜像缓存 | [工具匹配与自动复核](development/automatic-build.md) · [来源授权与离线复用](operations/network.md) |
-| 系统管理 | 服务连接与代理 | [按服务测试和切换出口](operations/network.md) |
-| 构建配置 | 源码与依赖获取、依赖镜像源 | [获取策略与缓存](operations/resources.md) · [构建前准备依赖](operations/automatic-dependencies.md) |
-| 构建配置 | Worker 与队列、构建任务记录 | [实例池与扩缩容](operations/resources.md#上线核验与日常调整) · [架构和能力匹配](operations/worker-architecture.md) |
-| 套件发布 | 校验与发布保护 | [自动验收](verification/automatic-acceptance.md) · [审批与发布](projects/configuration.md#兼容性和审批) |
-| 套件发布 | 套件签名 | [启用平台签名、补签历史包、轮换证书和离线验签](platform/artifact-signing.md) |
+| 项目与流水线 | 流水线模板、导入导出 | [复用模板和迁移配置](projects/workflow-library.md) · [Git 导入、同步与冲突处理](projects/workflow-git.md) |
+| 项目与流水线 | 上游资源、流水线编排、待我审批 | [接入、连线和审批](projects/usage.md) |
+| 项目与流水线 | 调度任务 | [凭证与触发规则](projects/configuration.md) |
+| 运行监控 | 流水线运行监控、日志检索、构建任务记录、平台事件 | [分阶段排障](operations/troubleshooting.md) |
+| 构建资源 | 工具目录、项目构建环境、镜像缓存、Docker 资源、依赖归档 | [工具匹配与自动复核](development/automatic-build.md) · [来源授权与离线复用](operations/network.md) |
+| 网络与下载 | 服务连接与代理、Git 凭证 | [按服务测试和切换出口](operations/network.md) |
+| 网络与下载 | 依赖源 | [维护镜像、代理、备用顺序和检测超时](operations/dependency-sources.md) |
+| 网络与下载 | 源码与依赖获取、锁文件镜像与时限 | [获取策略与缓存](operations/resources.md) · [构建前准备依赖](operations/automatic-dependencies.md) |
+| 运行监控 | Worker 节点 | [实例状态和用量](operations/monitoring.md) |
+| 构建配置 | Worker 与队列 | [实例池与扩缩容](operations/resources.md#上线核验与日常调整) · [架构和能力匹配](operations/worker-architecture.md) |
+| 发布配置 | 校验与发布保护、保留与归档 | [自动验收](verification/automatic-acceptance.md) · [审批与发布](projects/configuration.md#兼容性和审批) |
+| 发布配置 | 套件签名 | [启用平台签名、补签历史包、轮换证书和离线验签](platform/artifact-signing.md) |
 | 系统管理 | 成员授权 | [项目成员和测试设备权限](projects/project-access.md) |
 | AI 配置 | 模型服务、MCP 服务、MCP 接入令牌、Skill | [模型和外部工具](platform/administration.md) · [AI 修复试构建](projects/recipe-replay.md) |
-| 系统管理 | 平台服务器监控 | [页面刷新与主机、进程和设备监控](operations/monitoring.md) |
-| 构建配置 | 构建环境 → 目录与上传设置 | [管理镜像站和八项运行参数](operations/runtime-settings.md) |
-| 系统管理 | 资源与存储 | [用量统计、告警和清理预览](operations/storage.md) |
-| 系统管理 | 账号设置、账号审计、平台事件、通知配置、告警与通知重试、保留与归档、部署信息 | [权限、配置和通知](platform/administration.md) |
+| 运行监控 | 平台服务器监控 | [页面刷新与主机、进程和设备监控](operations/monitoring.md) |
+| 构建配置 | 目录与上传设置、环境预设、语言与工具规则 | [管理镜像站和八项运行参数](operations/runtime-settings.md) |
+| 构建资源 | 资源与存储 | [用量统计、告警和清理预览](operations/storage.md) |
+| 通知与告警 | 通知配置、告警与通知重试 | [告警设置](operations/monitoring.md) |
+| 系统管理 | 账号设置、账号审计、部署信息 | [权限、配置和通知](platform/administration.md) |
 
 ## 按维护工作查找
 

@@ -3,8 +3,15 @@ import { onMounted, ref } from "vue";
 import { request } from "../api/request";
 import { formatLimit } from "../utils/formatLimit";
 
-defineProps<{ links: { id: string; label: string }[] }>();
+import { configurationGroups } from "../utils/adminNavigation";
+const groups = configurationGroups.map((group) => ({
+    title: group.title,
+    items: group.items.filter((item) => item.id !== "settings"),
+}));
 const emit = defineEmits<{ navigate: [section: string] }>();
+function openShortcut(section: string) {
+    emit("navigate", section);
+}
 interface PlatformSettings {
     publicBaseUrl: string;
     storageDirectory: string;
@@ -102,26 +109,39 @@ onMounted(load);
     </section>
     <section class="card">
         <h2>配置入口</h2>
-        <p class="settings-note">
-            各项设置已移到对应菜单。构建镜像、依赖归档和环境预设可在「构建环境」中管理。
-        </p>
-        <div class="row-actions">
-            <button
-                v-for="link in links"
-                :key="link.id"
-                class="secondary"
-                type="button"
-                @click="emit('navigate', link.id)"
-            >
-                {{ link.label }}
-            </button>
+        <div class="settings-groups">
+            <div v-for="group in groups" :key="group.title">
+                <h3>{{ group.title }}</h3>
+                <div class="row-actions">
+                    <button
+                        v-for="link in group.items"
+                        :key="link.id"
+                        class="secondary"
+                        type="button"
+                        @click="openShortcut(link.id)"
+                    >
+                        {{ link.label }}
+                    </button>
+                </div>
+            </div>
         </div>
     </section>
 </template>
 
 <style scoped>
+.settings-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 18px 28px;
+}
+.settings-groups > div {
+    border-top: 1px solid var(--admin-border);
+}
+h3 {
+    font-size: 14px;
+    margin: 14px 0 10px;
+}
 .row-actions {
-    margin-top: 16px;
     flex-wrap: wrap;
 }
 .section-head {

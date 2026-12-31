@@ -167,7 +167,7 @@ async function saveCheck() {
             </button>
         </div>
         <p v-if="!busy && !devices.length">
-            尚未登记设备，可先在「设备管理」添加群晖。
+            尚未登记设备，可先在「设备与验收 → 群晖服务器」添加设备。
         </p>
         <DeviceAcceptancePanel
             v-if="device && !restrictedStates.includes(state)"

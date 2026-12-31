@@ -16,6 +16,7 @@ import com.morningtider.spk.platform.dto.DependencySources.Ecosystem;
 import com.morningtider.spk.platform.dto.DependencySources.Group;
 import com.morningtider.spk.platform.dto.DependencySources.Repository;
 import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.dto.DependencyTimeout;
 import com.morningtider.spk.platform.dto.ToolMetadata;
 import com.morningtider.spk.platform.dto.ToolMetadata.Endpoint;
 import com.morningtider.spk.platform.entity.DependencySourcesDo;
@@ -62,6 +63,32 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
 
     @Resource
     private DependencyCatalogs catalogs;
+
+    @Override
+    public DependencyTimeout timeout(String ecosystem) {
+        if (catalogs.ecosystem(ecosystem) == null) throw invalid();
+        DependencySourcesMapper.TimeoutRow row = storage.timeout(ecosystem);
+        return row == null
+            ? DependencyTimeout.DEFAULT
+            : new DependencyTimeout(row.revision(),
+                  row.connectSeconds(),
+                  row.fileSeconds());
+    }
+
+    @Override
+    @Transactional
+    public DependencyTimeout saveTimeout(String ecosystem,
+        DependencyTimeout input,
+        String actor) {
+        if (catalogs.ecosystem(ecosystem) == null) throw invalid();
+        if (storage.saveTimeout(ecosystem,
+                input.revision(),
+                input.connectSeconds(),
+                input.fileSeconds(),
+                actor,
+                System.currentTimeMillis()) != 1) throw new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_TIMEOUT_STALE);
+        return timeout(ecosystem);
+    }
 
     @Override
     public DependencyCatalog catalog() {
@@ -112,9 +139,10 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         Repository source = verificationSource(catalog, ecosystem, route);
         String base =
             source.base() + ("@official".equals(source.id()) ? "/" : "");
-        if (ecosystem.startsWith("tool-")) return networkRoutes.probeMetadata(URI.create(base),
-            route.proxy());
-        return networkRoutes.probeDependency(URI.create(base), route.proxy());
+        return networkRoutes.probeDependency(URI.create(base),
+            route.proxy(),
+            ecosystem.startsWith("tool-"),
+            timeout(ecosystem).connectSeconds());
     }
 
     @Override

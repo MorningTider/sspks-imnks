@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import {
     type DependencyRepository,
+    type DependencyTimeout,
     readDependencySources,
     type DependencyRoute,
     type DependencyTransfer,
@@ -13,11 +14,16 @@ import { formatDateTime } from "../utils/dateTime";
 import { formatFileSize } from "../utils/packageFile";
 import { confirmAdmin } from "../utils/adminConfirmation";
 
+import DependencyTimeoutDialog from "./DependencyTimeoutDialog.vue";
 import DependencyCatalogDialog from "./DependencyCatalogDialog.vue";
 import NetworkCatalogDialog from "./NetworkCatalogDialog.vue";
 import { useDependencyChecks } from "../utils/useDependencyChecks";
 import { requestErrorCode, revisionConflict } from "../api/request";
 
+const emit = defineEmits<{ dirty: [value: boolean] }>();
+const timeoutDialog = ref<InstanceType<typeof DependencyTimeoutDialog>>();
+const timeoutDirty = ref(false);
+const timeoutNotice = ref("");
 const editor = ref<InstanceType<typeof DependencyCatalogDialog>>();
 const network = ref<InstanceType<typeof NetworkCatalogDialog>>();
 const conflicted = ref(false);
@@ -44,6 +50,23 @@ const dirty = computed(
         current.value &&
         JSON.stringify(current.value.groups) !== JSON.stringify(draft.value),
 );
+watch(
+    () => !!dirty.value || timeoutDirty.value,
+    (value) => emit("dirty", value),
+);
+watch(active, () => {
+    timeoutNotice.value = "";
+});
+function savedTimeout(label: string, value: DependencyTimeout) {
+    clearChecks();
+    timeoutNotice.value =
+        label +
+        " 的检测时限已保存。连接 " +
+        value.connectSeconds +
+        " 秒，文件验证 " +
+        value.fileSeconds +
+        " 秒。";
+}
 function invalidGroup(group: DependencyGroup) {
     const data = current.value;
     if (!data) return "";
@@ -382,6 +405,11 @@ onMounted(() => sync());
                     >https://{{ ecosystem.origin }}{{ ecosystem.prefix }}</code
                 >
             </p>
+            <p v-if="active === 'nuget'" class="muted">
+                NuGet
+                元数据需要注册记录和目录摘要。要单独走代理，请先在「管理代理」登记代理，再为官方源选择该代理并验证文件。包文件可在「NuGet
+                包文件」中单独设置。
+            </p>
             <p v-if="inheritNuget">
                 当前文件下载沿用 NuGet V3
                 的顺序。添加独立出口后可单独验证文件源。
@@ -496,6 +524,15 @@ onMounted(() => sync());
                 </button>
                 <button
                     type="button"
+                    class="secondary"
+                    v-if="ecosystem"
+                    :disabled="checking"
+                    @click="timeoutDialog?.open(ecosystem)"
+                >
+                    检测超时
+                </button>
+                <button
+                    type="button"
                     :disabled="
                         (!dirty && !current.requiresReview) ||
                         !!validation ||
@@ -506,6 +543,7 @@ onMounted(() => sync());
                     保存全部生态
                 </button>
             </div>
+            <p v-if="timeoutNotice" role="status">{{ timeoutNotice }}</p>
             <p v-if="validation" role="alert" class="error">{{ validation }}</p>
             <p v-if="dirty">
                 有未保存的修改。移除某一生态的全部出口将恢复该生态默认设置。
@@ -600,6 +638,11 @@ onMounted(() => sync());
                 </p>
             </details>
         </fieldset>
+        <DependencyTimeoutDialog
+            ref="timeoutDialog"
+            @dirty="timeoutDirty = $event"
+            @saved="savedTimeout"
+        />
         <DependencyCatalogDialog
             v-if="current"
             ref="editor"

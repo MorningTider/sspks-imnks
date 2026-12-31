@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -66,7 +68,7 @@ class DependencySourcesApiTest {
     @Test
     void dependencyCheckRejectsUnknownRoutesWithoutSavingOrConnecting() throws Exception {
         String catalog = policies.read().catalog();
-        for (String endpoint : List.of("/check", "/verify")) {
+        for (String endpoint : List.of("/check", "/verify", "/verifications")) {
             for (String source : List.of("go-cn",
                 "missing",
                 "https://example.invalid")) {
@@ -278,5 +280,97 @@ class DependencySourcesApiTest {
             .stream()
             .map(BuildTaskDo::getId)
             .toList();
+    }
+
+    private JsonNode readTimeout(String ecosystem) throws Exception {
+        return mapper
+            .readTree(mvc
+                    .perform(get(API + "/timeouts/" + ecosystem))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray())
+            .path("data");
+    }
+
+    private ResultActions timeout(String ecosystem,
+        String fields) throws Exception {
+        return mvc.perform(put(API + "/timeouts/" + ecosystem)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(fields));
+    }
+
+    @Test
+    void timeoutEditsAreIndependentOfRoutesAndOtherEcosystems() throws Exception {
+        JsonNode defaults = readTimeout("composer");
+        assertEquals(0, defaults.path("revision").asInt(-1));
+        assertEquals(4, defaults.path("connectSeconds").asInt());
+        assertEquals(15, defaults.path("fileSeconds").asInt());
+        String save = """
+        {"revision":0,"connectSeconds":10,"fileSeconds":240}
+        """;
+        timeout("composer", save).andExpect(status().isOk());
+        timeout("composer", save).andExpect(status().isConflict());
+        assertEquals(240, readTimeout("composer").path("fileSeconds").asInt());
+        assertEquals(1, policies.timeout("composer").revision());
+        assertEquals(defaults, readTimeout("tool-composer"));
+        assertEquals(defaults, readTimeout("nuget"));
+        for (String invalid : List.of(save.replace("240", "301"),
+            save.replace("240", "5"),
+            save.replace("240", "0"),
+            save.replace("10", "0"),
+            save.replace("10", "31"),
+            save.replace("240", "36.2"),
+            save.replace("10", "null"),
+            save.replace("240", "null"),
+            save.replace("0,\"connect", "-1,\"connect"))) {
+            timeout("nuget", invalid).andExpect(status().isBadRequest());
+        }
+        timeout("unknown", save).andExpect(status().isBadRequest());
+        timeout("composer",
+            save.replace("0,\"connect", "1,\"connect").replace("240", "300")).andExpect(status().isOk());
+        assertEquals(2, policies.timeout("composer").revision());
+        assertEquals(300, policies.timeout("composer").fileSeconds());
+        assertEquals(defaults, readTimeout("nuget"));
+        assertEquals(0, policies.read().revision());
+        assertNull(policies.snapshot());
+    }
+
+    @Test
+    void backgroundProbeIsIsolatedByActorAndNeverUsesPrivateCredentials() throws Exception {
+        String catalog = policies.read().catalog();
+        String start = API + "/verifications";
+        byte[] body = mvc
+            .perform(post(start)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(mapper.writeValueAsBytes(new Probe(catalog, "npm", "private", "relay"))))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        String statusUrl =
+            start + "/" + mapper.readTree(body).at("/data/id").asText();
+        mvc.perform(get(statusUrl).with(user("other-admin").roles("ADMIN"))).andExpect(status().isNotFound());
+        mvc.perform(get(start + "/unknown")).andExpect(status().isNotFound());
+        for (int i = 0; i < 50; i++) {
+            JsonNode result = mapper
+                .readTree(mvc
+                        .perform(get(statusUrl))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsByteArray())
+                .at("/data/report");
+            if (result.isObject()) {
+                assertFalse(result.path("ok").asBoolean(true));
+                assertTrue(result.path("result").asText().contains("Worker"));
+                assertFalse(result.toString().contains("private.example"));
+                return;
+            }
+            Thread.sleep(20);
+        }
+        fail("No verification result");
     }
 }

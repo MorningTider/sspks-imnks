@@ -3144,6 +3144,24 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
  ('spk_dependency_sources','actor','修改管理员'),
  ('spk_dependency_sources','updated_at','保存时间戳');
 
+-- 检测预算独立保存，不更改 Worker 的路由修订和下载时限。
+CREATE TABLE IF NOT EXISTS spk_dependency_timeouts (
+    ecosystem TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL CHECK(revision > 0),
+    connect_seconds INTEGER NOT NULL CHECK(connect_seconds BETWEEN 1 AND 30),
+    file_seconds INTEGER NOT NULL CHECK(file_seconds BETWEEN 5 AND 300 AND file_seconds >= connect_seconds),
+    actor TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VALUES
+ ('spk_dependency_timeouts','','依赖源手动检测时限'),
+ ('spk_dependency_timeouts','ecosystem','生态及用途标识'),
+ ('spk_dependency_timeouts','revision','独立检测时限修订号'),
+ ('spk_dependency_timeouts','connect_seconds','单次连接超时秒数'),
+ ('spk_dependency_timeouts','file_seconds','单站样本验证总秒数'),
+ ('spk_dependency_timeouts','actor','修改管理员'),
+ ('spk_dependency_timeouts','updated_at','保存时间戳');
+
 -- 每次尝试只接受一份下载摘要，日志清理时同步删除。
 CREATE TABLE IF NOT EXISTS spk_dependency_activity (
     task_id TEXT NOT NULL,

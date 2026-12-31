@@ -311,7 +311,7 @@ test("从历史载入某个菜单不会撤销其他菜单的配置", () => {
         1,
     );
 });
-test("自动化配置按职责分开渲染，旧页保留菜单链接", async () => {
+test("自动化配置按职责分开渲染，部署信息按设置分组提供快捷入口", async () => {
     const labels = {
         workers: "全局并发构建上限",
         routes: "添加来源规则",
@@ -344,11 +344,11 @@ test("自动化配置按职责分开渲染，旧页保留菜单链接", async ()
             );
         }
     }
-    const { render } = await mount("PlatformSettingsPanel", {
-        links: [{ id: "resource-fetch", label: "源码与依赖获取" }],
-    });
+    const { render } = await mount("PlatformSettingsPanel", {});
     const html = await render();
-    assert.match(html, /源码与依赖获取/);
+    assert.match(html, /网络与下载.*服务连接与代理.*依赖源.*源码与依赖获取/s);
+    assert.match(html, /构建配置.*语言与工具规则.*Worker 与队列/s);
+    assert.doesNotMatch(html, /部署信息|Worker 节点|构建任务记录/);
     assert.doesNotMatch(
         html,
         /Git 总时限|构建镜像缓存|草稿保留预览|全局并发构建上限/,

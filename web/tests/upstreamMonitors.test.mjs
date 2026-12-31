@@ -592,38 +592,53 @@ test("优先采用远端默认分支，保存实际引用", async (t) => {
     assert.equal(calls[4][2].refName, "dev/trunk");
 });
 
-test("未公布远端默认分支时保留旧版分支接入路径", async (t) => {
-    const branch = { ...project, source: "BRANCH", refName: "master" };
+test("未公布默认分支且没有指定备用分支，不猜测或创建项目", async (t) => {
+    const calls = requests(t, [[], {}, {}, {}]);
+    const { state, render } = await form(Projects, {});
+    state.quickUrl.value = project.repository;
+    await state.connectRepository();
+    assert.equal(calls.length, 4);
+    assert.ok(calls.every(([, method]) => method === "GET"));
+    assert.equal(state.branchFilter.value, "");
+    assert.match(await render(), /请填写备用分支/);
+});
+
+test("自动接入只查询显式备用分支，核实提交后保存", async (t) => {
+    const branch = { ...project, source: "BRANCH", refName: "stable/next" };
     const calls = requests(t, [
         [],
-        { commitSha: null },
-        { commitSha: null },
-        { commitSha: null },
-        { commitSha: null },
-        { ...candidate, source: "BRANCH", ref: "master", assets: [] },
+        {},
+        {},
+        {},
+        { ...candidate, source: "BRANCH", ref: branch.refName },
         branch,
         { items: [branch], total: 1, page: 1, pageSize: 20 },
     ]);
     const { state } = await form(Projects, {});
     state.quickUrl.value = project.repository;
+    state.quickFallback.value = branch.refName;
     await state.connectRepository();
-    assert.deepEqual(
-        calls.slice(1, 6).map(([url]) => {
-            const query = new URL(url, "https://test.invalid").searchParams;
-            return [query.get("source"), query.get("fallbackBranch")];
-        }),
-        [
-            ["RELEASE", ""],
-            ["LATEST_TAG", ""],
-            ["DEFAULT_BRANCH", ""],
-            ["FALLBACK", "main"],
-            ["FALLBACK", "master"],
-        ],
-    );
-    assert.equal(calls[6][2].source, "BRANCH");
-    assert.equal(calls[6][2].deploymentPolicy, "NATIVE_PREFERRED");
-    assert.equal(calls[6][2].refName, "master");
-    assert.equal(state.quick.value, true);
+    const query = new URL(calls[4][0], "https://test.invalid").searchParams;
+    assert.equal(query.get("source"), "BRANCH");
+    assert.equal(query.get("ref"), branch.refName);
+    assert.equal(calls[5][2].source, "BRANCH");
+    assert.equal(calls[5][2].refName, branch.refName);
+    assert.equal(state.quickFallback.value, "");
+});
+test("备用分支的预览与输入不符时不创建项目", async (t) => {
+    const calls = requests(t, [
+        [],
+        {},
+        {},
+        {},
+        { ...candidate, source: "BRANCH", ref: "other" },
+    ]);
+    const { state } = await form(Projects, {});
+    state.quickUrl.value = project.repository;
+    state.quickFallback.value = "stable/next";
+    await state.connectRepository();
+    assert.ok(calls.every(([, method]) => method === "GET"));
+    assert.match(state.projectNotice.value, /未能确认备用分支/);
 });
 
 test("项目选择 API 身份不影响正式发行与标签，也不会当成 Git 拉取凭证", async (t) => {

@@ -508,7 +508,7 @@ onMounted(refresh);
             </table>
         </div>
         <p v-if="!devices.length" class="empty">
-            请先在「设备管理 → 群晖服务器」登记设备并同步。
+            请先在「设备与验收 → 群晖服务器」登记设备并同步。
         </p>
         <p v-else-if="!available.length" class="empty">没有匹配的设备。</p>
         <p

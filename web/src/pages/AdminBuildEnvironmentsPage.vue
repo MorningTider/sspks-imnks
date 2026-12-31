@@ -29,7 +29,19 @@ import BuildDependencyArchivesPanel from "../components/BuildDependencyArchivesP
 import AdminStoragePage from "./AdminStoragePage.vue";
 
 import ToolchainDirectoryPanel from "../components/ToolchainDirectoryPanel.vue";
-const emit = defineEmits<{ navigate: [id: "network"] }>();
+import type { EnvironmentPanel } from "../utils/adminNavigation";
+const props = withDefaults(defineProps<{ panel?: EnvironmentPanel }>(), {
+    panel: "catalog",
+});
+const emit = defineEmits<{
+    navigate: [id: "network"];
+    change: [panel: EnvironmentPanel];
+    dependencyDirty: [dirty: boolean];
+}>();
+function reportDirty(dirty: boolean) {
+    emit("dependencyDirty", dirty);
+}
+
 const directory = ref<InstanceType<typeof ToolchainDirectoryPanel>>();
 const origin = ref("");
 const route = ref("");
@@ -54,32 +66,28 @@ function network() {
 function verified(at: number) {
     return new Date(at).toLocaleString("zh-CN", { hour12: false });
 }
-const panels = [
-    { id: "catalog", label: "工具目录" },
-    { id: "projects", label: "项目构建环境" },
-    { id: "presets", label: "环境预设" },
-    { id: "images", label: "镜像缓存" },
-    { id: "docker", label: "Docker 资源" },
-    { id: "languageRules", label: "语言与工具规则" },
-    { id: "dependencySources", label: "依赖源" },
-    { id: "dependencies", label: "依赖归档" },
-    { id: "storage", label: "资源与存储" },
-    { id: "catalogPolicy", label: "目录与上传设置" },
-] as const;
-type PanelId = (typeof panels)[number]["id"];
-const activePanel = ref<PanelId>("catalog");
+const activePanel = ref<EnvironmentPanel>(props.panel);
 const initialProject = ref("");
 function openProject(projectId: string) {
-    initialProject.value = projectId;
-    activePanel.value = "projects";
+    selectPanel("projects", projectId);
 }
-function selectPanel(panel: PanelId) {
+function activate(panel: EnvironmentPanel, projectId = "") {
     openDirectoryOnLoad = false;
-    if (panel === "projects") initialProject.value = "";
-    if (activePanel.value === "dependencySources" && panel === "catalog")
-        resetPreview();
+    if (panel === "projects") initialProject.value = projectId;
+    if (activePanel.value === "dependencySources") resetPreview();
     activePanel.value = panel;
+    if (panel === "catalog" && !overview.value && !loading.value) void load();
 }
+function selectPanel(panel: EnvironmentPanel, projectId = "") {
+    activate(panel, projectId);
+    emit("change", panel);
+}
+watch(
+    () => props.panel,
+    (panel) => {
+        if (panel !== activePanel.value) activate(panel);
+    },
+);
 const overview = ref<ToolchainOverview>();
 const template = ref("");
 const platform = ref<ToolchainPlatform>("linux/amd64");
@@ -276,21 +284,11 @@ async function preview(refresh = false) {
         matching.value = false;
     }
 }
-onMounted(load);
+onMounted(() => {
+    if (activePanel.value === "catalog") void load();
+});
 </script>
 <template>
-    <div class="environment-switch" role="group" aria-label="构建环境分区">
-        <button
-            v-for="panel in panels"
-            :key="panel.id"
-            type="button"
-            :aria-pressed="activePanel === panel.id"
-            :class="{ secondary: activePanel !== panel.id }"
-            @click="selectPanel(panel.id)"
-        >
-            {{ panel.label }}
-        </button>
-    </div>
     <ProjectEnvironmentPanel
         v-if="activePanel === 'projects'"
         :initial-project="initialProject"
@@ -319,6 +317,7 @@ onMounted(load);
         />
         <DependencySourcesPanel
             v-else-if="activePanel === 'dependencySources'"
+            @dirty="reportDirty"
         />
         <LanguageRulesPanel
             v-else-if="activePanel === 'languageRules'"
@@ -740,10 +739,6 @@ onMounted(load);
 .catalog p {
     margin: 0;
 }
-.environment-switch {
-    margin-bottom: 16px;
-}
-.environment-switch,
 .bar,
 .links,
 .versions {

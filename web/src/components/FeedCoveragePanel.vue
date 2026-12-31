@@ -170,7 +170,7 @@ defineExpose({ show });
             }}
         </p>
         <p v-else-if="!devices.length" class="empty">
-            暂无已登记设备，请先在设备管理中登记并同步清单。
+            暂无已登记设备，请先在「设备与验收 → 群晖服务器」登记并同步清单。
         </p>
         <p v-if="problem" role="status">{{ problem }}</p>
         <template v-else-if="device?.snapshot">
@@ -182,9 +182,8 @@ defineExpose({ show });
                 {{ formatDateTime(device.lastSyncAt) }}
             </p>
             <p v-if="warning" class="notice" role="status">
-                {{
-                    warning
-                }}，仅供历史对照。请先在设备管理中同步，再刷新设备列表。
+                {{ warning }}，仅供历史对照。请先在「设备与验收 →
+                群晖服务器」同步，再刷新设备列表。
             </p>
         </template>
         <template v-if="report">

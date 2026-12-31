@@ -145,10 +145,8 @@ test("构建环境显示来源和近期锁，摘要可筛选，预览仅查询�
     const { state, render } = await mount("pages/AdminBuildEnvironmentsPage");
     await state.load();
     const content = await render();
-    assert.match(content, /镜像缓存/);
     assert.match(content, /环境预设/);
-    assert.match(content, /依赖归档/);
-    assert.match(content, /资源与存储/);
+    assert.doesNotMatch(content, /构建环境分区|资源与存储|依赖归档/);
     assert.match(content, /dotnet · 仅预设/);
     assert.match(content, /pnpm 9.2.0/);
     assert.match(content, /前端构建/);
@@ -224,7 +222,8 @@ test("构建环境的四个管理入口在本页按需打开，切回时保留�
             assert.match(html, /配置版本目录.*配置网络.*Docker 镜像拉取/s);
         }
         assert.doesNotMatch(html, /构建工具匹配预览|系统设置|自动化与构建环境/);
-        assert.equal(html.match(/aria-pressed="true"/g)?.length, 1);
+        assert.equal(state.activePanel.value, name);
+        assert.doesNotMatch(html, /构建环境分区/);
     }
     state.selectPanel("catalog");
     assert.match(await render(), /公共目录 · 22.2.0/);

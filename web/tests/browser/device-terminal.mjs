@@ -329,6 +329,10 @@ async function exercise(context, administrator, server) {
     const click = (el) => (administrator ? el.click() : el.tap());
     if (!administrator)
         await click(page.getByRole("button", { name: "展开菜单" }));
+    else
+        await click(
+            page.getByRole("button", { name: "设备与验收", exact: true }),
+        );
     await click(
         page.getByRole("button", {
             name: administrator ? "群晖服务器" : "我的设备",

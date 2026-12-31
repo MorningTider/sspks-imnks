@@ -25,7 +25,7 @@
 
 ## 通用构建验证
 
-[24 个 Git 仓库的构建结果](git-build-matrix.md) · [套件、服务和机型的固定规则](project-coupling.md)
+[24 个 Git 仓库的构建结果](git-build-matrix.md) · [套件、上游项目与设备的硬编码审计](project-coupling.md)
 
 ## 技术设计
 

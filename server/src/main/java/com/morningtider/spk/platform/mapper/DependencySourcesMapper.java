@@ -11,6 +11,37 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface DependencySourcesMapper {
     /**
+     * 单个生态覆盖的手动检测时间。
+     */
+    record TimeoutRow(long revision, int connectSeconds, int fileSeconds) {}
+
+    /**
+     * 读取指定生态的时间设置。
+     *
+     * @param ecosystem 生态标识
+     * @return 当前记录，无配置时返回空值
+     */
+    TimeoutRow timeout(@Param("ecosystem") String ecosystem);
+
+    /**
+     * 只有首次写入或修订匹配时才保存。
+     *
+     * @param ecosystem 生态标识
+     * @param revision 原修订号
+     * @param connect 连接时限秒数
+     * @param file 单站验证总秒数
+     * @param actor 当前管理员
+     * @param time 保存时间戳
+     * @return 影响行数
+     */
+    int saveTimeout(@Param("ecosystem") String ecosystem,
+        @Param("revision") long revision,
+        @Param("connect") int connect,
+        @Param("file") int file,
+        @Param("actor") String actor,
+        @Param("time") long time);
+
+    /**
      * 在检查目录、出口与代理引用前取得事务写锁。
      *
      * @return 锁定的行数

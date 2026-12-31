@@ -109,16 +109,83 @@ export interface DependencyVerification {
     sample: string;
 }
 
-export function verifyDependencySource(
+interface VerificationJob {
+    id: string;
+    report: DependencyVerification | null;
+}
+
+// 长文件验证使用短轮询。切换生态、修改草稿或离页时停止读取，不重新提交下载。
+function pause(ms: number, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        if (signal.aborted) {
+            reject(signal.reason);
+            return;
+        }
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+        }, ms);
+        function cancel() {
+            clearTimeout(timer);
+            reject(signal.reason);
+        }
+        signal.addEventListener("abort", cancel, { once: true });
+    });
+}
+
+export async function verifyDependencySource(
     catalog: string,
     ecosystem: string,
     { source, proxy }: DependencyRoute,
     signal: AbortSignal,
-) {
-    return request<DependencyVerification>(path + "/verify", {
+): Promise<DependencyVerification | null> {
+    const endpoint = path + "/verifications";
+    const started = await request<VerificationJob>(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ catalog, ecosystem, source, proxy }),
         signal,
     });
+    if (!started?.id) throw new Error("未收到文件验证任务标识。");
+    if (started.report) return started.report;
+    const until = Date.now() + 315000;
+    let delay = 500;
+    while (Date.now() < until) {
+        await pause(delay, signal);
+        const current = await request<VerificationJob>(
+            endpoint + "/" + encodeURIComponent(started.id),
+            { signal },
+        );
+        if (!current || current.id !== started.id)
+            throw new Error("验证结果未对应本次任务。");
+        if (current.report) return current.report;
+        delay = Math.min(3000, delay + 500);
+    }
+    throw new Error("验证结果等待超时，请检查平台服务。");
+}
+
+export type DependencyTimeout = {
+    revision: number;
+    connectSeconds: number;
+    fileSeconds: number;
+};
+
+export function readDependencyTimeout(ecosystem: string) {
+    return request<DependencyTimeout>(
+        path + "/timeouts/" + encodeURIComponent(ecosystem),
+    );
+}
+
+export function saveDependencyTimeout(
+    ecosystem: string,
+    timeout: DependencyTimeout,
+) {
+    return request<DependencyTimeout>(
+        path + "/timeouts/" + encodeURIComponent(ecosystem),
+        {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(timeout),
+        },
+    );
 }
