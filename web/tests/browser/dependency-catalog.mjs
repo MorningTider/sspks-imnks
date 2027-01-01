@@ -99,12 +99,34 @@ async function exercise(page, touch) {
                 prefix: "",
             },
             {
+                id: "nuget",
+                label: "NuGet V3",
+                origin: "api.nuget.org",
+                prefix: "",
+            },
+            {
+                id: "nuget-files",
+                label: "NuGet 包文件",
+                origin: "api.nuget.org",
+                prefix: "/v3-flatcontainer",
+            },
+            {
                 id: "tool-npm",
                 label: "平台查询",
                 origin: "registry.npmjs.org",
                 prefix: "",
             },
         ];
+        window.directory.format = 2;
+        window.directory.repositories.push(
+            ...ecosystems.map((entry) => ({
+                ...fixture,
+                ecosystem: entry.id,
+                id: "@official",
+                kind: "OFFICIAL",
+                base: "https://" + entry.origin + entry.prefix,
+            })),
+        );
         const state = {
             revision: 0,
             groups: [],
@@ -129,18 +151,32 @@ async function exercise(page, touch) {
             }
             if (url === endpoint + "/catalog") {
                 if (input) {
-                    if (input.revision !== window.directory.revision)
+                    if (
+                        input.revision !== window.directory.revision ||
+                        input.policyRevision !== state.revision
+                    )
                         return Response.json(
                             { errorCode: "0090192" },
                             { status: 409 },
                         );
+                    if (
+                        JSON.stringify(input.groups) !==
+                        JSON.stringify(state.groups)
+                    ) {
+                        state.groups = input.groups;
+                        ++state.revision;
+                    }
                     window.directory = {
                         ...input,
                         revision: input.revision + 1,
                         catalog: String(input.revision + 1),
                     };
                 }
-                return ok(window.directory);
+                return ok({
+                    ...window.directory,
+                    policyRevision: state.revision,
+                    groups: state.groups,
+                });
             }
             if (url === endpoint) {
                 if (input)
@@ -153,7 +189,10 @@ async function exercise(page, touch) {
                     catalog: window.directory.catalog,
                     proxies: window.network.proxies.map((p) => p.id),
                     repositories: window.directory.repositories.filter(
-                        (r) => r.enabled,
+                        (r) => r.enabled && r.id !== "@official",
+                    ),
+                    defaults: window.directory.repositories.filter(
+                        (r) => r.enabled && r.id === "@official",
                     ),
                 });
             }
@@ -285,10 +324,34 @@ async function exercise(page, touch) {
     await timeoutDialog.waitFor({ state: "hidden" });
     const open = button("管理依赖源");
     await click(open);
-    await row("npm-cn").waitFor();
-    await checkFit();
     await click(button("保存当前目录", modal));
     await modal.getByText(/已保存当前目录/).waitFor();
+    await click(button("关闭", modal));
+    await page.getByText(/已更新可用来源与代理/).waitFor();
+    await click(button("编辑地址"));
+    await modal.getByRole("textbox", { name: "HTTPS 基础地址" }).waitFor();
+    assert.equal(
+        await modal.getByRole("textbox", { name: "来源标识" }).inputValue(),
+        "@official",
+    );
+    await modal
+        .getByRole("textbox", { name: "HTTPS 基础地址" })
+        .fill("https://default.example/changed");
+    await click(button("保存依赖源", modal));
+    await click(button("确认修改"));
+    await row("默认源")
+        .getByText(/default.example/)
+        .waitFor();
+    await checkFit();
+    await click(button("关闭", modal));
+    await page.getByText(/已更新可用来源与代理/).waitFor();
+    await page
+        .locator("main code")
+        .filter({ hasText: "default.example" })
+        .waitFor();
+    await click(open);
+    await row("npm-cn").waitFor();
+    await checkFit();
     await click(button("停用", row("npm-cn")));
     await row("npm-cn").getByText("已停用").waitFor();
     await click(button("验证文件", row("npm-cn")));
@@ -436,14 +499,96 @@ async function exercise(page, touch) {
     await click(button("刷新验证记录"));
     await page.getByText(/Worker 样本已验证/).waitFor();
     await checkFit();
-    await page.evaluate(() => (window.directory.managed = false));
+    await click(button("编辑地址").last());
+    await id.waitFor();
+    assert.equal(await id.inputValue(), "npm-cn");
+    assert.equal(await id.isEditable(), false);
+    await base.fill("https://changed.example/npm");
+    await click(save);
+    await click(button("确认修改"));
+    await row("npm-cn")
+        .getByText(/changed.example/)
+        .waitFor();
+    await click(button("调整优先级", modal));
+    await modal.waitFor({ state: "hidden" });
+    await page.getByText(/使用上移、下移/).waitFor();
+    await click(button("上移").last());
+    await click(button("保存全部生态"));
+    await page.getByText(/已保存修订/).waitFor();
+    assert.equal(await primary.inputValue(), "npm-cn");
     await click(open);
+    await click(button("停用", row("npm-cn")));
+    await click(button("确认停用"));
+    await row("npm-cn").getByText("已停用").waitFor();
+    assert.deepEqual(
+        await page.evaluate(
+            () => window.attempts.at(-1).input.groups[0].routes,
+        ),
+        [{ source: "secondary", proxy: "corp" }],
+    );
+    await click(button("删除", row("npm-cn")));
+    await click(button("确认删除"));
+    await row("npm-cn").waitFor({ state: "hidden" });
+    await click(button("停用", row("secondary")));
+    await modal.getByRole("alert").filter({ hasText: "备用" }).waitFor();
+    await click(button("编辑", row("默认源")));
+    await base.fill("https://other.example/registry");
+    await click(save);
+    await row("默认源")
+        .getByText(/other.example/)
+        .waitFor();
+    await click(button("删除", row("默认源")));
+    await click(button("确认删除"));
+    await click(button("重新添加默认源", modal));
+    assert.equal(await base.inputValue(), "https://registry.npmjs.org");
+    await click(save);
+    await row("默认源（官方）").waitFor();
+    await checkFit();
+    await click(button("关闭", modal));
+    await page.getByText(/已更新可用来源与代理/).waitFor();
+    assert.equal(await primary.inputValue(), "secondary");
+    const scope = page.getByRole("combobox", {
+        name: "平台查询与 Worker 下载",
+    });
+    await scope.selectOption("nuget");
+    await click(button("编辑地址"));
+    await base.fill("https://other.example/nuget-v3");
+    await click(save);
+    await click(button("确认修改"));
+    await row("默认源")
+        .getByText(/nuget-v3/)
+        .waitFor();
+    await click(button("关闭", modal));
+    await page
+        .locator("main code")
+        .filter({ hasText: /nuget-v3/ })
+        .waitFor();
+    await scope.selectOption("nuget-files");
+    await page.getByText(/当前文件下载沿用 NuGet V3/).waitFor();
+    assert.ok(await button("验证文件").isDisabled());
+    const probe = page.locator(".probe > details");
+    if (!(await probe.evaluate((el) => el.open)))
+        await click(page.getByText("指定 Worker 验证文件", { exact: true }));
+    await page.getByLabel("执行实例").selectOption("demo-worker");
+    assert.ok(await button("提交探测").isDisabled());
+    await page.getByText(/请到 NuGet V3 组探测/).waitFor();
+    await click(button("添加出口"));
+    assert.ok(await button("提交探测").isEnabled());
+    await checkFit();
+    await click(button("移除"));
+    await scope.selectOption("npm");
+    await page.evaluate(() => (window.directory.managed = false));
+    await click(button("编辑地址"));
     await modal.getByText(/目录只读/).waitFor();
     assert.equal(await button("新增依赖源", modal).count(), 0);
     assert.equal(await button("编辑", modal).count(), 0);
     await page.keyboard.press("Escape");
     await modal.waitFor({ state: "hidden" });
-    assert.ok(await open.evaluate((el) => document.activeElement === el));
+    assert.ok(
+        await button("编辑地址").evaluate(
+            (el) => document.activeElement === el,
+        ),
+    );
     assert.deepEqual(errors, []);
 }
 const browser = await chromium.launch({

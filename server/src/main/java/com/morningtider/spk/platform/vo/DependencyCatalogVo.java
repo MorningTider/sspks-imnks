@@ -2,6 +2,7 @@ package com.morningtider.spk.platform.vo;
 
 import com.morningtider.spk.platform.dto.DependencyCatalog;
 import com.morningtider.spk.platform.dto.DependencyCatalog.Entry;
+import com.morningtider.spk.platform.dto.DependencySources.Group;
 import jakarta.validation.constraints.NotNull;
 import java.util.List;
 
@@ -11,7 +12,10 @@ import java.util.List;
 public record DependencyCatalogVo(@NotNull Long revision,
     @NotNull Boolean managed,
     @NotNull String catalog,
-    @NotNull List<Entry> repositories) {
+    @NotNull List<Entry> repositories,
+    @NotNull Integer format,
+    @NotNull Long policyRevision,
+    @NotNull List<Group> groups) {
     /**
      * 生成展示所需的目录。
      *
@@ -22,7 +26,10 @@ public record DependencyCatalogVo(@NotNull Long revision,
         return new DependencyCatalogVo(value.revision(),
             value.managed(),
             value.catalog(),
-            value.repositories());
+            value.repositories(),
+            value.format(),
+            value.policyRevision(),
+            value.groups());
     }
 
     /**
@@ -31,6 +38,12 @@ public record DependencyCatalogVo(@NotNull Long revision,
      * @return 待校验的表单
      */
     public DependencyCatalog request() {
-        return new DependencyCatalog(revision, managed, catalog, repositories);
+        return new DependencyCatalog(revision,
+            managed,
+            catalog,
+            repositories,
+            format,
+            policyRevision,
+            groups);
     }
 }

@@ -73,7 +73,7 @@ python3 -B -m unittest discover -s deploy -p test_upgrade_distribution.py
 
 在「构建环境 → 依赖源」维护可用仓库，再为各生态选择下载顺序和代理。Worker 能打开上面的私有目录时，才会通过 HTTP 声明 `dependencyCatalog=true`，本机交换模式则写入内容为 `1` 的 `dependency-catalog`。平台启用受管依赖源后，只把相应任务交给支持它的 Worker。
 
-租约的 `dependencySources.catalog` 仍核对部署清单和 `SPK_DEPENDENCY_REPOSITORIES`。新增的 `managedCatalog` 指向同一私有目录中的 `<SHA-256>.json`，权限和大小限制与网络清单一致。内置项只能启停，可另增最多 128 个来源。当前修订缺失、被修改或引用停用项时，Worker 在构建前拒绝任务。新配置用于后续租约，在途任务保留原修订。没有该字段的旧租约沿用部署清单。
+租约的 `dependencySources.catalog` 仍核对部署清单和 `SPK_DEPENDENCY_REPOSITORIES`。新增的 `managedCatalog` 指向同一私有目录中的 `<SHA-256>.json`，权限和大小限制与网络清单一致。旧清单核对部署授权。新版完整清单带 `format=2`，预置站、部署站和默认源由管理员统一维护。Worker 核验内容摘要、协议和来源，按生态解析默认源，禁止在缺失时私自回到原地址。当前修订缺失、被修改或引用停用项时，Worker 在构建前拒绝任务。新配置用于后续租约，在途任务保留原修订。没有该字段的旧租约沿用部署清单。
 
 每组最多八条有序出口，共享步骤剩余时间。临时连接错误、超时、缺文件、限流和服务不可用时，Worker 丢弃未完成的下载，再按顺序尝试其他出口。认证、证书、跳转或完整性校验失败时立即停止。私仓凭据留在 Worker 的 `SPK_DEPENDENCY_AUTH_DIRECTORY`，按仓库标识和完整基址核对。锁文件明确绑定私仓时只使用该地址。NuGet 可单独设置包文件源，填写扁平容器的基址。未设置时沿用 NuGet V3 的出口。
 

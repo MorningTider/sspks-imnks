@@ -16,6 +16,7 @@ from unittest.mock import patch
 from tests.test_build_worker import worker
 from tests.test_dependency_routes import client
 from sspks.build import sspks_auto_dependencies as auto, sspks_dependency_routes as routes
+from sspks.build import sspks_npm as npm
 from sspks.sources.sspks_resources import POLICY
 
 
@@ -55,6 +56,11 @@ class DependencyCatalogTest(unittest.TestCase):
         return dict(revision=7, catalog=routes.catalog_hash(), managedCatalog=self.save(self.catalog),
                     groups=[dict(ecosystem=ecosystem, routes=[dict(source=s, proxy="@direct") for s in sources])]) | changes
 
+    @staticmethod
+    def default(ecosystem, base):
+        return dict(id="@official", ecosystem=ecosystem, kind="OFFICIAL", base=base,
+                    credential=False, builtin=True, enabled=True)
+
     def test_http_and_local_advertise_only_when_private_directory_is_available(self):
         for mode, available in ((0o700, True), (0o750, False)):
             self.directory.chmod(mode)
@@ -64,15 +70,183 @@ class DependencyCatalogTest(unittest.TestCase):
                     patch.object(worker, "worker_schema_version", return_value=0), \
                     patch.object(worker, "worker_capacity", return_value={}), \
                     patch.object(worker, "request", return_value=None) as request, \
+                    patch.object(worker.dependency_probe, "_next_check", 0), \
                     patch.object(worker.sys, "stdin", SimpleNamespace(buffer=io.BytesIO())):
                 worker.run_task("test", self.root, 0)
                 fields, = [call.args[2] for call in request.call_args_list if call.args[1] == "/claim"]
                 self.assertEqual("dependencyCatalog=true" in fields, available)
+                self.assertEqual("dependencyCatalogV2=true" in fields, available)
+                probe, = [call for call in request.call_args_list if call.args[1] == "/dependency-probes/claim"]
+                self.assertEqual(probe.args[2], ["dependencyCatalogV2=true"] if available else [])
                 worker.exchange_task(exchange, self.root, 0)
-                marker = exchange / "dependency-catalog"
-                self.assertEqual(marker.exists(), available)
-                if available:
-                    self.assertEqual(marker.read_text(), "1")
+                for name in ("dependency-catalog", "dependency-catalog-v2"):
+                    marker = exchange / name
+                    self.assertEqual(marker.exists(), available)
+                    if available:
+                        self.assertEqual(marker.read_text(), "1")
+
+    def test_platform_owns_the_new_directory_without_mutating_old_leases(self):
+        legacy = self.lease("npm-cn", "near")
+        changed = dict(self.builtin[0], base="https://modified.example/public")
+        self.catalog.update(format=2, revision=2, repositories=[changed, self.repo])
+        current = self.lease("near", "npm-cn")
+        self.catalog.update(revision=3, repositories=[self.repo])
+        removed = self.lease("npm-cn")
+        with routes.bind(legacy):
+            previous = auto.Stage(self.root, self.root / "alpha", self.deadline)
+            self.assertEqual(routes.destinations(auto.NPM)[0].base, self.builtin[0]["base"])
+            with routes.bind(current):
+                active = auto.Stage(self.root, self.root / "beta", self.deadline)
+                self.assertNotEqual(previous.namespace, active.namespace)
+                self.assertEqual([d.address("/pkg") for d in routes.ordered(auto.NPM, None)],
+                                 [("mirror.example", "/near/pkg"), ("modified.example", "/public/pkg")])
+                with self.assertRaises(auto.DependencyArchiveError), routes.bind(removed):
+                    self.fail("deleted built-in was restored")
+            self.assertEqual(routes.destinations(auto.NPM)[0].base, self.builtin[0]["base"])
+        self.assertNotIn("https", json.dumps(current))
+
+    def test_default_address_is_scoped_to_ecosystem_and_maven_hosts_stay_independent(self):
+        primary = self.default("maven", "https://repo.example/main")
+        check = self.default("maven-check", "https://check.example/check")
+        self.catalog.update(format=2, repositories=[primary, check, self.default("npm", "https://" + auto.NPM)])
+        groups = [self.lease("@official", ecosystem=row["ecosystem"])["groups"][0]
+                  for row in self.catalog["repositories"]]
+        with routes.bind(self.lease(groups=groups)):
+            targets = [routes.destinations(origin)[0] for origin in (auto.CENTRAL, auto.CENTRAL_MIRROR)]
+            self.assertEqual([t.address("/maven2/org/a.jar") for t in targets],
+                             [("repo.example", "/main/org/a.jar"), ("check.example", "/check/org/a.jar")])
+            self.assertTrue(all(t.public_mirror for t in targets))
+            self.assertFalse(routes.destinations(auto.NPM)[0].public_mirror)
+        check["base"] = "https://repo.example/check"
+        with self.assertRaises(auto.DependencyArchiveError), routes.bind(self.lease(groups=groups)):
+            self.fail("Maven sources must remain independent")
+        with self.assertRaises(auto.DependencyArchiveError), routes.bind(self.lease("@official", ecosystem="maven")):
+            self.fail("single-source check must account for the other default")
+
+    def test_running_build_uses_migrated_default_in_order_and_checks_independent_bytes(self):
+        base = self.default("maven", "https://primary.example/repository")
+        check = self.default("maven-check", "https://check.example/public")
+        backup = dict(self.repo, ecosystem="maven", id="secondary")
+        self.catalog.update(format=2, repositories=[base, check, backup])
+        lease = self.lease("@official", "secondary", ecosystem="maven")
+        lease["groups"] += self.lease("@official", ecosystem="maven-check")["groups"]
+        path = "org/example/pkg/1/pkg-1.jar"
+        sessions = {"primary.example": client(503), "mirror.example": client(200), "check.example": client(200)}
+        calls = []
+
+        def connect(host, *args, **kwargs):
+            calls.append(host)
+            return sessions[host]
+
+        with routes.bind(lease), patch.object(auto, "https_client", side_effect=connect), \
+                patch.object(routes, "record_build_output"):
+            stage = auto.Stage(self.root, self.root / "cache", self.deadline)
+            self.assertEqual(stage.maven_file(path).read_bytes(), b"ok")
+        self.assertCountEqual(calls, sessions.keys())
+        self.assertLess(calls.index("primary.example"), calls.index("mirror.example"))
+        for session, prefix in zip(sessions.values(), ("/repository/", "/near/", "/public/")):
+            self.assertEqual(session.request.call_args.args[1], prefix + path)
+
+    def test_flat_container_and_index_default_addresses_are_independent(self):
+        self.catalog.update(format=2, repositories=[
+            self.default("nuget", "https://registry.example/metadata"),
+            self.default("nuget-files", "https://files.example/packages")])
+        lease = self.lease("@official", ecosystem="nuget")
+        lease["groups"] += self.lease("@official", ecosystem="nuget-files")["groups"]
+        with routes.bind(lease):
+            for path, expected in [("/v3/catalog0/entry", ("registry.example", "/metadata/v3/catalog0/entry")),
+                                   ("/v3-flatcontainer/demo", ("files.example", "/packages/demo"))]:
+                target, = routes.ordered("api.nuget.org", None, path)
+                self.assertEqual(target.address(path), expected)
+
+    def test_single_source_file_probe_uses_exact_platform_default(self):
+        self.catalog.update(format=2, repositories=[self.default("nuget-files", "https://files.example/packages")])
+        claim = dict(network={}, fileSeconds=20, ecosystem="nuget-files",
+                     dependencySources=self.lease("@official", ecosystem="nuget-files"))
+        pin = hashlib.sha256(b"ok").hexdigest()
+        sample = ("api.nuget.org", "/v3-flatcontainer/example.nupkg", pin)
+        probe = worker.dependency_probe
+        session = client(200)
+        with patch.dict(probe._SAMPLES, {"nuget-files": sample}), \
+                patch.object(auto, "https_client", return_value=session) as connect:
+            self.assertEqual(probe.verify(claim)["outcome"], "VERIFIED")
+            self.assertEqual(connect.call_args.args[0], "files.example")
+            self.assertEqual(session.request.call_args.args[1], "/packages/example.nupkg")
+            self.catalog["repositories"].clear()
+            claim["dependencySources"] = self.lease("@official", ecosystem="nuget-files")
+            self.assertEqual(probe.verify(claim)["outcome"], "POLICY")
+            self.assertEqual(connect.call_count, 1)
+
+    def test_custom_default_is_a_mirror_for_pnpm_and_go(self):
+        default = self.default("npm", "https://custom.example/registry")
+        self.catalog.update(format=2, repositories=[default, self.repo,
+                            self.default("go", "https://" + auto.GO + "/custom")])
+        with routes.bind(self.lease("@official", "near")):
+            target, _ = routes.destinations(auto.NPM)
+            self.assertTrue(target.public_mirror)
+            self.assertFalse(target.official)
+            digest = "sha512-" + base64.b64encode(hashlib.sha512(b"demo").digest()).decode()
+            path = "/x/-/x-1.0.0.tgz"
+            data = {"versions": {"1.0.0": {"dist": {"tarball": target.base + path, "integrity": digest}}},
+                    "time": {"1.0.0": "2026-01-01T00:00:00.000Z"}}
+            npm.inspect_index(data, "x", {"1.0.0": (digest, path)}, target)
+        with routes.bind(self.lease("@official", ecosystem="go")), \
+                patch.object(auto, "https_client", return_value=client(302)) as connect, \
+                patch.object(auto, "_go_storage_path") as redirect:
+            with self.assertRaises(auto.DependencyArchiveError):
+                auto.fetch(auto.GO, "/example.org/path/@v/v1.0.0.zip", self.deadline, 4096, bytearray().extend)
+            redirect.assert_not_called()
+            self.assertEqual(connect.call_count, 1)
+
+    def test_platform_rejects_ambiguous_defaults_and_invalid_directories(self):
+        default = self.default("npm", "https://alternative.example/base")
+        invalid = [[dict(default, **change)] for change in (
+            dict(builtin=False), dict(credential=True), dict(kind="DOMESTIC"), dict(id="renamed"),
+            dict(base="http://mirror.example"), dict(base="https://u:p@mirror.example"),
+            dict(base="https://mirror.example/../pkg"), dict(enabled=1), dict(unknown="private-example")
+        )]
+        invalid.extend([[default, dict(default, base="https://duplicate.example")],
+                        [default, dict(self.repo, base=default["base"])],
+                        [default, self.repo, dict(self.repo, ecosystem="cargo")],
+                        [default, dict(self.repo, kind="PRIVATE", credential=True, ecosystem="tool-npm")],
+                        [default, *[dict(self.repo, id=f"r{i}", base=f"https://site{i}.example") for i in range(262)]]])
+        for entries in invalid:
+            self.catalog.update(format=2, repositories=entries)
+            with self.subTest(entries=len(entries)), self.assertRaises(auto.DependencyArchiveError), \
+                    routes.bind(self.lease("@official")):
+                self.fail("invalid platform catalog")
+        for version in (1, True, 2.0, 3, "2", None):
+            self.catalog.update(format=version, repositories=[default])
+            with self.subTest(version=version), self.assertRaises(auto.DependencyArchiveError), \
+                    routes.bind(self.lease("@official")):
+                self.fail("unknown catalog schema")
+
+    def test_deleted_or_disabled_defaults_do_not_fall_back_to_unapproved_origins(self):
+        default = self.default("npm", "https://" + auto.NPM)
+        for rows in ([], [dict(default, enabled=False)]):
+            self.catalog.update(format=2, repositories=[self.repo, *rows])
+            with self.assertRaises(auto.DependencyArchiveError), routes.bind(self.lease("@official")):
+                self.fail("unavailable default")
+            with routes.bind(self.lease("near")), patch.object(auto, "https_client") as connect:
+                self.assertEqual(routes.destinations(auto.NPM)[0].name, "near")
+                with self.assertRaises(auto.DependencyArchiveError):
+                    auto.fetch(auto.WHEELS, "/packages/a.whl", self.deadline, 4096, bytearray().extend)
+                connect.assert_not_called()
+
+    def test_editing_a_deployment_private_registry_does_not_redirect_existing_credentials(self):
+        endpoint = dict(self.internal, builtin=True, enabled=True)
+        token = self.root / "team.json"
+        token.write_text(json.dumps(dict(base=endpoint["base"], authorization="Bearer simulated")))
+        token.chmod(0o600)
+        self.catalog.update(format=2, repositories=[endpoint])
+        initial = self.lease("team")
+        endpoint["base"] = "https://other.example/private"
+        self.catalog["revision"] += 1
+        with patch.dict(os.environ, SPK_DEPENDENCY_AUTH_DIRECTORY=str(self.root)):
+            with routes.bind(initial):
+                self.assertIn("Authorization", routes.destinations(auto.NPM)[0].headers())
+            with routes.bind(self.lease("team")), self.assertRaises(routes.DependencyAccessError):
+                routes.destinations(auto.NPM)[0].headers()
 
     def test_two_project_scopes_and_old_worker_policy_are_independent(self):
         first = self.lease("near")

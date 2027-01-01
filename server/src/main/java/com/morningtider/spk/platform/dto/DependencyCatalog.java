@@ -1,5 +1,6 @@
 package com.morningtider.spk.platform.dto;
 
+import com.morningtider.spk.platform.dto.DependencySources.Group;
 import com.morningtider.spk.platform.dto.DependencySources.Repository;
 import java.util.List;
 
@@ -9,9 +10,12 @@ import java.util.List;
 public record DependencyCatalog(long revision,
     boolean managed,
     String catalog,
-    List<Entry> repositories) {
+    List<Entry> repositories,
+    int format,
+    long policyRevision,
+    List<Group> groups) {
     /**
-     * 内置项只允许开关。需要私仓认证时仅声明凭据要求，凭据保留在 Worker。
+     * 预置标记用于追溯来源，目录保存后以当前行的地址为准。需要私仓认证时仅声明凭据要求，凭据保留在 Worker。
      */
     public record Entry(String id,
         String ecosystem,

@@ -843,9 +843,46 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String dependencySourcesSha256,
         boolean pythonWheels,
         boolean dependencyCatalog) {
+        return claim(platformPipeline,
+            spkVersionOverride,
+            pipelineSchemaVersion,
+            upgradeHooks,
+            httpsGit,
+            heartbeat,
+            composePipeline,
+            scriptTasks,
+            scriptFileTransfers,
+            scriptValueTransfers,
+            worker,
+            targetPlatform,
+            dependencySourcesSha256,
+            pythonWheels,
+            dependencyCatalog,
+            false);
+    }
+
+    @Override
+    @Transactional
+    public BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFileTransfers,
+        boolean scriptValueTransfers,
+        String worker,
+        String targetPlatform,
+        String dependencySourcesSha256,
+        boolean pythonWheels,
+        boolean dependencyCatalog,
+        boolean dependencyCatalogV2) {
         admission.lockQueue();
         boolean acceptsSources = dependencySources.compatible(dependencySourcesSha256,
-            dependencyCatalog);
+            dependencyCatalog,
+            dependencyCatalogV2);
         long now = Instant.now().toEpochMilli();
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();

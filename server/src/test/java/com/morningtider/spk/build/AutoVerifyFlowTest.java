@@ -7,6 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.morningtider.spk.artifact.exception.ArtifactException;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -19,6 +24,11 @@ import com.morningtider.spk.build.scheduling.LocalBuildScheduler;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.build.support.WorkerLease;
+import com.morningtider.spk.platform.component.DependencyVerifications;
+import com.morningtider.spk.platform.dto.DependencySources;
+import com.morningtider.spk.platform.dto.DependencySources.Group;
+import com.morningtider.spk.platform.dto.DependencySources.Route;
+import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
 import com.morningtider.spk.upstream.dto.UpstreamCheckDto;
 import jakarta.annotation.Resource;
@@ -35,12 +45,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -52,6 +65,7 @@ import org.springframework.transaction.annotation.Transactional;
         "platform.upstream.workflow-runner.enabled=false",
         "platform.upstream.check-cron=-",
     })
+@AutoConfigureMockMvc
 @Transactional
 class AutoVerifyFlowTest {
 
@@ -79,12 +93,23 @@ class AutoVerifyFlowTest {
     @Resource
     private PackageStore packages;
 
+    @Resource
+    private DependencySourcesService sources;
+
+    @Resource
+    private DependencyVerifications probes;
+
+    @Resource
+    private MockMvc mvc;
+
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url",
             () -> "jdbc:sqlite:" + storage.resolve("test.db"));
         properties.add("platform.storage", () ->
             storage.resolve("spks").toString());
+        properties.add("SPK_NETWORK_CATALOG_DIR", () ->
+            storage.resolve("catalog").toString());
     }
 
     private void project(String id, String repo, String source) {
@@ -103,6 +128,76 @@ class AutoVerifyFlowTest {
         project("external", "https://example.org/team/source", "BRANCH");
         assertThrows(BuildException.class, () ->
             pipelines.approveVerification("external", "tester"));
+    }
+
+    private MockHttpServletRequestBuilder worker(String endpoint) {
+        return post("/api/worker/builds/" + endpoint)
+            .with(user("catalog-agent").roles("WORKER"))
+            .with(csrf());
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "legacy,BRANCH,false", "managed,TAG,true" })
+    void onlyWorkersSupportingTheActiveCatalogCanClaim(String id,
+        String source,
+        boolean managed) throws Exception {
+        String repository = "https://github.com/team/" + id;
+        project(id, repository, source);
+        BuildPipelineDto revision = pipelines.approveVerification(id, "tester");
+        UpstreamCheckDto checked = new UpstreamCheckDto(new UpstreamCandidateDto(source, "main", "a".repeat(40)),
+            "NEW",
+            "",
+            repository,
+            null);
+        BuildTaskDto queued = enqueue(revision, checked, id + "-run");
+        String fingerprint = sources.read().catalog();
+        Group group = new Group("npm", List.of(new Route("npm-cn", "@direct")));
+        sources.save(new DependencySources(0, fingerprint, List.of(group)),
+            "tester");
+        if (managed) sources.saveCatalog(sources.catalog(), "tester");
+        MockHttpServletRequestBuilder request = worker("claim")
+            .param("platformPipeline", "true")
+            .param("spkVersionOverride", "true")
+            .param("pipelineSchemaVersion", "21")
+            .param("upgradeHooks", "true")
+            .param("httpsGit", "true")
+            .param("heartbeat", "true")
+            .param("dependencySourcesSha256", fingerprint)
+            .param("dependencyCatalog", "true");
+        if (managed) {
+            mvc.perform(request)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").doesNotExist());
+            assertEquals("QUEUED", tasks.progress(queued.id()).task().state());
+            request.param("dependencyCatalogV2", "true");
+        }
+        mvc.perform(request)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").value(queued.id()))
+            .andExpect(jsonPath("$.data.dependencySources.catalog").value(fingerprint));
+    }
+
+    @Test
+    void oldPollCannotConsumeNewProfileProbe() throws Exception {
+        String catalog = sources
+            .saveCatalog(sources.catalog(), "tester")
+            .catalog();
+        String path = "dependency-probes/claim";
+        mvc.perform(worker(path).param("dependencyCatalogV2", "true")).andExpect(status().isOk());
+        String id = probes
+            .start("tester",
+                catalog,
+                "npm",
+                new Route("npm-cn", "@direct"),
+                "catalog-agent")
+            .id();
+        mvc.perform(worker(path))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").doesNotExist());
+        mvc.perform(worker(path).param("dependencyCatalogV2", "true"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.id").value(id))
+            .andExpect(jsonPath("$.data.dependencySources.managedCatalog").value(catalog));
     }
 
     @ParameterizedTest

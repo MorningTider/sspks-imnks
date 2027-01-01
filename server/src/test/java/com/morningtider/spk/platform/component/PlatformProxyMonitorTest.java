@@ -79,7 +79,12 @@ class PlatformProxyMonitorTest {
                     true)),
             List.of("approved"),
             false,
-            List.of());
+            List.of(),
+            List.of(new Repository("@official",
+                    "nuget",
+                    "OFFICIAL",
+                    "https://registry.example/mirror",
+                    false)));
         when(sources.read()).thenReturn(approved);
         PlatformProxyMonitor monitor = new PlatformProxyMonitor();
         ReflectionTestUtils.setField(monitor, "routes", routes);
@@ -90,7 +95,7 @@ class PlatformProxyMonitorTest {
         seen.clear();
         monitor.poll();
         assertEquals(List.of(URI.create("https://github.com/"),
-                URI.create("https://api.nuget.org/v3/index.json")),
+                URI.create("https://registry.example/mirror/v3/index.json")),
             seen);
         assertEquals("连接或读取超时", monitor.recent().getFirst().result());
         assertEquals("可达", monitor.recent().getLast().result());
@@ -108,7 +113,8 @@ class PlatformProxyMonitorTest {
                 approved.repositories(),
                 List.of(),
                 true,
-                List.of()));
+                List.of(),
+                approved.defaults()));
         assertTrue(monitor.recent().isEmpty());
         monitor.poll();
         assertEquals(2, seen.size());

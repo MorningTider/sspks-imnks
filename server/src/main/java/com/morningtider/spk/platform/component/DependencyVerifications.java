@@ -43,7 +43,13 @@ public class DependencyVerifications {
     @Resource
     private PlatformSettingsService settings;
 
-    private final Map<String, Long> workers = new HashMap<>();
+    private record ProbeWorker(long lastSeen, boolean catalogV2) {
+        boolean supports(boolean requiresV2) {
+            return !requiresV2 || catalogV2;
+        }
+    }
+
+    private final Map<String, ProbeWorker> workers = new HashMap<>();
     private final Map<String, Job> jobs = new LinkedHashMap<>();
 
     /** 只允许返回固定的探测结论和已限长的摘要、计量值。 */
@@ -194,6 +200,7 @@ public class DependencyVerifications {
             route,
             sources.timeout(ecosystem),
             worker);
+        boolean requiresV2 = worker != null && sources.requiresCatalogV2();
         synchronized (jobs) {
             purge();
             for (Map.Entry<String, Job> entry : jobs.entrySet()) {
@@ -201,7 +208,8 @@ public class DependencyVerifications {
                 if (!job.report.isDone() && job.key.equals(key)) return new Status(entry.getKey(), null);
             }
             if (worker != null) {
-                if (!workers.containsKey(worker)) throw missing();
+                ProbeWorker selected = workers.get(worker);
+                if (selected == null || !selected.supports(requiresV2)) throw missing();
                 if (jobs
                         .values()
                         .stream()
@@ -263,10 +271,17 @@ public class DependencyVerifications {
         Map<Key, Recent> recent = new LinkedHashMap<>();
         Map<String, DependencyTimeout> timeouts = new HashMap<>();
         Configuration config = configuration();
+        boolean requiresV2 = sources.requiresCatalogV2();
         List<String> names;
         synchronized (jobs) {
             purge();
-            names = workers.keySet().stream().sorted().toList();
+            names = workers
+                .entrySet()
+                .stream()
+                .filter(entry -> entry.getValue().supports(requiresV2))
+                .map(Map.Entry::getKey)
+                .sorted()
+                .toList();
             jobs.forEach((id, job) -> {
                 if (actor.equals(job.key.actor()) &&
                     job.key.configuration().equals(config)) {
@@ -314,17 +329,28 @@ public class DependencyVerifications {
     }
 
     /**
-     * 仅目标执行账号可领取，优先服务正式构建。
+     * 兼容未上报完整目录能力的执行端。
      *
      * @param worker 已认证的 Worker
      * @return 独占探测租约，无待处理探测时为空
      */
     public Claim claim(String worker) {
+        return claim(worker, false);
+    }
+
+    /**
+     * 仅支持当前目录协议的目标执行账号可领取，优先服务正式构建。
+     *
+     * @param worker 已认证的 Worker
+     * @param catalogV2 能否读取包含默认源的完整目录
+     * @return 独占探测租约，无适配的检测时为空
+     */
+    public Claim claim(String worker, boolean catalogV2) {
         Job job;
         String id;
         synchronized (jobs) {
             purge();
-            workers.put(worker, System.nanoTime());
+            workers.put(worker, new ProbeWorker(System.nanoTime(), catalogV2));
             Map.Entry<String, Job> entry = jobs
                 .entrySet()
                 .stream()
@@ -337,6 +363,7 @@ public class DependencyVerifications {
             job = entry.getValue();
             id = entry.getKey();
         }
+        if (!catalogV2 && sources.requiresCatalogV2()) return null;
         boolean valid = current(job);
         synchronized (jobs) {
             if (!job.waiting()) return null;
@@ -435,6 +462,7 @@ public class DependencyVerifications {
         jobs.values().removeIf(job -> now - job.started >= TimeUnit.MINUTES.toNanos(10));
         workers
             .values()
-            .removeIf(last -> now - last >= TimeUnit.SECONDS.toNanos(90));
+            .removeIf(worker ->
+                    now - worker.lastSeen() >= TimeUnit.SECONDS.toNanos(90));
     }
 }

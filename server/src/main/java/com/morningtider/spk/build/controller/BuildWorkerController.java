@@ -149,12 +149,14 @@ public class BuildWorkerController {
     /**
      * 空闲时仅领取当前账号的单出口样本检测。
      *
+     * @param dependencyCatalogV2 能否读取新版完整受管目录
      * @param principal 已认证的执行账号
      * @return 当前租约，无检测时为空
      */
     @PostMapping("/dependency-probes/claim")
-    public Result<DependencyVerificationVo.Claim> claimProbe(Principal principal) {
-        return ResultUtils.success(probes.claim(principal.getName()));
+    public Result<DependencyVerificationVo.Claim> claimProbe(@RequestParam(defaultValue = "false") boolean dependencyCatalogV2,
+        Principal principal) {
+        return ResultUtils.success(probes.claim(principal.getName(), dependencyCatalogV2));
     }
 
     /**
@@ -250,6 +252,7 @@ public class BuildWorkerController {
      * @param acceptanceContractsSha256 原始升级契约摘要
      * @param dependencySourcesSha256 Worker 受信依赖源目录摘要
      * @param dependencyCatalog 是否支持本机共享的依赖源授权副本
+     * @param dependencyCatalogV2 是否支持完整受管目录和可配置的默认源
      * @param pythonWheels 支持 BuildKit 在命令执行前准备离线 Python wheel
      * @param executionPermit 执行第一条项目命令前向平台申请许可
      * @param principal 已认证的节点账号
@@ -273,6 +276,7 @@ public class BuildWorkerController {
         @RequestParam(required = false) String acceptanceContractsSha256,
         @RequestParam(required = false) String dependencySourcesSha256,
         @RequestParam(defaultValue = "false") boolean dependencyCatalog,
+        @RequestParam(defaultValue = "false") boolean dependencyCatalogV2,
         @RequestParam(defaultValue = "false") boolean pythonWheels,
         @RequestParam(defaultValue = "false") boolean executionPermit,
         @RequestParam(defaultValue = "0") int executionVersion,
@@ -336,7 +340,8 @@ public class BuildWorkerController {
             capacity.targetPlatform(),
             dependencySourcesSha256,
             pythonWheels,
-            dependencyCatalog);
+            dependencyCatalog,
+            dependencyCatalogV2);
         boolean permit = heartbeat && executionPermit;
         if (claim != null && permit) buildTaskService.reserveExecution(claim.leaseId());
         environmentMonitor.observe(principal.getName(),
@@ -345,9 +350,10 @@ public class BuildWorkerController {
             claim != null
                 ? "已领取"
                 : dependencySources.compatible(dependencySourcesSha256,
-                        dependencyCatalog)
+                        dependencyCatalog,
+                        dependencyCatalogV2)
                   ? "等待匹配任务"
-                  : "自动下载依赖需同步平台与 Worker 的依赖源目录并复核策略",
+                  : "自动下载依赖需升级 Worker、同步依赖源目录并复核策略",
             claim == null ? null : claim.task().id());
         return ResultUtils.success(claim == null
                 ? null

@@ -140,6 +140,12 @@ public class PythonBuildExecutor implements BuildExecutor {
         Files.createDirectories(stateDirectory);
     }
 
+    static boolean hasMarker(Path path) throws IOException {
+        return (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) &&
+            Files.size(path) == 1 &&
+            "1".equals(Files.readString(path)));
+    }
+
     @Override
     public Session prepare() throws IOException, InterruptedException {
         Path exchange;
@@ -181,16 +187,11 @@ public class PythonBuildExecutor implements BuildExecutor {
                 Files.size(sourceMarker) == 64
                     ? Files.readString(sourceMarker)
                     : null;
-            Path localCatalog = exchange.resolve("dependency-catalog");
-            boolean dependencyCatalog =
-                Files.isRegularFile(localCatalog, LinkOption.NOFOLLOW_LINKS) &&
-                Files.size(localCatalog) == 1 &&
-                "1".equals(Files.readString(localCatalog));
-            Path wheels = exchange.resolve("python-wheels");
-            boolean pythonWheels =
-                Files.isRegularFile(wheels, LinkOption.NOFOLLOW_LINKS) &&
-                Files.size(wheels) == 1 &&
-                "1".equals(Files.readString(wheels));
+            boolean dependencyCatalog = hasMarker(exchange.resolve("dependency-catalog"));
+            boolean dependencyCatalogV2 =
+                dependencyCatalog &&
+                hasMarker(exchange.resolve("dependency-catalog-v2"));
+            boolean pythonWheels = hasMarker(exchange.resolve("python-wheels"));
             Path limits = exchange.resolve("capacity.json");
             BuildCapacity capacity = Files.isRegularFile(limits,
                 LinkOption.NOFOLLOW_LINKS)
@@ -206,7 +207,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 workerRoutes,
                 sourceCatalog,
                 pythonWheels,
-                dependencyCatalog);
+                dependencyCatalog,
+                dependencyCatalogV2);
         } finally {
             if (!ready) {
                 try {
@@ -345,7 +347,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         WorkerRoutePolicy workerRoutes,
         String dependencySourcesSha256,
         boolean pythonWheels,
-        boolean dependencyCatalog) implements Session {
+        boolean dependencyCatalog,
+        boolean dependencyCatalogV2) implements Session {
         private ResourceFetchSettings checked(ResourceFetchSettings fetch) {
             return fetch == null || fetch.network() == null
                 ? fetch

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import {
     type DependencyRepository,
     type DependencyTimeout,
@@ -13,6 +13,11 @@ import {
 import { formatDateTime } from "../utils/dateTime";
 import { formatFileSize } from "../utils/packageFile";
 import { confirmAdmin } from "../utils/adminConfirmation";
+import {
+    defaultEndpoint,
+    defaultName,
+    protocolBase,
+} from "../utils/dependencyCatalog";
 
 import DependencyVerificationHistory from "./DependencyVerificationHistory.vue";
 import DependencyTimeoutDialog from "./DependencyTimeoutDialog.vue";
@@ -31,6 +36,7 @@ const conflicted = ref(false);
 const current = ref<DependencyDirectory>();
 const draft = ref<DependencyGroup[]>([]);
 const active = ref("");
+const selector = ref<HTMLSelectElement>();
 const busy = ref(false);
 const issue = ref("");
 const notice = ref("");
@@ -46,6 +52,16 @@ const choices = computed(
         ) ?? [],
 );
 const routes = computed(() => routesFor(active.value));
+const fallback = computed(
+    () => current.value && defaultEndpoint(current.value, active.value),
+);
+const fallbackName = computed(
+    () => current.value && defaultName(current.value, active.value),
+);
+const choiceIds = computed(() => [
+    ...choices.value.map((item) => item.id),
+    ...(fallback.value ? ["@official"] : []),
+]);
 const dirty = computed(
     () =>
         current.value &&
@@ -74,15 +90,18 @@ function invalidGroup(group: DependencyGroup) {
     const name =
         data.ecosystems.find((e) => e.id === group.ecosystem)?.label ??
         group.ecosystem;
+    if (!group.routes.length && !defaultEndpoint(data, group.ecosystem))
+        return name + " 没有可用默认源，请保留至少一个出口。";
     const seen = new Set<string>();
     for (const route of group.routes) {
         if (
-            route.source !== "@official" &&
-            !data.repositories.some(
-                (repo) =>
-                    repo.ecosystem === group.ecosystem &&
-                    repo.id === route.source,
-            )
+            route.source === "@official"
+                ? !defaultEndpoint(data, group.ecosystem)
+                : !data.repositories.some(
+                      (repo) =>
+                          repo.ecosystem === group.ecosystem &&
+                          repo.id === route.source,
+                  )
         )
             return name + " 的源已撤销，请重新选择。";
         if (!["@inherit", "@direct", ...data.proxies].includes(route.proxy))
@@ -93,9 +112,17 @@ function invalidGroup(group: DependencyGroup) {
     }
     return "";
 }
-const validation = computed(
-    () => draft.value.map(invalidGroup).find(Boolean) ?? "",
-);
+const validation = computed(() => {
+    const groupIssue = draft.value.map(invalidGroup).find(Boolean);
+    if (groupIssue) return groupIssue;
+    for (const item of current.value?.ecosystems ?? []) {
+        if (!routesFor(item.id).length) {
+            const problem = invalidGroup({ ecosystem: item.id, routes: [] });
+            if (problem) return problem;
+        }
+    }
+    return "";
+});
 const selectedIssue = computed(() =>
     invalidGroup({ ecosystem: active.value, routes: routes.value }),
 );
@@ -104,11 +131,35 @@ const { checks, checking, verifying, clearChecks, runChecks } =
     useDependencyChecks();
 watch([active, draft], clearChecks, { deep: true, flush: "sync" });
 
+function usesNugetRoutes(data: DependencyDirectory, id: string) {
+    if (id !== "nuget-files" || routesFor(id).length) return false;
+    const files = data.ecosystems.find((item) => item.id === id);
+    const metadata = data.ecosystems.find((item) => item.id === "nuget");
+    if (
+        !files ||
+        !metadata ||
+        defaultEndpoint(data, id)?.base !== protocolBase(files)
+    )
+        return false;
+    const parent = defaultEndpoint(data, metadata.id);
+    return (
+        !!routesFor(metadata.id).length ||
+        (!!parent && parent.base !== protocolBase(metadata))
+    );
+}
 const inheritNuget = computed(
-    () =>
-        active.value === "nuget-files" &&
-        !routes.value.length &&
-        !!routesFor("nuget").length,
+    () => !!current.value && usesNugetRoutes(current.value, active.value),
+);
+const inheritedRoutes = computed(() => {
+    if (!inheritNuget.value || !current.value) return [];
+    const saved = routesFor("nuget");
+    return saved.length ? saved : [{ source: "@official", proxy: "@inherit" }];
+});
+const inheritedDefault = computed(() =>
+    current.value &&
+    inheritedRoutes.value.some((row) => row.source === "@official")
+        ? defaultEndpoint(current.value, "nuget")
+        : undefined,
 );
 async function checkRoutes(file = false) {
     if (
@@ -117,6 +168,7 @@ async function checkRoutes(file = false) {
         !current.value ||
         !ecosystem.value ||
         selectedIssue.value ||
+        inheritNuget.value ||
         conflicted.value
     )
         return;
@@ -136,7 +188,12 @@ function refreshDirectory(next: DependencyDirectory) {
         dirty.value &&
         draft.value.some((group) =>
             group.routes.some((route) => {
-                if (route.source === "@official") return false;
+                if (route.source === "@official")
+                    return (
+                        !old ||
+                        defaultEndpoint(old, group.ecosystem)?.base !==
+                            defaultEndpoint(next, group.ecosystem)?.base
+                    );
                 const previous = old?.repositories.find(
                     (row) => row.id === route.source,
                 );
@@ -151,7 +208,16 @@ function refreshDirectory(next: DependencyDirectory) {
                 );
             }),
         );
-    if (dirty.value && (old?.revision !== next.revision || changedReference)) {
+    const changedDefault = old?.groups.some(
+        (group) =>
+            !routesFor(group.ecosystem).length &&
+            defaultEndpoint(old, group.ecosystem)?.base !==
+                defaultEndpoint(next, group.ecosystem)?.base,
+    );
+    if (
+        dirty.value &&
+        (old?.revision !== next.revision || changedReference || changedDefault)
+    ) {
         conflicted.value = true;
         issue.value = conflictMessage;
         return;
@@ -159,7 +225,7 @@ function refreshDirectory(next: DependencyDirectory) {
     if (!dirty.value) draft.value = JSON.parse(JSON.stringify(next.groups));
     current.value = next;
 }
-async function refreshOptions(item?: DependencyRepository) {
+async function refreshOptions(item?: DependencyRepository, order?: string) {
     if (busy.value) return;
     busy.value = true;
     clearChecks();
@@ -169,12 +235,22 @@ async function refreshOptions(item?: DependencyRepository) {
         if (!next) throw new Error("未取得最新的依赖源目录。");
         refreshDirectory(next);
         if (conflicted.value) return;
-        if (item) {
+        if (order) {
+            active.value = order;
+            await nextTick();
+            selector.value?.scrollIntoView({ block: "center" });
+            notice.value = "使用上移、下移排列出口，点「保存全部生态」后生效。";
+        } else if (item) {
             active.value = item.ecosystem;
-            const source = choices.value.find((row) => row.id === item.id);
+            const source =
+                item.id === "@official"
+                    ? fallback.value
+                    : choices.value.find((row) => row.id === item.id);
             if (
                 !source ||
                 source.base !== item.base ||
+                source.kind !== item.kind ||
+                source.credential !== item.credential ||
                 routes.value.length >= 8 ||
                 routes.value.some((row) => row.source === item.id)
             ) {
@@ -196,7 +272,8 @@ async function refreshOptions(item?: DependencyRepository) {
     }
 }
 function routeLabel(route: DependencyRoute) {
-    const source = route.source === "@official" ? "官方源" : route.source;
+    const source =
+        route.source === "@official" ? fallbackName.value : route.source;
     const proxy =
         route.proxy === "@inherit"
             ? metadata.value
@@ -287,10 +364,12 @@ function add(sourceId?: string) {
     if (!active.value || routes.value.length >= 8) return;
     const source =
         sourceId ??
-        [...choices.value.map((item) => item.id), "@official"].find(
+        choiceIds.value.find(
             (id) => !routes.value.some((item) => item.source === id),
         ) ??
-        "@official";
+        fallback.value?.id ??
+        choiceIds.value[0];
+    if (!source || !choiceIds.value.includes(source)) return;
     const route = { source, proxy: "@inherit" };
     if (routes.value.length) routes.value.push(route);
     else draft.value.push({ ecosystem: active.value, routes: [route] });
@@ -312,12 +391,37 @@ function remove(index: number) {
         );
 }
 
+function resetDescription(data: DependencyDirectory, id: string) {
+    const group = data.ecosystems.find((item) => item.id === id);
+    const base = defaultEndpoint(data, id)?.base;
+    if (usesNugetRoutes(data, id))
+        return (group?.label ?? id) + " 将跟随 NuGet V3 的出口顺序";
+    return (group?.label ?? id) + " 将恢复默认出口 " + base;
+}
+
 async function sync(save = false) {
     if (
         busy.value ||
         (save && (!current.value || validation.value || conflicted.value))
     )
         return;
+    const data = current.value;
+    if (save && data?.defaults) {
+        const resetGroups = data.groups.filter(
+            (group) => !routesFor(group.ecosystem).length,
+        );
+        if (
+            resetGroups.length &&
+            !(await confirmAdmin({
+                title: "恢复默认出口？",
+                message: resetGroups
+                    .map((group) => resetDescription(data, group.ecosystem))
+                    .join("。"),
+                confirmLabel: "恢复并保存",
+            }))
+        )
+            return;
+    }
     if (
         !save &&
         dirty.value &&
@@ -403,16 +507,16 @@ onMounted(() => sync());
                 部署授权已变化。请先在「管理依赖源」核对并保存当前目录，再核对各项出口并「保存全部生态」。
             </p>
             <p v-if="metadata">
-                平台按顺序查询工具版本和校验摘要，默认使用官方源和工具目录代理。仅对超时、临时网络错误、限流和服务暂时不可用尝试下一出口。修改后需重新核验对应的工具目录缓存。这里的选择不会下发给
+                平台按顺序查询工具版本和校验摘要。未配置顺序时使用默认源和工具目录代理。仅对超时、临时网络错误、限流和服务暂时不可用尝试下一出口。修改后需重新核验对应的工具目录缓存。这里的选择不会下发给
                 Worker。
             </p>
             <p v-else>
                 Worker
-                按顺序下载锁定的依赖。未设置的生态使用官方源和平台依赖代理。设置顺序后仅访问列表中的出口。
+                按顺序下载锁定的依赖。未配置顺序时使用默认源和平台依赖代理。设置顺序后仅访问列表中的出口。
             </p>
             <label
                 >平台查询与 Worker 下载
-                <select v-model="active">
+                <select v-model="active" ref="selector">
                     <option
                         v-for="item in current.ecosystems"
                         :key="item.id"
@@ -427,23 +531,37 @@ onMounted(() => sync());
                     </option>
                 </select>
             </label>
-            <p v-if="ecosystem">
-                官方源
-                <code
-                    >https://{{ ecosystem.origin }}{{ ecosystem.prefix }}</code
+            <div v-if="fallback && !inheritNuget" class="actions">
+                <p>
+                    {{ fallbackName }} <code>{{ fallback.base }}</code>
+                </p>
+                <button
+                    v-if="current.defaults && !routes.length && !inheritNuget"
+                    type="button"
+                    class="secondary"
+                    :disabled="checking || conflicted || dirty"
+                    @click="editor?.open(active, fallback.id)"
                 >
+                    编辑地址
+                </button>
+            </div>
+            <p v-else-if="!fallback" class="muted">
+                默认源已停用或删除，仅使用指定出口。
             </p>
             <p v-if="active === 'nuget'" class="muted">
                 NuGet
-                元数据需要注册记录和目录摘要。要单独走代理，请先在「管理代理」登记代理，再为官方源选择该代理并验证文件。包文件可在「NuGet
+                元数据需要注册记录和目录摘要。要单独走代理，请先在「管理代理」登记代理，再为对应出口选择该代理并验证文件。包文件可在「NuGet
                 包文件」中单独设置。
             </p>
             <p v-if="inheritNuget">
-                当前文件下载沿用 NuGet V3
-                的顺序。添加独立出口后可单独验证文件源。
+                当前文件下载沿用 NuGet V3 的顺序。
+                <template v-if="inheritedDefault">
+                    V3 默认源为 <code>{{ inheritedDefault.base }}</code>。
+                </template>
+                添加独立出口后可单独验证文件源。
             </p>
-            <p v-else-if="!routes.length">
-                沿用默认设置。添加出口后，可把官方源列为备用。
+            <p v-else-if="!routes.length && fallback">
+                沿用默认设置。添加出口后，可把{{ fallbackName }}列为备用。
             </p>
             <p v-else-if="routes.length > 1 && !selectedIssue" class="muted">
                 临时故障时按顺序自动切换 ·
@@ -453,8 +571,8 @@ onMounted(() => sync());
                 <label
                     >{{ index === 0 ? "首选源" : "备用源 " + index }}
                     <select v-model="route.source">
-                        <option value="@official">
-                            官方源 · {{ ecosystem?.origin }}
+                        <option v-if="fallback" value="@official">
+                            {{ fallbackName }} · {{ fallback.base }}
                         </option>
                         <option
                             v-for="item in choices"
@@ -491,6 +609,15 @@ onMounted(() => sync());
                     <button
                         type="button"
                         class="secondary"
+                        v-if="current.defaults"
+                        :disabled="checking || conflicted || dirty"
+                        @click="editor?.open(active, route.source)"
+                    >
+                        编辑地址
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
                         :disabled="index === 0"
                         @click="move(index, -1)"
                     >
@@ -517,7 +644,7 @@ onMounted(() => sync());
                 <button
                     type="button"
                     class="secondary"
-                    :disabled="routes.length >= 8"
+                    :disabled="routes.length >= 8 || !choiceIds.length"
                     @click="add()"
                 >
                     添加出口
@@ -574,7 +701,7 @@ onMounted(() => sync());
             <p v-if="timeoutNotice" role="status">{{ timeoutNotice }}</p>
             <p v-if="validation" role="alert" class="error">{{ validation }}</p>
             <p v-if="dirty">
-                有未保存的修改。移除某一生态的全部出口将恢复该生态默认设置。
+                有未保存的修改。请先保存顺序再编辑在用地址。移除全部出口将恢复该生态默认设置，未启用默认源时至少保留一个出口。
             </p>
             <p>
                 「检测出口」检查连通性，「验证文件」下载固定样本并核验内容。两项均由平台按当前草稿逐条执行，不保存设置，也不使用
@@ -600,7 +727,8 @@ onMounted(() => sync());
                 v-if="ecosystem && current"
                 :directory="current"
                 :ecosystem="active"
-                :routes="inheritNuget ? routesFor('nuget') : routes"
+                :routes="inheritNuget ? inheritedRoutes : routes"
+                :inherited-default="inheritedDefault?.base"
                 :disabled="
                     checking ||
                     !!selectedIssue ||
@@ -632,7 +760,7 @@ onMounted(() => sync());
                     class="muted"
                 >
                     旧版 Worker
-                    按域名汇总，官方源统计可能包含其他类型的请求。新版按元数据和包文件分别统计。
+                    按域名汇总，默认源统计可能包含其他类型的请求。新版按元数据和包文件分别统计。
                 </p>
                 <p v-if="!recent.length">
                     暂无该生态的 Worker 下载记录。旧版 Worker 可能没有上报统计。
@@ -695,7 +823,7 @@ onMounted(() => sync());
             <details>
                 <summary>如何增加私有仓库和代理</summary>
                 <p>
-                    在「管理依赖源」选择语言与依赖类型，新增国内镜像或私有仓库。启用后可添加到出口草稿。在「管理代理」登记代理，返回为各出口选择代理并点击「保存全部生态」。
+                    在「管理依赖源」选择语言与依赖类型，可新增、编辑、启停或删除预置源和自定义源。启用后可添加到出口草稿。在「管理代理」登记代理，返回为各出口选择代理并点击「保存全部生态」。
                 </p>
                 <p>
                     需要认证的仓库请在 Worker 的
@@ -754,7 +882,10 @@ onMounted(() => sync());
 }
 .route {
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr) auto;
+    grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr) minmax(
+            10rem,
+            auto
+        );
     align-items: end;
     gap: 0.75rem;
 }

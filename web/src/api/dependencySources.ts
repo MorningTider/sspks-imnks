@@ -22,6 +22,14 @@ export interface DependencyTransfer extends DependencyRoute {
     cooling: boolean;
 }
 
+export interface DependencyEndpoint {
+    id: string;
+    ecosystem: string;
+    kind: "PRIVATE" | "DOMESTIC" | "OFFICIAL";
+    base: string;
+    credential: boolean;
+}
+
 export interface DependencyDirectory {
     activity?:
         | {
@@ -34,13 +42,9 @@ export interface DependencyDirectory {
     catalog: string;
     groups: DependencyGroup[];
     ecosystems: { id: string; label: string; origin: string; prefix: string }[];
-    repositories: {
-        id: string;
-        ecosystem: string;
-        kind: "PRIVATE" | "DOMESTIC";
-        base: string;
-        credential: boolean;
-    }[];
+    repositories: DependencyEndpoint[];
+    /** 仅旧版服务省略此字段。空数组表示没有可用默认源。 */
+    defaults?: DependencyEndpoint[];
     proxies: string[];
     requiresReview: boolean;
 }
@@ -83,6 +87,9 @@ export type DependencyRepository =
         enabled: boolean;
     };
 export interface DependencyCatalog {
+    format?: 2;
+    policyRevision?: number;
+    groups?: DependencyGroup[];
     revision: number;
     managed: boolean;
     catalog: string;

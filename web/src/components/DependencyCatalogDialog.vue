@@ -10,7 +10,7 @@ import {
 } from "../api/dependencySources";
 import { requestErrorCode, revisionConflict } from "../api/request";
 import { confirmAdmin } from "../utils/adminConfirmation";
-import { repositoryIssue } from "../utils/dependencyCatalog";
+import { protocolBase, repositoryIssue } from "../utils/dependencyCatalog";
 import { useDependencyChecks } from "../utils/useDependencyChecks";
 import AdminFormDialog from "./AdminFormDialog.vue";
 
@@ -19,7 +19,7 @@ const props = defineProps<{
     draft: DependencyGroup[];
 }>();
 const emit = defineEmits<{
-    refresh: [add?: DependencyRepository];
+    refresh: [add?: DependencyRepository, order?: string];
 }>();
 const visible = ref(false);
 const value = ref<DependencyCatalog>();
@@ -32,6 +32,7 @@ const conflicted = ref(false);
 const editing = ref<DependencyRepository>();
 const original = ref<string>();
 const idInput = ref<HTMLInputElement>();
+const baseInput = ref<HTMLInputElement>();
 const { checks, checking, clearChecks, runChecks } = useDependencyChecks();
 const ecosystem = computed(() =>
     props.directory.ecosystems.find((e) => e.id === active.value),
@@ -43,35 +44,82 @@ const rows = computed(
             (item) => item.ecosystem === active.value,
         ) ?? [],
 );
-const full = computed(
+// 旧服务仅能启停预置项，且不支持目录与优先级在同一事务内变更。
+const unified = computed(() => value.value?.format === 2);
+const full = computed(() => {
+    const entries = value.value?.repositories ?? [];
+    return unified.value
+        ? entries.filter((item) => item.id !== "@official").length >= 261
+        : entries.filter((item) => !item.builtin).length >= 128;
+});
+const hasDefault = computed(() =>
+    rows.value.some((row) => row.id === "@official"),
+);
+const draftDirty = computed(
     () =>
-        (value.value?.repositories.filter((item) => !item.builtin).length ??
-            0) >= 128,
+        JSON.stringify(props.draft) !== JSON.stringify(props.directory.groups),
 );
 const routes = computed(
     () =>
-        props.draft.find((item) => item.ecosystem === active.value)?.routes ??
-        [],
+        (draftDirty.value
+            ? props.draft
+            : (value.value?.groups ?? props.draft)
+        ).find((group) => group.ecosystem === active.value)?.routes ?? [],
 );
 const changed = computed(
-    () => !!value.value && value.value.catalog !== props.directory.catalog,
+    () =>
+        !!value.value &&
+        (value.value.catalog !== props.directory.catalog ||
+            (unified.value &&
+                value.value.policyRevision !== props.directory.revision)),
 );
 const writable = computed(
     () => value.value?.managed && !conflicted.value && !loading.value,
 );
+const editingDefault = computed(() => editing.value?.kind === "OFFICIAL");
+const protectedId = computed(
+    () =>
+        editingDefault.value ||
+        (!!original.value && !!editing.value && inUse(editing.value)),
+);
 
-function usage(item: DependencyRepository) {
-    if (
-        props.directory.groups.some((group) =>
-            group.routes.some((row) => row.source === item.id),
-        )
-    )
-        return "已在使用";
-    if (routes.value.some((row) => row.source === item.id)) return "出口草稿";
-    return "";
+function inUse(item: DependencyRepository) {
+    const group = (value.value?.groups ?? props.directory.groups).find(
+        (group) => group.ecosystem === item.ecosystem,
+    );
+    return group
+        ? group.routes.some((route) => route.source === item.id)
+        : item.id === "@official" && item.enabled;
 }
+
 function inDraft(item: DependencyRepository) {
     return routes.value.some((row) => row.source === item.id);
+}
+
+function protectedSource(item: DependencyRepository) {
+    if (!unified.value) return inUse(item) || inDraft(item);
+    return draftDirty.value && (inDraft(item) || inUse(item));
+}
+
+function usage(item: DependencyRepository) {
+    const priorities = routes.value.flatMap((route, index) =>
+        route.source === item.id
+            ? [index === 0 ? "首选" : "备用 " + index]
+            : [],
+    );
+    if (priorities.length)
+        return (draftDirty.value ? "草稿 · " : "") + priorities.join("、");
+    if (inUse(item)) return "已在使用";
+    return "";
+}
+function isSource(item: DependencyRepository, id: string) {
+    return item.ecosystem === active.value && item.id === id;
+}
+function displayName(item: DependencyRepository) {
+    if (item.id !== "@official") return item.id;
+    return ecosystem.value && item.base === protocolBase(ecosystem.value)
+        ? "默认源（官方）"
+        : "默认源";
 }
 
 function reset() {
@@ -82,7 +130,7 @@ function reset() {
 watch(active, reset);
 watch(proxy, clearChecks);
 
-async function open(id: string) {
+async function open(id: string, source?: string) {
     if (visible.value || loading.value) return;
     active.value = id;
     proxy.value = "@inherit";
@@ -90,6 +138,13 @@ async function open(id: string) {
     value.value = undefined;
     conflicted.value = false;
     await reload();
+    if (!source || !writable.value) return;
+    const target = rows.value.find((item) => item.id === source);
+    if (!target || changed.value) {
+        issue.value = "依赖源或出口已经变化，请核对最新目录后编辑。";
+        return;
+    }
+    begin(target);
 }
 
 async function discardEdit() {
@@ -102,12 +157,13 @@ async function discardEdit() {
         }))
     );
 }
-async function close(add?: DependencyRepository) {
+async function close(add?: DependencyRepository, order?: string) {
     if (loading.value || !(await discardEdit())) return;
     editing.value = undefined;
     reset();
     visible.value = false;
-    if (changed.value || add || conflicted.value) emit("refresh", add);
+    if (changed.value || add || order || conflicted.value)
+        emit("refresh", add, order);
 }
 async function reload() {
     if (loading.value || !(await discardEdit())) return;
@@ -127,7 +183,11 @@ async function reload() {
 }
 
 function begin(item?: DependencyRepository) {
-    if (!writable.value || (item && (item.builtin || usage(item)))) return;
+    if (
+        !writable.value ||
+        (item && ((!unified.value && item.builtin) || protectedSource(item)))
+    )
+        return;
     reset();
     original.value = item?.id;
     editing.value = item
@@ -141,7 +201,28 @@ function begin(item?: DependencyRepository) {
               builtin: false,
               enabled: true,
           };
-    nextTick(() => idInput.value?.focus());
+    nextTick(() => (item ? baseInput : idInput).value?.focus());
+}
+function restoreDefault() {
+    if (
+        !writable.value ||
+        !unified.value ||
+        !ecosystem.value ||
+        hasDefault.value
+    )
+        return;
+    reset();
+    original.value = undefined;
+    editing.value = {
+        id: "@official",
+        ecosystem: active.value,
+        kind: "OFFICIAL",
+        base: protocolBase(ecosystem.value),
+        credential: false,
+        builtin: true,
+        enabled: true,
+    };
+    nextTick(() => baseInput.value?.focus());
 }
 function cancel() {
     editing.value = undefined;
@@ -150,7 +231,11 @@ function cancel() {
 function changeKind() {
     if (editing.value) editing.value.credential = false;
 }
-async function persist(repositories: DependencyRepository[], success: string) {
+async function persist(
+    repositories: DependencyRepository[],
+    success: string,
+    groups = value.value?.groups,
+) {
     if (!value.value || !writable.value) return;
     reset();
     loading.value = true;
@@ -158,6 +243,7 @@ async function persist(repositories: DependencyRepository[], success: string) {
         const data = await saveDependencyCatalog({
             ...value.value,
             repositories,
+            groups,
         });
         if (!data) throw new Error("未收到保存结果，请重新加载核对。");
         value.value = data;
@@ -178,19 +264,102 @@ async function persist(repositories: DependencyRepository[], success: string) {
     }
 }
 
+// 删除或停用已引用的源时，仅更新当前生态的出口，并保留其他代理组合及其优先级。
+async function applyChange(
+    originalItem: DependencyRepository,
+    replacement?: DependencyRepository,
+) {
+    if (!value.value || !writable.value || protectedSource(originalItem))
+        return;
+    const current = value.value;
+    const name = displayName(originalItem);
+    const used = inUse(originalItem);
+    const removing = !replacement;
+    const action = removing
+        ? "删除"
+        : replacement.enabled === originalItem.enabled
+          ? "修改"
+          : replacement.enabled
+            ? "启用"
+            : "停用";
+    let groups = current.groups;
+    let impact = "";
+    if (used && !replacement?.enabled) {
+        const remaining = routes.value.filter(
+            (route) => route.source !== originalItem.id,
+        );
+        if (!remaining.length) {
+            issue.value =
+                "请先在依赖源页面添加备用出口并保存，至少保留一个可用出口。";
+            return;
+        }
+        groups = groups?.map((group) =>
+            group.ecosystem === originalItem.ecosystem
+                ? { ...group, routes: remaining }
+                : group,
+        );
+        impact = "将同步移除此源的全部出口，保留其余出口及代理顺序。";
+    } else if (used && replacement) {
+        if (originalItem.base !== replacement.base)
+            impact = `地址将从 ${originalItem.base} 改为 ${replacement.base}。请确认新地址可信。`;
+        if (originalItem.kind !== replacement.kind)
+            impact +=
+                replacement.kind === "PRIVATE"
+                    ? "类型将改为私有仓库。"
+                    : "类型将改为国内镜像。";
+        if (originalItem.credential !== replacement.credential)
+            impact += replacement.credential
+                ? "将启用 Worker 认证。"
+                : "将停用 Worker 认证。";
+        impact += "保留原有优先级和代理。";
+    }
+    if (used || removing) {
+        const result = await confirmAdmin({
+            title: action + "依赖源？",
+            message:
+                ecosystem.value?.label +
+                " · " +
+                name +
+                "。" +
+                impact +
+                (originalItem.credential ? "Worker 上的认证文件会保留。" : ""),
+            confirmLabel: "确认" + action,
+        });
+        if (!result || value.value !== current) return;
+    }
+    const entries = replacement
+        ? current.repositories.map((row) =>
+              isSource(row, originalItem.id) ? replacement : row,
+          )
+        : current.repositories.filter((row) => !isSource(row, originalItem.id));
+    await persist(
+        entries,
+        "已" +
+            action +
+            " " +
+            (replacement ? displayName(replacement) : name) +
+            "。" +
+            (used && !replacement?.enabled ? "已同步更新出口顺序。" : ""),
+        groups,
+    );
+}
+
 async function save() {
     if (!editing.value || !value.value || !writable.value) return;
     const item = editing.value;
     const previous = value.value.repositories;
     issue.value = repositoryIssue(item, previous, original.value);
     if (issue.value) return;
-    const rows = original.value
-        ? previous.map((row) => (row.id === original.value ? item : row))
-        : [...previous, item];
+    const id = original.value;
+    if (id) {
+        const before = previous.find((row) => isSource(row, id));
+        if (before) await applyChange(before, item);
+        return;
+    }
     await persist(
-        rows,
+        [...previous, item],
         "已保存 " +
-            item.id +
+            displayName(item) +
             "。" +
             (item.enabled
                 ? "添加到出口并保存顺序后才会使用。"
@@ -205,33 +374,11 @@ function confirmCatalog() {
         );
 }
 function toggle(item: DependencyRepository) {
-    if (!value.value || usage(item)) return;
-    return persist(
-        value.value.repositories.map((row) =>
-            row.id === item.id ? { ...row, enabled: !row.enabled } : row,
-        ),
-        (item.enabled ? "已停用 " : "已启用 ") + item.id + "。",
-    );
+    return applyChange(item, { ...item, enabled: !item.enabled });
 }
-async function remove(item: DependencyRepository) {
-    if (!value.value || item.builtin || usage(item)) return;
-    if (
-        !(await confirmAdmin({
-            title: "删除依赖源？",
-            message:
-                "从 " +
-                ecosystem.value?.label +
-                " 中移除 " +
-                item.id +
-                "，保留 Worker 上的认证文件。",
-            confirmLabel: "确认删除",
-        }))
-    )
-        return;
-    await persist(
-        value.value.repositories.filter((row) => row.id !== item.id),
-        "已删除 " + item.id + "。",
-    );
+function remove(item: DependencyRepository) {
+    if (!unified.value && item.builtin) return;
+    return applyChange(item);
 }
 function verify(item: DependencyRepository) {
     if (value.value)
@@ -257,9 +404,11 @@ defineExpose({ open });
                 <p v-if="value" class="muted">
                     目录修订 {{ value.revision }} ·
                     {{
-                        value.managed
-                            ? "保存后更新可用来源，首选和备用顺序在依赖源页面设置。"
-                            : "当前部署未启用在线管理，目录只读。"
+                        !value.managed
+                            ? "当前部署未启用在线管理，目录只读。"
+                            : unified
+                              ? "预置源、默认源与自定义源均可管理。修改在用源会影响新任务。"
+                              : "当前服务仅支持启停预置源。"
                     }}
                 </p>
                 <button
@@ -340,12 +489,33 @@ defineExpose({ open });
                         新增依赖源
                     </button>
                 </div>
-                <p class="muted" v-if="ecosystem">
-                    官方源
-                    <code
-                        >https://{{ ecosystem.origin
-                        }}{{ ecosystem.prefix }}</code
+                <div class="actions" v-if="unified && !editing">
+                    <button
+                        type="button"
+                        class="secondary"
+                        :disabled="loading || conflicted"
+                        @click="close(undefined, active)"
                     >
+                        调整优先级
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary"
+                        v-if="value.managed && !hasDefault"
+                        :disabled="!writable"
+                        @click="restoreDefault"
+                    >
+                        重新添加默认源
+                    </button>
+                    <span class="muted"
+                        >返回出口列表上移、下移，保存后生效。</span
+                    >
+                </div>
+                <p
+                    class="muted"
+                    v-if="ecosystem && (!unified || editingDefault)"
+                >
+                    原始官方地址 <code>{{ protocolBase(ecosystem) }}</code>
                 </p>
                 <form v-if="editing" autocomplete="off" @submit.prevent="save">
                     <fieldset :disabled="loading">
@@ -356,6 +526,7 @@ defineExpose({ open });
                             >来源标识
                             <input
                                 ref="idInput"
+                                :readonly="protectedId"
                                 v-model.trim="editing.id"
                                 maxlength="64"
                                 placeholder="team-mirror"
@@ -365,7 +536,14 @@ defineExpose({ open });
                         </label>
                         <label
                             >来源类型
-                            <select v-model="editing.kind" @change="changeKind">
+                            <select v-if="editingDefault" disabled>
+                                <option>默认源</option>
+                            </select>
+                            <select
+                                v-else
+                                v-model="editing.kind"
+                                @change="changeKind"
+                            >
                                 <option value="DOMESTIC">国内镜像</option>
                                 <option value="PRIVATE">私有仓库</option>
                             </select>
@@ -373,6 +551,7 @@ defineExpose({ open });
                         <label class="wide"
                             >HTTPS 基础地址
                             <input
+                                ref="baseInput"
                                 v-model.trim="editing.base"
                                 maxlength="512"
                                 type="url"
@@ -427,15 +606,22 @@ defineExpose({ open });
                 </form>
                 <template v-else>
                     <p v-if="full" class="muted">
-                        自定义依赖源已达 128 项上限。
+                        已达 {{ unified ? 261 : 128 }} 个镜像和私有仓库上限。
                     </p>
-                    <p v-if="rows.some(usage)" class="muted">
-                        已在使用或在出口草稿中的源受保护。先返回依赖源页面移除对应出口，已生效的顺序还需点击「保存全部生态」。
+                    <p v-if="rows.some(protectedSource)" class="muted">
+                        {{
+                            unified
+                                ? "有未保存的出口草稿。请先保存或放弃草稿，再修改关联来源。"
+                                : "在用源受保护。请先从出口顺序移除并保存。"
+                        }}
+                    </p>
+                    <p v-else-if="rows.some(inUse)" class="muted">
+                        修改在用地址会保留优先级。停用或删除时同步移除该源的出口，至少需保留一个可用出口。
                     </p>
                     <p v-if="message" role="status">{{ message }}</p>
                     <div v-for="item in rows" :key="item.id" class="entry">
                         <div class="heading">
-                            <strong>{{ item.id }}</strong>
+                            <strong>{{ displayName(item) }}</strong>
                             <span
                                 class="state"
                                 :class="{ enabled: item.enabled }"
@@ -444,11 +630,13 @@ defineExpose({ open });
                             <span v-if="usage(item)">{{ usage(item) }}</span>
                         </div>
                         <p class="muted">
-                            {{ item.builtin ? "内置" : "自定义" }} ·
+                            {{ item.builtin ? "预置" : "自定义" }} ·
                             {{
-                                item.kind === "DOMESTIC"
-                                    ? "国内镜像"
-                                    : "私有仓库"
+                                item.kind === "OFFICIAL"
+                                    ? "默认出口"
+                                    : item.kind === "DOMESTIC"
+                                      ? "国内镜像"
+                                      : "私有仓库"
                             }}{{ item.credential ? " · Worker 认证" : "" }}
                         </p>
                         <code>{{ item.base }}</code>
@@ -478,10 +666,12 @@ defineExpose({ open });
                             </button>
                             <template v-if="value.managed">
                                 <button
-                                    v-if="!item.builtin"
+                                    v-if="unified || !item.builtin"
                                     type="button"
                                     class="secondary"
-                                    :disabled="!writable || !!usage(item)"
+                                    :disabled="
+                                        !writable || protectedSource(item)
+                                    "
                                     @click="begin(item)"
                                 >
                                     编辑
@@ -489,16 +679,20 @@ defineExpose({ open });
                                 <button
                                     type="button"
                                     class="secondary"
-                                    :disabled="!writable || !!usage(item)"
+                                    :disabled="
+                                        !writable || protectedSource(item)
+                                    "
                                     @click="toggle(item)"
                                 >
                                     {{ item.enabled ? "停用" : "启用" }}
                                 </button>
                                 <button
-                                    v-if="!item.builtin"
+                                    v-if="unified || !item.builtin"
                                     type="button"
                                     class="secondary danger-action"
-                                    :disabled="!writable || !!usage(item)"
+                                    :disabled="
+                                        !writable || protectedSource(item)
+                                    "
                                     @click="remove(item)"
                                 >
                                     删除
@@ -516,7 +710,13 @@ defineExpose({ open });
                             >
                         </p>
                     </div>
-                    <p v-if="!rows.length">当前类型只提供官方源。</p>
+                    <p v-if="!rows.length">
+                        {{
+                            unified
+                                ? "当前类型尚未登记依赖源。"
+                                : "当前类型只提供官方源。"
+                        }}
+                    </p>
                     <p class="muted">
                         平台按所选代理下载固定测试样本。验证停用项不会启用此源，也不会使用
                         Worker 的认证文件。
@@ -603,7 +803,7 @@ form {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .entry {
-        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
     .entry .actions {
         grid-area: 1/2/4/3;

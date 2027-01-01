@@ -349,6 +349,7 @@ class WorkflowToolchainMigrationTest {
         if (!prefix.isEmpty()) {
             managed = sources.saveCatalog(sources.catalog(), "admin").catalog();
             assertNull(claimWheels(catalog, true));
+            assertNull(claimWheels(catalog, true, true, false));
         }
         BuildClaimDto claim = claimWheels(catalog, true, managed != null);
         assertEquals(managed, claim.dependencySources().managedCatalog());
@@ -364,6 +365,13 @@ class WorkflowToolchainMigrationTest {
     private BuildClaimDto claimWheels(String catalog,
         boolean wheels,
         boolean managed) {
+        return claimWheels(catalog, wheels, managed, managed);
+    }
+
+    private BuildClaimDto claimWheels(String catalog,
+        boolean wheels,
+        boolean managed,
+        boolean completeCatalog) {
         return builds.claim(true,
             true,
             20,
@@ -378,7 +386,8 @@ class WorkflowToolchainMigrationTest {
             "linux/amd64",
             catalog,
             wheels,
-            managed);
+            managed,
+            completeCatalog);
     }
 
     private BuildClaimDto startApplication() {

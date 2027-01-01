@@ -189,6 +189,23 @@ public interface BuildTaskService {
         String worker,
         String targetPlatform);
 
+    /** 旧执行器仅声明首版私有目录能力。 */
+    BuildClaimDto claim(boolean platformPipeline,
+        boolean spkVersionOverride,
+        int pipelineSchemaVersion,
+        boolean upgradeHooks,
+        boolean httpsGit,
+        boolean heartbeat,
+        boolean composePipeline,
+        boolean scriptTasks,
+        boolean scriptFiles,
+        boolean scriptValues,
+        String worker,
+        String targetPlatform,
+        String dependencySourcesSha256,
+        boolean pythonWheels,
+        boolean dependencyCatalog);
+
     /**
      * 领取时核对 Worker 的依赖源目录，旧版仅能领取不需新策略的任务。
      *
@@ -207,6 +224,7 @@ public interface BuildTaskService {
      * @param dependencySourcesSha256 Worker 部署授权摘要，可空
      * @param pythonWheels Worker 是否支持 BuildKit 离线 Python wheel
      * @param dependencyCatalog Worker 能否读取按摘要保存的依赖目录
+     * @param dependencyCatalogV2 Worker 能否解析包含默认源的完整受管目录
      * @return 本次租约或空
      */
     BuildClaimDto claim(boolean platformPipeline,
@@ -223,7 +241,8 @@ public interface BuildTaskService {
         String targetPlatform,
         String dependencySourcesSha256,
         boolean pythonWheels,
-        boolean dependencyCatalog);
+        boolean dependencyCatalog,
+        boolean dependencyCatalogV2);
 
     /**
      * 为支持心跳且仍有效的租约续期。

@@ -10,6 +10,7 @@ import zlib
 from sspks.build import sspks_auto_dependencies as auto, sspks_dependency_routes as routes
 from sspks.runtime.sspks_core import DependencyArchiveError
 from sspks.runtime.sspks_transport import WorkerApiError
+from sspks.sources.sspks_network import catalog_available
 from sspks.sources.sspks_resources import POLICY
 
 
@@ -128,7 +129,8 @@ def poll(request, password):
     _next_check = now + 10
     route = "/dependency-probes"
     try:
-        claim = request(password, route + "/claim", timeout=5)
+        fields = ["dependencyCatalogV2=true"] if catalog_available() else []
+        claim = request(password, route + "/claim", fields, timeout=5)
         if not claim:
             return
         identifier, lease = claim["id"], claim["leaseId"]

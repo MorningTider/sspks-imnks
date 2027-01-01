@@ -60,6 +60,11 @@ class Destination:
     credential: bool
     public_mirror: bool = False
 
+    @property
+    def official(self):
+        """A custom address in the default slot has the same trust as a public mirror."""
+        return self.name == "@official" and not self.public_mirror
+
     def address(self, resource):
         require(not self.strip or resource.startswith(self.strip + "/"))
         uri = urlsplit(self.base)
@@ -95,44 +100,87 @@ _NUGET = "api.nuget.org"
 _FLAT_CONTAINER = "/v3-flatcontainer"
 _METADATA = {"tool-npm", "tool-pypi", "tool-composer", "tool-packagist"}
 _FIELDS = {"id", "base", "ecosystem", "credential", "kind"}
+_MAX_REPOSITORIES = 261  # Preserve room for 5 original mirrors, 128 deployment rows and 128 custom rows.
 
 
-def _validate_repository(item, ecosystems):
-    require(isinstance(item, dict) and item.keys() == _FIELDS and _IDENTIFIER.fullmatch(item["id"])
+def _validate_repository(item, ecosystems, *, default=False):
+    require(isinstance(item, dict) and item.keys() == _FIELDS
             and (item["ecosystem"] in ecosystems or item["ecosystem"] in _METADATA)
-            and item["kind"] in ("DOMESTIC", "PRIVATE") and type(item["credential"]) is bool
-            and (not item["credential"] or (item["kind"] == "PRIVATE" and item["ecosystem"] not in _METADATA))
             and len(item["base"]) <= 512 and _BASE.fullmatch(item["base"]))
+    if default:
+        require(item["id"] == "@official" and item["kind"] == "OFFICIAL" and item["credential"] is False)
+    else:
+        require(_IDENTIFIER.fullmatch(item["id"]) and item["kind"] in ("DOMESTIC", "PRIVATE")
+                and type(item["credential"]) is bool
+                and (not item["credential"] or (item["kind"] == "PRIVATE" and item["ecosystem"] not in _METADATA)))
     uri = urlsplit(item["base"])
     require(uri.hostname and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
                                  for part in uri.hostname.split(".")) and (uri.port or 443) <= 65535)
 
 
-def _managed(bundle, deployed, ecosystems):
-    """A local deployment entry may only be switched on or off by the administrator."""
+def _directories(bundle, config, extra, ecosystems):
+    """The format and rows are authenticated together by the lease's snapshot digest."""
+    if "managedCatalog" not in bundle:
+        return _deployed(config, extra, ecosystems), None
     snapshot = read_snapshot(bundle["managedCatalog"])
-    require(snapshot.keys() == {"revision", "managed", "catalog", "repositories"} and snapshot["managed"] is True
+    fields = {"revision", "managed", "catalog", "repositories"}
+    require(snapshot.keys() in (fields, fields | {"format"}) and snapshot["managed"] is True
             and type(snapshot["revision"]) is int and snapshot["revision"] > 0
-            and snapshot["catalog"] == bundle["catalog"])
+            and snapshot["catalog"] == bundle["catalog"] and isinstance(snapshot["repositories"], list))
     rows = snapshot["repositories"]
-    require(isinstance(rows, list) and len(deployed) <= len(rows) <= len(deployed) + 128)
-    seen, selected = set(), {}
-    addresses = {(item["ecosystem"], item["base"]) for item in deployed.values()}
+    if "format" in snapshot:
+        require(type(snapshot["format"]) is int and snapshot["format"] == 2)
+        return _platform_directory(rows, ecosystems)
+    return _legacy_directory(rows, _deployed(config, extra, ecosystems), ecosystems), None
+
+
+def _entries(rows, ecosystems, *, platform=False):
     for row in rows:
         require(row.keys() == _FIELDS | {"builtin", "enabled"}
                 and type(row["builtin"]) is bool and type(row["enabled"]) is bool)
         item = {field: row[field] for field in _FIELDS}
-        _validate_repository(item, ecosystems)
+        _validate_repository(item, ecosystems, default=platform and item["id"] == "@official")
+        yield item, row["builtin"], row["enabled"]
+
+
+def _platform_directory(rows, ecosystems):
+    """The platform owns all rows. Only the reserved default ID is scoped by ecosystem."""
+    selected, defaults = {}, {}
+    names, scopes, addresses = set(), set(), set()
+    for item, builtin, enabled in _entries(rows, ecosystems, platform=True):
+        name, ecosystem = item["id"], item["ecosystem"]
+        address = ecosystem, item["base"]
+        require(address not in addresses)
+        addresses.add(address)
+        if name == "@official":
+            require(builtin and ecosystem not in scopes)
+            scopes.add(ecosystem)
+            if enabled:
+                defaults[ecosystem] = item["base"]
+        else:
+            require(name not in names and len(names) < _MAX_REPOSITORIES)
+            names.add(name)
+            if enabled and ecosystem in ecosystems:
+                selected[name] = item
+    return selected, defaults
+
+
+def _legacy_directory(rows, deployed, ecosystems):
+    """Unversioned snapshots retain the original immutable deployment checks."""
+    require(len(deployed) <= len(rows) <= len(deployed) + 128)
+    seen, selected = set(), {}
+    addresses = {(item["ecosystem"], item["base"]) for item in deployed.values()}
+    for item, builtin, enabled in _entries(rows, ecosystems):
         name = item["id"]
-        require(name not in seen and row["builtin"] == (name in deployed))
+        require(name not in seen and builtin == (name in deployed))
         seen.add(name)
-        if row["builtin"]:
+        if builtin:
             require(deployed[name] == item)
         else:
             address = item["ecosystem"], item["base"]
             require(address not in addresses)
             addresses.add(address)
-        if row["enabled"] and item["ecosystem"] in ecosystems:
+        if enabled and item["ecosystem"] in ecosystems:
             selected[name] = item
     require(deployed.keys() <= seen)
     return selected
@@ -147,6 +195,20 @@ def ecosystems_for(config):
     return ecosystems
 
 
+def _deployed(config, extra, ecosystems):
+    repositories = {}
+    additions = json.loads(extra, object_pairs_hook=_unique) if extra else []
+    require(isinstance(additions, list) and len(additions) <= 128)
+    # The platform's npm metadata entry mirrors the built-in file repository but is never downloadable.
+    tools = [dict(row, id="tool-" + row["id"], ecosystem="tool-npm")
+             for row in config["repositories"] if row["ecosystem"] == "npm"]
+    for item in config["repositories"] + tools + additions:
+        _validate_repository(item, ecosystems)
+        require(item["id"] not in repositories)
+        repositories[item["id"]] = item
+    return repositories
+
+
 def _catalog(bundle):
     data, extra = _read()
     fields = {"revision", "catalog", "groups"}
@@ -154,18 +216,7 @@ def _catalog(bundle):
             and bundle["revision"] > 0 and bundle["catalog"] == _digest(data, extra))
     config = json.loads(data, object_pairs_hook=_unique)
     ecosystems = ecosystems_for(config)
-    repositories = {}
-    additions = json.loads(extra, object_pairs_hook=_unique) if extra else []
-    require(isinstance(additions, list) and len(additions) <= 128)
-    # The platform's npm metadata entry mirrors the built-in file repository but is never downloadable.
-    tools = [dict(row, id="tool-npm-cn", ecosystem="tool-npm")
-             for row in config["repositories"] if row["id"] == "npm-cn"]
-    for item in config["repositories"] + tools + additions:
-        _validate_repository(item, ecosystems)
-        require(item["id"] not in repositories)
-        repositories[item["id"]] = item
-    if "managedCatalog" in bundle:
-        repositories = _managed(bundle, repositories, ecosystems)
+    repositories, defaults = _directories(bundle, config, extra, ecosystems)
     selected = {}
     require(isinstance(bundle["groups"], list) and 1 <= len(bundle["groups"]) <= len(ecosystems))
     for group in bundle["groups"]:
@@ -184,7 +235,12 @@ def _catalog(bundle):
             name, proxy = route["source"], route["proxy"]
             require(proxy in ("@inherit", "@direct") or _IDENTIFIER.fullmatch(proxy))
             if name == "@official":
-                target = Destination(name, "https://" + origin, "", proxy, False)
+                canonical = "https://" + origin + ecosystem["prefix"]
+                base = canonical if defaults is None else defaults[ecosystem["id"]]
+                if base == canonical:
+                    target = Destination(name, "https://" + origin, "", proxy, False)
+                else:
+                    target = Destination(name, base, ecosystem["prefix"], proxy, False, public_mirror=True)
             else:
                 repo = repositories[name]
                 require(repo["ecosystem"] == group["ecosystem"])
@@ -197,9 +253,21 @@ def _catalog(bundle):
 
     def hosts(key):
         origin = ecosystems[key]["origin"]
-        return {urlsplit(d.base).hostname for d in selected[origin]} if origin in selected else {origin}
+        if origin in selected:
+            return {urlsplit(d.base).hostname for d in selected[origin]}
+        if defaults is None:
+            return {origin}
+        return {urlsplit(defaults[key]).hostname} if key in defaults else set()
 
     require(hosts("maven").isdisjoint(hosts("maven-check")))
+    if defaults is not None:
+        # Single-source probes only carry their own group. Reject implicit use of an
+        # unrelated changed or deleted default if a request actually reaches it.
+        for name, ecosystem in ecosystems.items():
+            origin = ecosystem["origin"]
+            if defaults.get(name) != "https://" + origin + ecosystem["prefix"]:
+                key = origin + (_FLAT_CONTAINER if name == "nuget-files" else "")
+                selected.setdefault(key, [])
     return selected
 
 
@@ -271,13 +339,15 @@ def cache_scope():
 
 def destinations(origin):
     policy = _ACTIVE.get()
-    return policy.selected.get(origin) if policy else None
+    targets = policy.selected.get(origin) if policy else None
+    require(targets is None or targets)
+    return targets
 
 
 def public_alternatives(origin):
     choices = destinations(origin) or ()
     return (len({d.base for d in choices}) > 1 and any(d.public_mirror for d in choices)
-            and all(d.public_mirror or d.name == "@official" for d in choices))
+            and all(d.public_mirror or d.official for d in choices))
 
 
 def metadata_choices(choices):
@@ -339,10 +409,11 @@ def _key(origin, target, resource):
 
 def ordered(origin, base, resource=""):
     """Probe recovered routes in policy order. Keep cooling routes as a last resort."""
-    choices = destinations(origin)
     if base is None and origin == _NUGET and resource.startswith(_FLAT_CONTAINER + "/"):
         # An explicit private base always wins. Other V3 requests use the original metadata group.
-        choices = destinations(_NUGET + _FLAT_CONTAINER) or choices
+        choices = destinations(_NUGET + _FLAT_CONTAINER) or destinations(origin)
+    else:
+        choices = destinations(origin)
     if base is not None:
         choices = [d for d in choices or () if d.base == base]
         require(choices)

@@ -462,7 +462,7 @@ test("NuGet 文件与元数据共用主机时不混入另一个源的记录", as
         state.recent.value.map((item) => item.transfer.source),
         ["file-cache", "@official"],
     );
-    assert.match(await render(), /官方源统计可能包含/);
+    assert.match(await render(), /默认源统计可能包含/);
     state.active.value = "nuget";
     assert.deepEqual(
         state.recent.value.map((item) => item.transfer.source),
@@ -483,7 +483,7 @@ test("NuGet 文件与元数据共用主机时不混入另一个源的记录", as
         state.recent.value.map(({ transfer }) => transfer.requests),
         [2],
     );
-    assert.doesNotMatch(await render(), /官方源统计可能包含/);
+    assert.doesNotMatch(await render(), /默认源统计可能包含/);
     state.active.value = "nuget-files";
     assert.deepEqual(
         state.recent.value.map(({ transfer }) => transfer.requests),
@@ -528,4 +528,320 @@ test("慢文件验证只提交一次，停止等待和返回错误的任务标�
     await assert.rejects(start(new AbortController().signal), /本次任务/);
     assert.equal(gets, 1);
     assert.equal(posts, 2);
+});
+
+const publicSeed = {
+    id: "first",
+    ecosystem: "npm",
+    kind: "DOMESTIC",
+    base: "https://mirror.example/group",
+    enabled: true,
+    builtin: true,
+    credential: false,
+};
+const defaultSeed = {
+    ...publicSeed,
+    id: "@official",
+    kind: "OFFICIAL",
+    base: "https://managed.example/root",
+};
+
+test("默认源按生态管理，改址后不再标作官方源，停用后不得重新隐式选用", async (t) => {
+    const { state, render, calls } = await mount(t);
+    state.current.value = { ...data, defaults: [defaultSeed] };
+    state.add();
+    state.add();
+    assert.equal(state.routes.value[1].source, "@official");
+    const html = await render();
+    assert.match(html, /默认源.*managed.example\/root/s);
+    assert.doesNotMatch(html, /官方源 · registry.npmjs.org/);
+    state.current.value.defaults = [{ ...defaultSeed, ecosystem: "go" }];
+    assert.match(state.validation.value, /撤销|停用/);
+    state.remove(1);
+    assert.equal(state.validation.value, "");
+    state.remove(0);
+    assert.match(state.validation.value, /默认源/);
+    await state.checkRoutes();
+    await state.sync(true);
+    assert.deepEqual(calls, []);
+    state.add();
+    state.add();
+    assert.equal(state.routes.value[1].source, "private");
+});
+
+test("默认源同名跨生态可用，不能与其他镜像同址，默认标识和类型不可伪造", async () => {
+    const { repositoryIssue } = await vite.ssrLoadModule(
+        "/src/utils/dependencyCatalog.ts",
+    );
+    const other = { ...defaultSeed, ecosystem: "tool-npm" };
+    assert.equal(repositoryIssue(defaultSeed, [other]), "");
+    assert.equal(
+        repositoryIssue(defaultSeed, [other, defaultSeed], "@official"),
+        "",
+    );
+    assert.match(
+        repositoryIssue({ ...defaultSeed, base: publicSeed.base }, [
+            publicSeed,
+        ]),
+        /地址/,
+    );
+    assert.ok(repositoryIssue({ ...publicSeed, id: "@official" }, []));
+    assert.ok(repositoryIssue({ ...defaultSeed, builtin: false }, []));
+    assert.ok(repositoryIssue({ ...defaultSeed, credential: true }, []));
+    assert.ok(repositoryIssue({ ...defaultSeed, id: "custom" }, []));
+});
+
+test("同名默认源发生改址时保留旧草稿并提示冲突", async (t) => {
+    const { state } = await mount(t);
+    state.current.value = { ...data, defaults: [defaultSeed] };
+    state.add("@official");
+    state.refreshDirectory({
+        ...data,
+        catalog: "b".repeat(64),
+        defaults: [{ ...defaultSeed, base: "https://changed.example" }],
+    });
+    assert.equal(state.conflicted.value, true);
+    assert.equal(state.current.value.defaults[0].base, defaultSeed.base);
+    assert.equal(state.routes.value[0].source, "@official");
+});
+
+async function mountCatalog(t, initial, dirty = false) {
+    const Dialog = (
+        await vite.ssrLoadModule("/src/components/DependencyCatalogDialog.vue")
+    ).default;
+    const confirm = await vite.ssrLoadModule("/src/utils/adminConfirmation.ts");
+    const calls = [];
+    const catalog = {
+        revision: 3,
+        managed: true,
+        format: 2,
+        policyRevision: data.revision,
+        catalog: data.catalog,
+        repositories: [
+            publicSeed,
+            defaultSeed,
+            { ...defaultSeed, ecosystem: "go" },
+        ],
+        groups: [],
+        ...initial,
+    };
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === "/api/public/csrf")
+            return Response.json({
+                data: { headerName: "X-Test", token: "csrf" },
+            });
+        assert.equal(url, path + "/catalog");
+        if (!options.method) return Response.json({ data: catalog });
+        assert.equal(options.method, "PUT");
+        assert.equal(options.headers.get("X-Test"), "csrf");
+        const input = JSON.parse(options.body);
+        calls.push(input);
+        return Response.json({
+            data: {
+                ...input,
+                revision: input.revision + 1,
+                catalog: "b".repeat(64),
+                policyRevision:
+                    input.policyRevision +
+                    Number(
+                        JSON.stringify(input.groups) !==
+                            JSON.stringify(catalog.groups),
+                    ),
+            },
+        });
+    });
+    let state;
+    const app = createRenderer({
+        createComment: () => ({}),
+        insert() {},
+        remove() {},
+    }).createApp({
+        setup(_, ctx) {
+            state = Dialog.setup(
+                {
+                    directory: { ...data, groups: catalog.groups },
+                    draft: dirty
+                        ? [
+                              {
+                                  ecosystem: "npm",
+                                  routes: [{ source: "first", proxy: "corp" }],
+                              },
+                          ]
+                        : catalog.groups,
+                },
+                ctx,
+            );
+            return () => null;
+        },
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    t.after(() => app.unmount());
+    app.mount({});
+    await state.open("npm");
+    return { state, calls, confirm };
+}
+const savedGroups = [
+    {
+        ecosystem: "npm",
+        routes: [
+            { source: "first", proxy: "@direct" },
+            { source: "@official", proxy: "corp" },
+            { source: "first", proxy: "corp" },
+        ],
+    },
+    { ecosystem: "go", routes: [{ source: "@official", proxy: "@inherit" }] },
+];
+
+test("在用预置源改址需确认，保存后保留所有优先级、代理和其他生态的默认源", async (t) => {
+    const { state, calls, confirm } = await mountCatalog(t, {
+        groups: savedGroups,
+    });
+    state.begin(publicSeed);
+    assert.ok(state.editing.value);
+    state.editing.value.base = "https://updated.example/new";
+    let pending = state.save();
+    assert.equal(calls.length, 0);
+    confirm.finishAdminConfirmation(false);
+    await pending;
+    assert.equal(calls.length, 0);
+    pending = state.save();
+    confirm.finishAdminConfirmation(true);
+    await pending;
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].policyRevision, 1);
+    assert.equal(calls[0].repositories[0].base, "https://updated.example/new");
+    assert.deepEqual(calls[0].groups, savedGroups);
+    state.begin(defaultSeed);
+    state.editing.value.base = "https://new-default.example/new";
+    pending = state.save();
+    confirm.finishAdminConfirmation(true);
+    await pending;
+    assert.equal(
+        calls[1].repositories[1].base,
+        "https://new-default.example/new",
+    );
+    assert.deepEqual(calls[1].repositories[2], {
+        ...defaultSeed,
+        ecosystem: "go",
+    });
+});
+
+test("只修改在用源认证时确认实际变化，保留出口和代理", async (t) => {
+    const { state, calls, confirm } = await mountCatalog(t, {
+        groups: savedGroups,
+    });
+    state.begin(publicSeed);
+    state.editing.value.kind = "PRIVATE";
+    state.editing.value.credential = true;
+    const pending = state.save();
+    const message = confirm.pendingConfirmation.value?.message;
+    confirm.finishAdminConfirmation(true);
+    await pending;
+    assert.match(message, /启用 Worker 认证/);
+    assert.doesNotMatch(message, /地址将从/);
+    assert.deepEqual(calls[0].groups, savedGroups);
+    assert.equal(calls[0].repositories[0].credential, true);
+});
+
+test("停用与删除在用预置源同步移除该源全部出口，最后一个可用源受保护", async (t) => {
+    const { state, calls, confirm } = await mountCatalog(t, {
+        groups: savedGroups,
+    });
+    const pending = state.toggle(publicSeed);
+    assert.equal(calls.length, 0);
+    confirm.finishAdminConfirmation(true);
+    await pending;
+    assert.equal(calls[0].repositories[0].enabled, false);
+    assert.deepEqual(calls[0].groups, [
+        { ecosystem: "npm", routes: [savedGroups[0].routes[1]] },
+        savedGroups[1],
+    ]);
+    await state.remove(defaultSeed);
+    assert.match(state.issue.value, /备用|至少/);
+    assert.equal(calls.length, 1);
+    const remove = state.remove(state.value.value.repositories[0]);
+    confirm.finishAdminConfirmation(true);
+    await remove;
+    assert.equal(calls[1].policyRevision, 2);
+    assert.equal(calls[1].repositories.length, 2);
+});
+
+test("默认源删除只影响本生态，可按协议重新添加，未提交出口草稿不得被覆盖", async (t) => {
+    const { state, calls, confirm } = await mountCatalog(t, {
+        groups: savedGroups,
+    });
+    const pending = state.remove(defaultSeed);
+    confirm.finishAdminConfirmation(true);
+    await pending;
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].repositories, [
+        publicSeed,
+        { ...defaultSeed, ecosystem: "go" },
+    ]);
+    assert.deepEqual(calls[0].groups[0].routes, [
+        savedGroups[0].routes[0],
+        savedGroups[0].routes[2],
+    ]);
+    state.restoreDefault();
+    assert.equal(state.editing.value.base, "https://registry.npmjs.org");
+    await state.save();
+    assert.deepEqual(calls[1].repositories.at(-1), {
+        ...defaultSeed,
+        base: "https://registry.npmjs.org",
+    });
+});
+
+test("出口草稿中的源受保护，旧版目录不能编辑内置项", async (t) => {
+    const { state, calls } = await mountCatalog(t, {}, true);
+    state.begin(publicSeed);
+    assert.equal(state.editing.value, undefined);
+    await state.toggle(publicSeed);
+    assert.equal(calls.length, 0);
+    state.value.value.format = undefined;
+    state.begin(defaultSeed);
+    assert.equal(state.editing.value, undefined);
+});
+
+test("NuGet 文件默认跟随 V3 的改址，禁用无法分辨目标的默认源探测，独立设置后可探测", async (t) => {
+    const { state, render, calls } = await mount(t);
+    const host = "api.nuget.org";
+    const inherited = {
+        ...defaultSeed,
+        ecosystem: "nuget",
+        base: "https://nuget.example/redirected",
+    };
+    const files = {
+        ...defaultSeed,
+        ecosystem: "nuget-files",
+        base: "https://" + host + "/v3-flatcontainer",
+    };
+    state.current.value = {
+        ...data,
+        ecosystems: [
+            { id: "nuget", label: "V3", origin: host, prefix: "" },
+            {
+                id: "nuget-files",
+                label: "NuGet 文件",
+                origin: host,
+                prefix: "/v3-flatcontainer",
+            },
+        ],
+        defaults: [inherited, files],
+    };
+    state.active.value = "nuget-files";
+    assert.ok(state.inheritNuget.value);
+    const content = await render();
+    assert.match(content, /沿用 NuGet V3/);
+    assert.match(content, /nuget.example\/redirected/);
+    assert.match(content, /独立出口/);
+    assert.doesNotMatch(content, /api.nuget.org\/v3-flatcontainer/);
+    await state.checkRoutes();
+    assert.equal(calls.length, 0);
+    state.add("@official");
+    assert.equal(state.inheritNuget.value, false);
+    assert.match(await render(), /api.nuget.org\/v3-flatcontainer/);
+    state.remove(0);
+    state.current.value.defaults[1].base = "https://files.example/v3";
+    assert.equal(state.inheritNuget.value, false);
+    assert.match(await render(), /files.example\/v3/);
 });

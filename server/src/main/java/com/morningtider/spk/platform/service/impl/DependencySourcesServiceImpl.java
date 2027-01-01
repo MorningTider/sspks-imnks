@@ -122,7 +122,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
 
     @Override
     public DependencyCatalog catalog() {
-        return catalogs.active(storage.current()).directory();
+        DependencySourcesDo row = storage.current();
+        return catalogs.active(row).form(row.revision(), parse(row));
     }
 
     @Override
@@ -131,7 +132,37 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         String actor) {
         if (storage.lock() != 1) throw stale();
         DependencySourcesDo row = storage.current();
-        return catalogs.save(row, parse(row), input, actor);
+        View old = catalogs.active(row);
+        View next = catalogs.prepare(row, old, input);
+        List<Group> previous = parse(row);
+        List<Group> groups = input.groups();
+        if (groups == null ||
+            groups
+                .stream()
+                .anyMatch(group -> group == null || group.routes() == null)) throw invalid();
+        // 删除在用源只能与备用顺序一起提交，移除整组须单独在出口页明确恢复默认。
+        for (Group group : previous) {
+            if (groups
+                    .stream()
+                    .noneMatch(candidate ->
+                        group.ecosystem().equals(candidate.ecosystem()))) throw inUse();
+        }
+        for (Group group : groups) {
+            for (Route route : group.routes()) {
+                if (route == null || route.source() == null) throw invalid();
+                if (next.source(group.ecosystem(), route.source()) == null &&
+                    old.source(group.ecosystem(), route.source()) != null) throw inUse();
+            }
+        }
+        validatePolicy(groups, next);
+        boolean reorder = !previous.equals(groups);
+        if (reorder && !old.ready()) throw stale();
+        String digest = catalogs.save(next, actor);
+        if (reorder) {
+            writePolicy(row.revision(), digest, groups, actor);
+        } else if ((previous.isEmpty() || old.matches(row)) &&
+            storage.bindCatalog(digest) != 1) throw stale();
+        return catalog();
     }
 
     @Override
@@ -145,14 +176,9 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
             route == null ||
             !validProxy(route.proxy()) ||
             route.source() == null) throw invalid();
-        if ("@official".equals(route.source())) return new Repository("@official",
-            ecosystem,
-            "OFFICIAL",
-            "https://" + group.origin() + group.prefix(),
-            false);
+        // 允许对停用的候选地址做显式样本检测，执行租约仅接受启用行。
         return current
-            .directory()
-            .repositories()
+            .entries()
             .stream()
             .filter(item ->
                     route.source().equals(item.id()) &&
@@ -262,7 +288,9 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
             catalogs.ecosystems(),
             List.copyOf(current.enabled().values()),
             approved.names().stream().sorted().toList(),
-            !current.ready() || (!groups.isEmpty() && !current.matches(row)),
+            !current.ready() ||
+                (!effective(groups, current).isEmpty() &&
+                    !current.matches(row)),
             storage
                 .activity()
                 .stream()
@@ -270,7 +298,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
                     new Activity(item.reportedAt(),
                         parseTransfers(item.samplesJson()),
                         item.workerName()))
-                .toList());
+                .toList(),
+            List.copyOf(current.defaults().values()));
     }
 
     @Override
@@ -279,17 +308,25 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         if (storage.lock() != 1) throw stale();
         View current = catalogs.active(storage.current());
         if (!current.digest().equals(policy.catalog())) throw stale();
-        if (!current.ready() &&
-            policy.groups() != null &&
-            !policy.groups().isEmpty()) throw stale();
-        validate(policy.groups(), current);
+        if (!current.ready()) throw stale();
+        validatePolicy(policy.groups(), current);
+        writePolicy(policy.revision(),
+            current.digest(),
+            policy.groups(),
+            actor);
+        return read();
+    }
+
+    private void writePolicy(long revision,
+        String digest,
+        List<Group> groups,
+        String actor) {
         try {
-            if (storage.save(policy.revision(),
-                    current.digest(),
-                    JSON.writeValueAsString(policy.groups()),
+            if (storage.save(revision,
+                    digest,
+                    JSON.writeValueAsString(groups),
                     actor,
                     System.currentTimeMillis()) != 1) throw stale();
-            return read();
         } catch (IOException error) {
             throw new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_CONFIG);
         }
@@ -298,8 +335,8 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     @Override
     public List<Endpoint> metadata(String template, String route, Proxy proxy) {
         DependencySourcesDo row = storage.current();
-        List<Group> groups = parse(row);
         View current = catalogs.active(row);
+        List<Group> groups = effective(parse(row), current);
         List<Endpoint> destinations = new ArrayList<>();
         for (ToolMetadata provider : ToolMetadata.values()) {
             if (!provider.supports(template)) continue;
@@ -308,9 +345,9 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
                 if (!current.matches(row)) throw stale();
                 validate(List.of(group), current);
                 for (Route item : group.routes()) {
-                    String base = "@official".equals(item.source())
-                        ? provider.url("")
-                        : current.enabled().get(item.source()).base();
+                    String base = current
+                        .source(group.ecosystem(), item.source())
+                        .base();
                     boolean inherit = "@inherit".equals(item.proxy());
                     destinations.add(new Endpoint(provider.ecosystem().origin(),
                             base,
@@ -328,8 +365,14 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         return List.copyOf(destinations);
     }
 
-    private List<Group> workerGroups(DependencySourcesDo row) {
-        return parse(row)
+    private List<Group> effective(List<Group> groups, View current) {
+        return DependencySources.effective(groups,
+            catalogs.ecosystems(),
+            current.defaults().values());
+    }
+
+    private List<Group> workerGroups(DependencySourcesDo row, View current) {
+        return effective(parse(row), current)
             .stream()
             .filter(group -> !group.ecosystem().startsWith("tool-"))
             .toList();
@@ -338,24 +381,31 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     @Override
     public DependencySources snapshot() {
         DependencySourcesDo row = storage.current();
-        List<Group> groups = workerGroups(row);
-        if (groups.isEmpty()) return null;
         View current = catalogs.active(row);
+        List<Group> groups = workerGroups(row, current);
+        if (groups.isEmpty()) return null;
         if (!current.matches(row)) throw stale();
         validate(groups, current);
-        return new DependencySources(row.revision(),
+        return new DependencySources(Math.max(1, row.revision()),
             catalogs.fingerprint(),
             groups,
             current.managedCatalog());
     }
 
     @Override
-    public boolean compatible(String fingerprint, boolean managed) {
+    public boolean requiresCatalogV2() {
+        return catalogs.active(storage.current()).v2();
+    }
+
+    @Override
+    public boolean compatible(String fingerprint, boolean managed, boolean v2) {
         DependencySourcesDo row = storage.current();
-        if (workerGroups(row).isEmpty()) return true;
+        View current = catalogs.active(row);
+        if (workerGroups(row, current).isEmpty()) return true;
         return (catalogs.fingerprint().equals(fingerprint) &&
-            (row.catalogRevision() == 0 || managed) &&
-            catalogs.active(row).matches(row));
+            (row.catalogRevision() == 0 ||
+                (managed && (!current.v2() || v2))) &&
+            current.matches(row));
     }
 
     private List<Group> parse(DependencySourcesDo row) {
@@ -364,6 +414,24 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
         } catch (IOException error) {
             throw new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_SOURCE_CONFIG);
         }
+    }
+
+    private void validatePolicy(List<Group> groups, View current) {
+        validate(groups, current);
+        for (Ecosystem ecosystem : catalogs.ecosystems()) {
+            if (!current.defaults().containsKey(ecosystem.id()) &&
+                groups
+                    .stream()
+                    .noneMatch(group ->
+                        ecosystem.id().equals(group.ecosystem()))) throw inUse();
+        }
+    }
+
+    private Set<String> defaultHosts(View current, String ecosystem) {
+        Repository repository = current.defaults().get(ecosystem);
+        return repository == null
+            ? Set.of()
+            : Set.of(URI.create(repository.base()).getHost());
     }
 
     private void validate(List<Group> groups, View current) {
@@ -385,22 +453,22 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
                 if (route == null ||
                     !unique.add(route) ||
                     !validProxy(route.proxy())) throw invalid();
-                if ("@official".equals(route.source())) {
-                    targets.add(catalogs.ecosystem(group.ecosystem()).origin());
-                } else {
-                    Repository repo = current.enabled().get(route.source());
-                    if (repo == null ||
-                        !group.ecosystem().equals(repo.ecosystem())) throw invalid();
-                    targets.add(URI.create(repo.base()).getHost());
-                }
+                Repository repo = current.source(group.ecosystem(),
+                    route.source());
+                if (repo == null) throw invalid();
+                targets.add(URI.create(repo.base()).getHost());
             }
         }
         // Maven 的独立校验要求主源和校验源的所有备选主机互不重叠。
         Set<String> primary = hosts.getOrDefault("maven",
-            Set.of(catalogs.ecosystem("maven").origin()));
+            defaultHosts(current, "maven"));
         Set<String> secondary = hosts.getOrDefault("maven-check",
-            Set.of(catalogs.ecosystem("maven-check").origin()));
+            defaultHosts(current, "maven-check"));
         if (primary.stream().anyMatch(secondary::contains)) throw invalid();
+    }
+
+    private ResourceFetchException inUse() {
+        return new ResourceFetchException(ResourceFetchErrorCode.DEPENDENCY_CATALOG_IN_USE);
     }
 
     private ResourceFetchException stale() {

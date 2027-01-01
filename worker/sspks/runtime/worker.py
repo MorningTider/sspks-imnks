@@ -608,7 +608,7 @@ def run_task(password, workspace, lock_fd, active=None):
                     "executionPermit=true", "managedAcceptance=true",
                     f"acceptanceExtensionsSha256={extensions}", f"acceptanceContractsSha256={contracts}"]
     if catalog_available():
-        capabilities.append("dependencyCatalog=true")
+        capabilities.extend(("dependencyCatalog=true", "dependencyCatalogV2=true"))
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
     if schema in BUILDKIT_CAPABILITIES:
         capabilities.append("pythonWheels=true")
@@ -910,6 +910,7 @@ def exchange_task(exchange, workspace, lock_fd):
     (exchange / "dependency-sources").write_text(dependency_routes.catalog_hash(), encoding="ascii")
     if catalog_available():
         (exchange / "dependency-catalog").write_text("1", encoding="ascii")
+        (exchange / "dependency-catalog-v2").write_text("1", encoding="ascii")
     (exchange / "managed-acceptance").write_text(" ".join(installed_hashes()), encoding="ascii")
     (exchange / "script-tasks").touch()
     (exchange / "script-file-transfers").touch()

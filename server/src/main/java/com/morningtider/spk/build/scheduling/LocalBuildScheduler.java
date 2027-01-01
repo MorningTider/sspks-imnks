@@ -147,7 +147,8 @@ public class LocalBuildScheduler {
                 session.capacity().targetPlatform(),
                 session.dependencySourcesSha256(),
                 session.pythonWheels(),
-                session.dependencyCatalog());
+                session.dependencyCatalog(),
+                session.dependencyCatalogV2());
             monitor.observe("local",
                 schema,
                 session.capacity(),

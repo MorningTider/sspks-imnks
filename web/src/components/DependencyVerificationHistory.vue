@@ -7,6 +7,7 @@ import {
     queueDependencyProbe,
     readDependencyVerifications,
 } from "../api/dependencySources";
+import { defaultEndpoint, defaultName } from "../utils/dependencyCatalog";
 import { formatDateTime } from "../utils/dateTime";
 import { formatFileSize } from "../utils/packageFile";
 
@@ -15,6 +16,7 @@ const props = defineProps<{
     ecosystem: string;
     routes: DependencyRoute[];
     disabled: boolean;
+    inheritedDefault?: string;
     refresh: boolean | string;
 }>();
 
@@ -28,7 +30,15 @@ const readError = ref("");
 const routes = computed(() =>
     props.routes.length
         ? props.routes
-        : [{ source: "@official", proxy: "@inherit" }],
+        : defaultEndpoint(props.directory, props.ecosystem)
+          ? [{ source: "@official", proxy: "@inherit" }]
+          : [],
+);
+// 文件组和 V3 默认源共享 @official，单独探测时不能把 V3 改址误当成文件组默认地址。
+const inheritedSelection = computed(
+    () =>
+        !!props.inheritedDefault &&
+        routes.value[choice.value]?.source === "@official",
 );
 const sending = computed(() =>
     jobs.value.some((job) => job.worker === worker.value && !job.report),
@@ -85,6 +95,7 @@ async function submit() {
     const route = routes.value[choice.value];
     if (
         props.disabled ||
+        inheritedSelection.value ||
         !route ||
         !worker.value ||
         sending.value ||
@@ -169,7 +180,9 @@ onUnmounted(() => {
                         >
                             {{
                                 route.source === "@official"
-                                    ? "官方源"
+                                    ? inheritedDefault
+                                        ? "V3 默认源 · " + inheritedDefault
+                                        : defaultName(directory, ecosystem)
                                     : route.source
                             }}
                             · {{ describe(route.proxy) }}
@@ -179,7 +192,14 @@ onUnmounted(() => {
                 <button
                     type="button"
                     class="secondary"
-                    :disabled="disabled || busy || !worker || sending"
+                    :disabled="
+                        disabled ||
+                        busy ||
+                        !worker ||
+                        sending ||
+                        !routes.length ||
+                        inheritedSelection
+                    "
                     @click="submit"
                 >
                     {{ busy ? "提交中…" : sending ? "探测中…" : "提交探测" }}
@@ -188,6 +208,10 @@ onUnmounted(() => {
             <p v-else class="muted">
                 最近 90 秒未发现支持探测的空闲 HTTP
                 Worker。请确认实例已更新、在线且空闲，再刷新记录。
+            </p>
+            <p v-if="inheritedSelection" class="muted">
+                当前沿用 V3 默认源。请到 NuGet V3
+                组探测该地址，或先为文件组设置独立出口。
             </p>
             <p v-if="error" role="alert" class="error">{{ error }}</p>
         </details>
@@ -201,7 +225,11 @@ onUnmounted(() => {
         >
             <strong
                 >{{ job.worker || "平台" }} · {{ label(job.ecosystem) }} ·
-                {{ job.source === "@official" ? "官方源" : job.source }}</strong
+                {{
+                    job.source === "@official"
+                        ? defaultName(directory, job.ecosystem)
+                        : job.source
+                }}</strong
             >
             · {{ describe(job.proxy)
             }}<template v-if="job.proxy === '@inherit'"

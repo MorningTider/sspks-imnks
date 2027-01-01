@@ -191,6 +191,8 @@ class DependencyCatalogTest {
         assertFalse(json
                 .writeValueAsString(sources.snapshot())
                 .contains("managedCatalog"));
+        save(first).andExpect(status().isConflict());
+        first = current();
         entry(first, "go-cn").put("enabled", false);
         add(first, "py", "python", "https://files.example.org/region");
         add(first, "query", "tool-npm", "https://query.example.org");
@@ -207,7 +209,8 @@ class DependencyCatalogTest {
                 .stream()
                 .anyMatch(item -> "go-cn".equals(item.id())));
         assertFalse(sources.compatible(original, false));
-        assertTrue(sources.compatible(original, true));
+        assertFalse(sources.compatible(original, true));
+        assertTrue(sources.compatible(original, true, true));
         assertFalse(sources.compatible(active, true));
         assertEquals("https://goproxy.cn",
             sources
@@ -251,12 +254,17 @@ class DependencyCatalogTest {
         entry(editing, "py")
             .put("enabled", true)
             .put("base", "https://new.example.org");
-        save(editing).andExpect(status().isConflict());
+        save(editing).andExpect(status().isOk());
+        active = sources.read().catalog();
+        assertEquals("https://new.example.org",
+            sources
+                .verificationSource(active, "python", new Route("py", "edge"))
+                .base());
         ObjectNode deleting = current();
         ((ArrayNode) deleting.path("repositories")).remove(deleting.path("repositories").size() - 1);
         save(deleting).andExpect(status().isConflict());
         sources.save(new DependencySources(2, active, List.of()), "admin");
-        save(editing).andExpect(status().isOk());
+        save(editing).andExpect(status().isConflict());
         ObjectNode refreshed = current();
         entry(refreshed, "go-cn").put("enabled", true);
         ((ArrayNode) refreshed.path("repositories")).remove(refreshed.path("repositories").size() - 1);
@@ -300,7 +308,180 @@ class DependencyCatalogTest {
     }
 
     @Test
-    void malformedAddressesAndAlteredBuiltinRejected() throws Exception {
+    void readsLegacySnapshotUntilFirstSaveAndKeepsDeletedRowsDeletedAfterUpgrade() throws Exception {
+        String original = catalogs.fingerprint();
+        ObjectNode legacy = current();
+        legacy.remove(List.of("format", "policyRevision", "groups"));
+        legacy.put("revision", 3);
+        ((ArrayNode) legacy.path("repositories")).removeIf(row ->
+            "@official".equals(row.path("id").asText()));
+        entry(legacy, "npm-cn").put("enabled", false);
+        add(legacy, "custom", "go", "https://modules.example/v1");
+        byte[] data = json.writeValueAsBytes(legacy);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+        jdbc.update("UPDATE spk_dependency_catalog SET revision=3,digest=?,content=? WHERE id=1",
+            hash,
+            json.writeValueAsString(legacy));
+        catalogs.restore();
+        Group group = new Group("go", List.of(new Route("custom", "@direct")));
+        sources.save(new DependencySources(0, hash, List.of(group)), "admin");
+        assertTrue(sources.compatible(original, true));
+        assertEquals(hash, sources.snapshot().managedCatalog());
+        ObjectNode proposed = current();
+        assertEquals(3, proposed.path("revision").asLong());
+        assertFalse(entry(proposed, "npm-cn").path("enabled").asBoolean());
+        ((ArrayNode) proposed.path("repositories")).removeIf(row ->
+            "go-cn".equals(row.path("id").asText()));
+        entry(proposed, "custom").put("base", "https://modules.example/v2");
+        save(proposed)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.revision").value(4));
+        assertFalse(sources.compatible(original, true));
+        assertTrue(sources.compatible(original, true, true));
+        Path directory = home.resolve("private");
+        JsonNode frozen = json.readTree(Files.readAllBytes(directory.resolve(sources.snapshot().managedCatalog() + ".json")));
+        assertEquals(2, frozen.path("format").asInt());
+        assertFalse(frozen.has("groups"));
+        assertEquals(legacy,
+            json.readTree(Files.readAllBytes(directory.resolve(hash + ".json"))));
+        try {
+            ReflectionTestUtils.setField(catalogs,
+                "fingerprint",
+                "2".repeat(64));
+            ObjectNode review = current();
+            assertTrue(sources.read().requiresReview());
+            assertFalse(review.path("repositories").toString().contains("go-cn"));
+            assertEquals("https://modules.example/v2",
+                entry(review, "custom").path("base").asText());
+            save(review).andExpect(status().isOk());
+            assertTrue(sources.read().requiresReview());
+        } finally {
+            ReflectionTestUtils.setField(catalogs, "fingerprint", original);
+        }
+    }
+
+    @Test
+    void defaultsCannotBypassMavenSeparationOrRestoreDeletedFallback() throws Exception {
+        ObjectNode draft = current();
+        defaultSource(draft, "maven-check").put("base",
+            "https://repo.maven.apache.org/check");
+        save(draft).andExpect(status().isBadRequest());
+        draft = current();
+        defaultSource(draft, "maven").put("credential", true);
+        save(draft).andExpect(status().isBadRequest());
+        draft = current();
+        ((ArrayNode) draft.path("repositories")).removeIf(row ->
+                "maven".equals(row.path("ecosystem").asText()) &&
+                "@official".equals(row.path("id").asText()));
+        save(draft).andExpect(status().isConflict());
+        ((ArrayNode) draft.path("groups"))
+            .addObject()
+            .put("ecosystem", "maven")
+            .putArray("routes")
+            .addObject()
+            .put("source", "maven-cn")
+            .put("proxy", "@direct");
+        save(draft).andExpect(status().isOk());
+        ObjectNode state = current();
+        assertEquals(1, state.path("policyRevision").asLong());
+        mvc.perform(put(API)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(new DependencySources(1,
+                            state.path("catalog").asText(),
+                            List.of())))).andExpect(status().isConflict());
+        assertEquals(state, current());
+        assertFalse(sources
+                .read()
+                .defaults()
+                .stream()
+                .anyMatch(row -> row.ecosystem().equals("maven")));
+        assertTrue(sources
+                .read()
+                .defaults()
+                .stream()
+                .anyMatch(row -> row.ecosystem().equals("maven-check")));
+        ObjectNode release = current();
+        entry(release, "maven-cn").put("base",
+            "https://maven-central.storage-download.googleapis.com/elsewhere");
+        save(release).andExpect(status().isBadRequest());
+        assertEquals(state, current());
+    }
+
+    private ObjectNode defaultSource(ObjectNode input, String ecosystem) {
+        for (JsonNode row : input.path("repositories")) {
+            if ("@official".equals(row.path("id").asText()) &&
+                ecosystem.equals(row.path("ecosystem").asText())) return (ObjectNode) row;
+        }
+        throw new AssertionError("missing ecosystem default");
+    }
+
+    @Test
+    void replaceInUseSeedReorderAndRemoveWithoutResurrecting() throws Exception {
+        Group group = new Group("maven",
+            List.of(new Route("maven-cn", "@direct"),
+                new Route("@official", "edge")));
+        sources.save(new DependencySources(0, sources.read().catalog(), List.of(group)),
+            "admin");
+        ObjectNode draft = current();
+        entry(draft, "maven-cn").put("base", "https://team.example/public");
+        save(draft).andExpect(status().isOk());
+        assertEquals("https://team.example/public",
+            sources
+                .verificationSource(sources.read().catalog(),
+                    "maven",
+                    group.routes().getFirst())
+                .base());
+        DependencySources lease = sources.snapshot();
+        ObjectNode edited = current();
+        ArrayNode choices = (ArrayNode) edited.at("/groups/0/routes");
+        choices.add(choices.remove(0));
+        save(edited).andExpect(status().isOk());
+        assertEquals("@official",
+            sources.snapshot().groups().getFirst().routes().getFirst().source());
+        ObjectNode delete = current();
+        ((ArrayNode) delete.path("repositories")).removeIf(row ->
+            "maven-cn".equals(row.path("id").asText()));
+        save(delete).andExpect(status().isConflict());
+        ((ArrayNode) delete.at("/groups/0/routes")).remove(1);
+        save(delete).andExpect(status().isOk());
+        catalogs.restore();
+        assertFalse(current().path("repositories").toString().contains("maven-cn"));
+        assertTrue(Files.readString(home
+                    .resolve("private")
+                    .resolve(lease.managedCatalog() + ".json")).contains("https://team.example/public"));
+        assertEquals(List.of(new Route("@official", "edge")),
+            sources.snapshot().groups().getFirst().routes());
+    }
+
+    @Test
+    void defaultAddressWithoutSavedGroupAffectsWorkerAndToolMetadata() throws Exception {
+        ObjectNode draft = current();
+        defaultSource(draft, "npm").put("base", "https://public.example/npm");
+        defaultSource(draft, "tool-npm").put("base",
+            "https://query.example/tools");
+        save(draft).andExpect(status().isOk());
+        assertEquals("https://query.example/tools",
+            sources.metadata("pnpm", "direct", Proxy.NO_PROXY).getFirst().base());
+        assertEquals(List.of(new Group("npm", List.of(new Route("@official", "@inherit")))),
+            sources.snapshot().groups());
+        ObjectNode disable = current();
+        defaultSource(disable, "npm").put("enabled", false);
+        save(disable).andExpect(status().isConflict());
+        ((ArrayNode) disable.path("groups"))
+            .addObject()
+            .put("ecosystem", "npm")
+            .putArray("routes")
+            .addObject()
+            .put("source", "npm-cn")
+            .put("proxy", "@direct");
+        save(disable).andExpect(status().isOk());
+        assertEquals("npm-cn",
+            sources.snapshot().groups().getFirst().routes().getFirst().source());
+    }
+
+    @Test
+    void malformedAddressesAndDuplicateDefaultsRejected() throws Exception {
         ObjectNode original = current();
         for (String base : List.of("https://name:pass@repo.example",
             "http://insecure.example",
@@ -313,10 +494,10 @@ class DependencyCatalogTest {
             save(draft).andExpect(status().isBadRequest());
         }
         ObjectNode draft = original.deepCopy();
-        entry(draft, "npm-cn").put("base", "https://different.example");
+        entry(draft, "npm-cn").put("base", "https://registry.npmjs.org");
         save(draft).andExpect(status().isBadRequest());
         draft = original.deepCopy();
-        ((ArrayNode) draft.path("repositories")).remove(0);
+        ((ArrayNode) draft.path("repositories")).add(defaultSource(draft, "npm").deepCopy());
         save(draft).andExpect(status().isBadRequest());
         draft = original.deepCopy();
         add(draft, "extra", "tool-npm", "https://metadata.example")
@@ -368,7 +549,9 @@ class DependencyCatalogTest {
             save(current())
                 .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.errorCode").value("0090196"));
-            assertEquals(current, sources.catalog());
+            assertEquals(current.repositories(),
+                sources.catalog().repositories());
+            assertEquals(current.revision(), sources.catalog().revision());
             assertEquals(current.catalog(),
                 sources.snapshot().managedCatalog());
             assertEquals(1, sources.read().revision());

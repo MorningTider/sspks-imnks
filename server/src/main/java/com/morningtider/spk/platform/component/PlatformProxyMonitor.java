@@ -6,7 +6,7 @@ import com.morningtider.spk.platform.component.NetworkRoutes.Kind;
 import com.morningtider.spk.platform.component.NetworkRoutes.Test;
 import com.morningtider.spk.platform.component.NetworkRoutes.Watch;
 import com.morningtider.spk.platform.dto.DependencyDirectoryDto;
-import com.morningtider.spk.platform.dto.DependencySources.Ecosystem;
+import com.morningtider.spk.platform.dto.DependencySources;
 import com.morningtider.spk.platform.dto.DependencySources.Group;
 import com.morningtider.spk.platform.dto.DependencySources.Repository;
 import com.morningtider.spk.platform.dto.DependencySources.Route;
@@ -134,11 +134,14 @@ public class PlatformProxyMonitor {
                 null);
             DependencyDirectoryDto directory = sources.read();
             if (!directory.requiresReview()) {
-                if (directory.groups().isEmpty()) add(targets,
+                List<Group> groups = DependencySources.effective(directory.groups(),
+                    directory.ecosystems(),
+                    directory.defaults());
+                if (groups.isEmpty()) add(targets,
                     Kind.dependency,
                     policy.dependencyProxy(),
                     null);
-                for (Group group : directory.groups()) {
+                for (Group group : groups) {
                     boolean metadata = group.ecosystem().startsWith("tool-");
                     if (metadata && !tools) continue;
                     for (Route route : group.routes()) {
@@ -167,12 +170,11 @@ public class PlatformProxyMonitor {
         String ecosystem,
         String source) {
         if ("@official".equals(source)) {
-            for (Ecosystem item : directory.ecosystems()) {
-                if (item.id().equals(ecosystem)) return ("https://" +
-                    item.origin() +
-                    item.prefix() +
+            for (Repository item : directory.defaults()) {
+                if (item.ecosystem().equals(ecosystem)) return (item.base() +
                     ("nuget".equals(ecosystem) ? "/v3/index.json" : "/"));
             }
+            return null;
         }
         for (Repository repository : directory.repositories()) {
             if (repository.id().equals(source) &&

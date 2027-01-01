@@ -1,7 +1,9 @@
 package com.morningtider.spk.build.scheduling;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -13,6 +15,22 @@ import org.junit.jupiter.api.io.TempDir;
  * 长任务的本地资源报告只消费一次，观察失败不影响续租。
  */
 class PythonResourceSampleTest {
+
+    @Test
+    void catalogProtocolRequiresAnExplicitRegularMarker(@TempDir Path exchange) throws IOException {
+        Path legacy = Files.writeString(exchange.resolve("dependency-catalog"),
+            "1");
+        Path v2 = exchange.resolve("dependency-catalog-v2");
+        assertTrue(PythonBuildExecutor.hasMarker(legacy));
+        assertFalse(PythonBuildExecutor.hasMarker(v2));
+        Files.writeString(v2, "10");
+        assertFalse(PythonBuildExecutor.hasMarker(v2));
+        Files.writeString(v2, "1");
+        assertTrue(PythonBuildExecutor.hasMarker(v2));
+        Path link = Files.createSymbolicLink(exchange.resolve("marker-link"),
+            v2);
+        assertFalse(PythonBuildExecutor.hasMarker(link));
+    }
 
     @Test
     void processReadingsAreOptionalAndSeparateFromHostReports(@TempDir Path exchange) throws IOException {

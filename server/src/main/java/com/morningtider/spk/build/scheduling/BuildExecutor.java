@@ -67,6 +67,15 @@ public interface BuildExecutor {
         }
 
         /**
+         * 声明新版全量依赖目录协议。只支持旧目录的执行器不领取新版策略。
+         *
+         * @return 是否支持默认源改址和预置源删除
+         */
+        public default boolean dependencyCatalogV2() {
+            return false;
+        }
+
+        /**
          * 旧执行端默认不领取含离线 wheel 指令的任务。
          *
          * @return 是否具备 BuildKit 离线 Python 依赖准备能力

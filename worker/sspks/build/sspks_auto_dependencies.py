@@ -325,7 +325,7 @@ def _transfer(origin, resource, deadline, limit, write, target, *, go_storage=No
                                              "User-Agent": "SSPKS-Worker/1", **headers})
         with client.getresponse() as response:
             if (response.status == 302 and origin == destination == GO and resource.endswith(".zip")
-                    and (not target or target.name == "@official") and not headers):
+                    and (not target or target.official) and not headers):
                 # A separate client retains only the approved transport. The
                 # downloaded bytes still pass the normal go.sum h1 check.
                 return _transfer(origin, resource, deadline, limit, write, target,

@@ -150,5 +150,19 @@ public interface DependencySourcesService {
      * @param managed 是否支持读取私有目录
      * @return 当前 Worker 能否执行有依赖源要求的任务
      */
-    boolean compatible(String catalog, boolean managed);
+    default boolean compatible(String catalog, boolean managed) {
+        return compatible(catalog, managed, false);
+    }
+
+    /**
+     * 按 Worker 支持的授权清单版本决定是否可领取。
+     * @param catalog 部署指纹
+     * @param managed 能否读取共享目录
+     * @param v2 能否读取可替换预置项的完整清单
+     * @return 是否兼容当前生效出口
+     */
+    boolean compatible(String catalog, boolean managed, boolean v2);
+
+    /** 当前已保存目录是否要求第二版协议。 */
+    boolean requiresCatalogV2();
 }

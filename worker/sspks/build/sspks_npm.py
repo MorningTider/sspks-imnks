@@ -309,5 +309,5 @@ def inspect_index(data, name, selected, target):
         raise MirrorMetadataError("missing-release-date")
     # With mirror-only pnpm policies the lock already supplies the canonical path and strong digest.
     # Never use a registry-provided URL for the offline index.
-    if rewritten and any(d.name == "@official" for d in routes.destinations(NPM) or ()):
+    if rewritten and any(d.official for d in routes.destinations(NPM) or ()):
         raise MirrorMetadataError("rewritten-tarball")

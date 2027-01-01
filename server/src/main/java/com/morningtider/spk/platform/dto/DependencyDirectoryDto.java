@@ -16,7 +16,8 @@ public record DependencyDirectoryDto(long revision,
     List<Repository> repositories,
     List<String> proxies,
     boolean requiresReview,
-    List<Activity> activity) {
+    List<Activity> activity,
+    List<Repository> defaults) {
     /** 平台收到的单次构建统计，按提交时间倒序返回。 */
     public record Activity(long reportedAt,
         List<Transfer> transfers,

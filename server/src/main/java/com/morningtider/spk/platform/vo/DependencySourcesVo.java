@@ -16,7 +16,8 @@ public record DependencySourcesVo(long revision,
     List<Repository> repositories,
     List<String> proxies,
     boolean requiresReview,
-    List<DependencyDirectoryDto.Activity> activity) {
+    List<DependencyDirectoryDto.Activity> activity,
+    List<Repository> defaults) {
     /**
      * 提取页面可见的部署目录与策略。
      *
@@ -31,7 +32,8 @@ public record DependencySourcesVo(long revision,
             data.repositories(),
             data.proxies(),
             data.requiresReview(),
-            data.activity());
+            data.activity(),
+            data.defaults());
     }
 
     /** 仅选择已授权的来源，不接收地址或认证信息。 */
