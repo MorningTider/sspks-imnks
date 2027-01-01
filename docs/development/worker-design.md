@@ -253,6 +253,10 @@ Worker 声明支持受管目录后才能领取需要该能力的任务。租约�
 
 ### npm 和 pnpm 元数据兼容性
 
+构建协议沿用已批准的版本 20。HTTP Worker 通过 `buildkitPnpmRevisions` 申报已授权的修订 ID，本地交换目录写入 `buildkit-pnpm-revisions`。两端均使用逗号分隔的精确 ID，最多 32 个。服务端仅对匹配的修订在分页前校验 pnpm 目录兼容性，领单时再次检查项目环境快照、基础镜像、工具锁和已有输入。仅下发本次所需的出口组，允许声明的 wheel 使用独立挂载。旧客户端不申报时沿用原行为。
+
+Worker 对[冻结安装](../operations/dependency-sources.md#buildkit-冻结安装)再核对获准的修订和固定 Git 树。临时 Dockerfile 保留构建上下文的忽略规则和用户设置，安装进程只访问该次只读快照的回环服务。基于脚本的构建和 Python 子进程共用 PATH 包装。缓存作用域含项目、修订、架构、信任边界，试建还要匹配前次成功的候选镜像和组成来源。整轮证据校验通过后才提升试建缓存，回退仍隔离。回归见 `test_auto_dependencies`、`test_metadata_recovery`、`test_buildkit_pnpm_client`、`test_pnpm_metadata_cache`、`test_shared_cache`、`test_project_trial`。
+
 Worker 在下载依赖时按[当前租约的出口顺序](../operations/dependency-sources.md#npm-和-pnpm-元数据自动切换)处理元数据。检查对象是本次实际响应的来源、包坐标和所需字段，选择逻辑与上游项目名、仓库地址无关。
 
 1. 对已授权的匿名公共镜像，检查 npm 和 pnpm 所选版本的发布地址。识别镜像改写到自身且不符合当前多源规则的地址，pnpm 还检查锁定版本及对应发布时间是否齐全。

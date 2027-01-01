@@ -17,7 +17,7 @@ Maven 依据工具链中锁定的 Maven 和 JDK 版本准备插件及依赖。Wo
 | 步骤 | 工作目录中的输入 | 准备结果和约束 |
 | --- | --- | --- |
 | npm | `npm-shrinkwrap.json`、`package-lock.json` 或受限的 `package.json` 运行包模式 | 默认读取 v2 或 v3 锁，要求 HTTPS 地址和 SHA-256、384 或 512 的 SRI 摘要。GitHub 的 `tarball` 链接限精确版本标签或 40 位提交，通过已批准的 GitHub 归档出口取得原始字节并核对强摘要。容器使用 `npm ci --offline`。 |
-| pnpm | `pnpm-lock.yaml` | 锁文件格式 6.0、9.0 的标准 `packages` 映射。6.0 支持带精确版本的同级依赖组合，每种组合都要提供相同的文件摘要。读取分开声明工具和应用的多段锁文件，跳过明确不支持目标 Linux 架构的包，同一坐标出现矛盾的摘要或平台声明会停止。要求固定版本和 `resolution: {integrity: …}`。支持格式化工具换行的花括号写法和只含一个 integrity 的缩进块，拒绝重复声明及额外下载地址。核对公开版本的摘要和发布时间。容器内用本机回环只提供选中的版本、时间及压缩包，保留冻结安装和发布时间检查。自定义 tarball、Git 引用和特殊 YAML 写法需用归档。 |
+| pnpm | `pnpm-lock.yaml` | 锁文件格式 6.0、9.0 的标准 `packages` 映射。6.0 支持带精确版本的同级依赖组合，每种组合都要提供相同的文件摘要。读取分开声明工具和应用的多段锁文件，按完整锁文件校验发行时间和摘要，以满足 pnpm 的发布时长检查。明确不支持目标 Linux 架构的包只读取索引，不下载归档，同一坐标出现矛盾的摘要或平台声明会停止。要求固定版本和 `resolution: {integrity: …}`。支持格式化工具换行的花括号写法和只含一个 integrity 的缩进块，拒绝重复声明及额外下载地址。核对公开版本的摘要和发布时间。容器内用本机回环只提供选中的版本、时间及压缩包，保留冻结安装和发布时间检查。自定义 tarball、Git 引用和特殊 YAML 写法需用归档。 |
 | Yarn | `yarn.lock` | 支持 Classic v1 和强 SRI 摘要。Yarn 公共域名的同路径文件从 npm 获取，写入离线镜像。Berry 需用归档，私有地址见[依赖源协议](dependency-sources.md#来源协议)。 |
 | Python | `uv.lock`、`requirements.lock`、`requirements.txt`、`pyproject.toml` | 优先采用 uv v1 或带 SHA-256 的精确需求。存在 `pyproject.toml` 时另行读取构建声明，容器内通过 pip 离线安装构建后端。没有锁文件时可解析静态运行时依赖。 |
 | pip | `requirements.lock`、`requirements.txt`、`uv.lock` | 同样校验 wheel。默认构建命令读取 requirements 文件。只有 uv 锁文件的项目请用 Python 模板。动态范围、环境标记、源码包和 VCS 依赖需转成目标平台的精确需求或用归档。 |
@@ -101,7 +101,7 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 - 宿主机仅从 Git 固定树读取普通文件。默认来源限于 `registry.npmjs.org`、`files.pythonhosted.org`、`pypi.org`、`repo.maven.apache.org`、`maven-central.storage-download.googleapis.com`、`proxy.golang.org` 和 `static.crates.io` 的固定 HTTPS 路径。NuGet 使用 `api.nuget.org`。Composer PHAR 使用 `getcomposer.org`，库元数据使用 `repo.packagist.org`。公开 GitHub 发行物限于 `api.github.com` 的固定提交文件树和 `codeload.github.com` 的固定 ZIP 或强摘要锁定的 npm 归档路径。不跟随跳转，不读取项目提供的代理、凭证或自定义仓库配置。可在「网络与下载 → 依赖源」[按生态设置可信镜像、代理和故障切换](dependency-sources.md)。相关包名、版本和文件路径会发送至所选仓库。含私有坐标的项目应只配置可信内网出口，或使用离线归档。
 - 默认直连。管理员可在 Worker 进程环境设置 `SPK_TOOLCHAIN_HTTPS_PROXY=http://proxy.example:7890`。仅允许无认证的 HTTP CONNECT 代理，不得附带用户信息、路径或查询参数。隧道目标固定为已准入的 HTTPS 仓库及其授权端口，默认 443，Worker 仍校验原站证书。该地址不会传入构建容器。连接仅在当前依赖准备步骤内复用。
 - 项目缓存键包含项目范围、目标架构、工具、依赖源策略和内容摘要。缺少项目范围时按固定源码树隔离。命中后仍会复核摘要。元数据及双源核验可能仍需 HTTPS 请求。镜像和包管理器自身的固定制品独立处理。
-- Worker 私有缓存位于工作状态目录下的 `auto-dependencies`。按最近命中时间裁剪至 2 GiB、最多 60000 个文件。单个锁文件或元数据响应最多 12 MiB，普通 npm 元数据解压后单份最多 32 MiB。pnpm 版本索引按临时文件分段读取，检查锁中版本的发布地址、发布时间和完整性字段，单份解压上限为 64 MiB。元数据解压累计最多 4 GiB，单个制品最多 128 MiB。单次准备最多 4096 个依赖文件，预算 1 GiB，计入镜像核对数据、元数据和解压内容。任务还受磁盘预留空间、步骤时限和租约取消约束。
+- Worker 私有缓存位于工作状态目录下的 `auto-dependencies`。按最近命中时间裁剪至 2 GiB、最多 60000 个文件。单个锁文件或元数据响应最多 12 MiB，普通 npm 元数据解压后单份最多 32 MiB。pnpm 版本索引按临时文件分段读取，检查锁中版本的发布地址、发布时间和完整性字段，单份解压上限为 128 MiB，单条记录分段解析。元数据解压累计最多 4 GiB，单个制品最多 128 MiB。单次准备最多 4096 个依赖文件，预算 1 GiB，计入镜像核对数据、元数据和解压内容。任务还受磁盘预留空间、步骤时限和租约取消约束。
 - 未完成的依赖目录不会挂载。临时连接故障、响应中断及 HTTP 408、429、500、502、503、504 最多再试两次，依次等待 1 秒和 2 秒。证书、摘要、锁格式和来源错误直接停止。隔离重放禁止自动准备工具或下载依赖。管理员可在 Worker 上用 `SPK_TOOLCHAIN_PUBLIC_ENABLED=false` 停用公开工具链解析。
 
 ## 手工镜像后续扩展

@@ -365,6 +365,8 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         return failure(report, "runner", f"无法核验 linux/{platform} 通用验收镜像。请核对受信目录 acceptance-runners.json 中的清单摘要、本地镜像 ID 和架构。")
     except subprocess.TimeoutExpired:
         return failure(report, "timeout", HINTS["timeout"])
+    except gate.RestartRefused:
+        return failure(report, "restart", "目标应用重启验收失败。请检查二次启动、旧样本读回和数据库迁移记录。")
     except gate.Refused as exc:
         if str(exc) == "isolated application probe failed: protection-capture":
             return failure(report, "backup", "备份捕获失败（protection-capture）。请核对随包脚本的备份清单与实际生成的文件。")

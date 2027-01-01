@@ -125,6 +125,14 @@ public interface DependencySourcesService {
     DependencySources snapshot();
 
     /**
+     * 检查生态是否有实际生效的 Worker 出口，包括平台改址后的默认源。
+     *
+     * @param ecosystem 依赖生态
+     * @return 是否需要下发该生态的依赖源策略
+     */
+    public boolean hasWorkerGroup(String ecosystem);
+
+    /**
      * 只返回当前模板已覆盖的元数据出口。未覆盖的服务使用官方地址与工具目录代理。
      * @param template 构建模板
      * @param route 工具目录出口名

@@ -307,7 +307,10 @@ def inspect_index(data, name, selected, target):
         raise MirrorMetadataError("missing-locked-version")
     if times.keys() != selected.keys():
         raise MirrorMetadataError("missing-release-date")
-    # With mirror-only pnpm policies the lock already supplies the canonical path and strong digest.
-    # Never use a registry-provided URL for the offline index.
-    if rewritten and any(d.official for d in routes.destinations(NPM) or ()):
-        raise MirrorMetadataError("rewritten-tarball")
+    # A frozen pnpm lock supplies its own archive coordinates. A reviewed mirror's
+    # same-path rewrite is never followed: keep only dates and pins for the local index.
+    if rewritten:
+        for version, (sri, resource) in selected.items():
+            integrity(sri)
+            if resource != f"/{name}/-/{name.split('/')[-1]}-{version}.tgz":
+                raise MirrorMetadataError("rewritten-tarball")

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.build.component.WorkerRoutePolicy;
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
@@ -24,6 +25,7 @@ import com.morningtider.spk.platform.service.NetworkCatalogService;
 import java.net.Proxy;
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
 import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -292,6 +294,112 @@ class NetworkRoutesTest {
             null,
             null,
             null);
+    }
+
+    @Test
+    void pnpmIgnoresTheEntireDeclarationUnlessItIsBoundedAndExact() {
+        assertEquals(Set.of("first", "second-1"),
+            WorkerRoutePolicy.pnpmRevisions("first,first,second-1"));
+        assertTrue(WorkerRoutePolicy.pnpmRevisions(null).isEmpty());
+        for (String invalid : List.of("",
+            "a,",
+            "a,*",
+            "a,../b",
+            "a," + "b".repeat(65),
+            "abcdefghijklmnopqrstuvwxyzABCDEFG".replaceAll("(.)", "$1,") +
+                "tail")) {
+            assertTrue(WorkerRoutePolicy.pnpmRevisions(invalid).isEmpty());
+        }
+    }
+
+    @Test
+    void pnpmRequiresMatchingApprovedBuildkitInputsAndOnlyExposesTheRouteId() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        ObjectNode config = mapper.valueToTree(ServicePolicy.defaults());
+        config.put("dependencyProxy", "gateway");
+        ServicePolicy policy = mapper.treeToValue(config, ServicePolicy.class);
+        WorkerRoutePolicy routes = new WorkerRoutePolicy();
+        ReflectionTestUtils.setField(routes, "approved", registered(""));
+        BuildTaskDo task = new BuildTaskDo();
+        task.setSource("BRANCH");
+        BuildEnvironmentPlan plan = new BuildEnvironmentPlan(1,
+            true,
+            "local",
+            List.of(),
+            false);
+        ObjectNode draft = mapper.valueToTree(pipeline("buildkit-shell", "echo build"));
+        ObjectNode stage = (ObjectNode) draft.path("stages").get(0);
+        stage.put("autoToolchain", "buildkit");
+        stage.put("toolchainLock", "linux/amd64;bash=5;docker=28;buildx=0.21");
+        BuildPipelineDto revision = mapper.treeToValue(draft,
+            BuildPipelineDto.class);
+        boolean prepare = WorkerRoutePolicy.buildkitPnpm(task,
+            revision,
+            plan,
+            null);
+        assertTrue(prepare);
+        ResourceFetchSettings defaults = ResourceFetchSettings.defaults();
+        ResourceFetchSettings fetch = routes.forTask(defaults,
+            policy,
+            task,
+            revision,
+            null,
+            null,
+            null,
+            true,
+            prepare);
+        assertEquals("gateway", fetch.network().dependency());
+        assertFalse(mapper.writeValueAsString(fetch).contains("egress.example"));
+        assertSame(defaults,
+            routes.forTask(defaults,
+                policy,
+                task,
+                revision,
+                null,
+                null,
+                null,
+                true,
+                false));
+
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task, revision, plan, "application"));
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                revision,
+                BuildEnvironmentPlan.disabled(),
+                null));
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                revision,
+                new BuildEnvironmentPlan(2, true, "other", List.of(), false),
+                null));
+        task.setReplay(true);
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task, revision, plan, null));
+        task.setReplay(false);
+        task.setSource("WORKSPACE");
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task, revision, plan, null));
+        task.setSource("TAG");
+        for (String key : List.of("dependencyArchiveSha256",
+            "dependencyInput")) {
+            ObjectNode copy = draft.deepCopy();
+            ((ObjectNode) copy.path("stages").get(0)).put(key, "bound");
+            assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                    mapper.treeToValue(copy, BuildPipelineDto.class),
+                    plan,
+                    null));
+        }
+        for (String key : List.of("autoToolchain",
+            "toolchainLock",
+            "executor")) {
+            ObjectNode copy = draft.deepCopy();
+            ((ObjectNode) copy.path("stages").get(0)).remove(key);
+            assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                    mapper.treeToValue(copy, BuildPipelineDto.class),
+                    plan,
+                    null));
+        }
+        draft.remove("approvedBy");
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                mapper.treeToValue(draft, BuildPipelineDto.class),
+                plan,
+                null));
     }
 
     @Test

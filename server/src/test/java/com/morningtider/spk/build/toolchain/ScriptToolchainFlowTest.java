@@ -377,6 +377,9 @@ class ScriptToolchainFlowTest {
             printf '%s' "$SPK_UPGRADE_DATABASE" > "$TMPDIR/database"
             printf '%s' "$SPK_ACCEPTANCE_CONFIG" > "$TMPDIR/config"
             """ +
+                (schema == 20
+                    ? "printf revA,revB > \"$2/buildkit-pnpm-revisions\"\n"
+                    : "") +
                 "printf '" +
                 schema +
                 "' > \"$2/ready\"\ncat >/dev/null\n");
@@ -401,6 +404,8 @@ class ScriptToolchainFlowTest {
             new BuildEnvironmentMonitor());
         try (BuildExecutor.Session session = executor.prepare()) {
             assertEquals(schema, session.schemaVersion());
+            assertEquals(schema == 20 ? "revA,revB" : "",
+                session.buildkitPnpmRevisions());
             assertEquals(config, Files.readString(root.resolve("config")));
             assertEquals(database.toString(),
                 Files.readString(root.resolve("database")));

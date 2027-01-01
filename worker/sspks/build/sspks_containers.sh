@@ -146,6 +146,17 @@ checked_create() {
 
 start_builder() {
     template_options+=(--env "SPK_SOURCE_COMMIT=$commit" --env "SPK_SOURCE_REF=${SPK_WORKER_SOURCE_REF:-}")
+    if [[ -n ${SPK_WORKER_PNPM_INPUT:-} ]]; then
+        local mirror
+        mirror=$(resolve_worker_path "$SPK_WORKER_PNPM_INPUT")
+        if [[ ! -d "$mirror" || "$mirror" != "$(resolve_worker_path "$checkout")/"* || ! -f "$mirror/runner.cjs" ]]; then
+            echo "Invalid verified pnpm input." >&2
+            exit 2
+        fi
+        template_options+=(--mount "type=bind,src=$mirror,dst=/sspks-pnpm,readonly"
+                          --mount "type=bind,src=$script_dir/sspks/build/sspks_buildkit_pnpm.py,dst=/sspks-buildkit-pnpm.py,readonly"
+                          --env SPK_BUILDKIT_PNPM=1)
+    fi
     if [[ -n ${SPK_LAYER_EXPORT:-} ]]; then
         template_options+=(--mount "type=bind,src=$SPK_LAYER_EXPORT,dst=/spk-cache-out")
         if [[ -n ${SPK_LAYER_IMPORT:-} ]]; then

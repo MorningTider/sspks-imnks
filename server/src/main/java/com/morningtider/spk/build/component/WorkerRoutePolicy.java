@@ -1,5 +1,6 @@
 package com.morningtider.spk.build.component;
 
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
@@ -23,6 +24,11 @@ import org.springframework.stereotype.Component;
 /** 按租约实际可用的传输方式裁剪出口，并按本次启动时的部署授权验证。 */
 @Component
 public class WorkerRoutePolicy {
+
+    private static final int MAX_PNPM_REVISIONS = 32;
+    public static final int MAX_PNPM_REVISION_BYTES =
+        MAX_PNPM_REVISIONS * 65 - 1;
+    private static final Pattern REVISION_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     private static final Pattern LINE = Pattern.compile("\\R");
     private static final String CACHE = "# sspks-cache=project\n";
@@ -70,6 +76,40 @@ public class WorkerRoutePolicy {
         String sourceArchive,
         String applicationArchive,
         boolean enableMirror) {
+        return forTask(fetch,
+            policy,
+            task,
+            pipeline,
+            script,
+            sourceArchive,
+            applicationArchive,
+            enableMirror,
+            false);
+    }
+
+    /**
+     * 裁剪本次租约可用的出口。只传递授权标识和目录摘要。
+     *
+     * @param fetch 任务的资源获取设置
+     * @param policy 平台的服务出口设置
+     * @param task 任务快照
+     * @param pipeline 执行修订
+     * @param script 独立脚本
+     * @param sourceArchive 固定源码归档
+     * @param applicationArchive 固定应用归档
+     * @param enableMirror 项目授权使用目录镜像
+     * @param preparePnpm 本次租约已核准准备锁定的 pnpm 依赖
+     * @return 经部署目录复核的获取设置
+     */
+    public ResourceFetchSettings forTask(ResourceFetchSettings fetch,
+        ServicePolicy policy,
+        BuildTaskDo task,
+        BuildPipelineDto pipeline,
+        BuildScriptDto script,
+        String sourceArchive,
+        String applicationArchive,
+        boolean enableMirror,
+        boolean preparePnpm) {
         boolean packageOnly = applicationArchive != null;
         boolean git =
             !"WORKSPACE".equals(task.getSource()) &&
@@ -99,7 +139,7 @@ public class WorkerRoutePolicy {
         boolean dependency =
             !packageOnly &&
             (automaticSources(pipeline) ||
-                (!task.isReplay() && pythonWheels(pipeline)));
+                (!task.isReplay() && (preparePnpm || pythonWheels(pipeline))));
         boolean mirror =
             !packageOnly &&
             (enableMirror ||
@@ -144,6 +184,57 @@ public class WorkerRoutePolicy {
                         stage.autoToolchain() != null &&
                         !stage.autoToolchain().isBlank() &&
                         !stage.autoToolchain().startsWith("preset:")));
+    }
+
+    /**
+     * 本机和远程执行器共用修订授权格式，无效清单按未启用处理。
+     *
+     * @param declaration 逗号分隔的修订标识
+     * @return 本次领单授权的完整修订集合
+     */
+    public static Set<String> pnpmRevisions(String declaration) {
+        if (declaration == null ||
+            declaration.isEmpty() ||
+            declaration.length() > MAX_PNPM_REVISION_BYTES) return Set.of();
+        Set<String> ids = Set.copyOf(List.of(declaration.split(",", -1)));
+        if (ids.size() > MAX_PNPM_REVISIONS ||
+            !ids.stream().allMatch(REVISION_ID.asMatchPredicate())) return Set.of();
+        return ids;
+    }
+
+    /**
+     * 只允许与入队时授权的基础镜像匹配的已审批 BuildKit 步骤使用 npm 出口。
+     *
+     * @param task 执行任务
+     * @param pipeline 执行修订
+     * @param plan 已冻结的项目环境授权
+     * @param applicationArchive 已有应用归档，纯打包不再下载依赖
+     * @return 是否需要为支持该能力的 Worker 准备 npm 下载策略
+     */
+    public static boolean buildkitPnpm(BuildTaskDo task,
+        BuildPipelineDto pipeline,
+        BuildEnvironmentPlan plan,
+        String applicationArchive) {
+        return (applicationArchive == null &&
+            !task.isReplay() &&
+            !"WORKSPACE".equals(task.getSource()) &&
+            plan != null &&
+            plan.enabled() &&
+            pipeline != null &&
+            pipeline.approvedBy() != null &&
+            !pipeline.approvedBy().isBlank() &&
+            Integer.valueOf(BuildPipelineDto.BUILDKIT_TOOLS).equals(pipeline.schemaVersion()) &&
+            pipeline
+                .stages()
+                .stream()
+                .anyMatch(stage ->
+                        "buildkit-shell".equals(stage.executor()) &&
+                        "buildkit".equals(stage.autoToolchain()) &&
+                        stage.dependencyArchiveSha256() == null &&
+                        stage.dependencyInput() == null &&
+                        stage.toolchainLock() != null &&
+                        !stage.toolchainLock().isBlank() &&
+                        plan.baseImage().equals(stage.image())));
     }
 
     /**

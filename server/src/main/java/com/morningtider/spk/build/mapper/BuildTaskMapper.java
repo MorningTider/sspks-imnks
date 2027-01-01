@@ -12,6 +12,7 @@ import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptDto;
 import com.morningtider.spk.build.entity.BuildTaskDo;
 import java.util.List;
+import java.util.Set;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -156,6 +157,7 @@ public interface BuildTaskMapper extends BaseMapper<BuildTaskDo> {
         @Param("platform") String platform,
         @Param("acceptsSources") boolean acceptsSources,
         @Param("pythonWheels") boolean pythonWheels,
+        @Param("pnpmRevisions") Set<String> pnpmRevisions,
         @Param("limit") int limit,
         @Param("offset") int offset);
 

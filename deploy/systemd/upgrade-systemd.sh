@@ -44,7 +44,7 @@ if [[ -f "$incoming/runtime.list" || -e "$incoming/sspks" ]]; then
     test ! -L "$incoming/sspks"
     while IFS= read -r file; do
         [[ "$file" == sspks/* ]] || continue
-        [[ "$file" =~ ^sspks/([A-Za-z_]+/)?[a-zA-Z0-9_-]+\.(py|sh|json|png)$ ]]
+        [[ "$file" =~ ^sspks/([A-Za-z_]+/)?[a-zA-Z0-9_-]+\.(py|sh|json|png|cjs)$ ]]
         required_files+=("$file")
     done < "$incoming/runtime.list"
     required_files+=("${worker_files[@]}")

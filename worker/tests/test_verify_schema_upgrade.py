@@ -255,6 +255,24 @@ class SchemaUpgradeTest(ProfileTest):
             gate.check_delivery(self.arguments)
         docker.assert_not_called()
 
+    def test_final_delivery_restarts_target_in_same_database_and_requires_fresh_proof(self):
+        previous = gate.package(self.previous)
+        target = gate.package(self.target, True)
+        hooks = self.root / "hooks"
+        with patch.object(gate, "initialize"), patch.object(gate, "ledger") as ledger, \
+                patch.object(gate, "container", side_effect=lambda *a, **kw: nullcontext(
+                    "pg" if "--user" in a and "postgres" in a else "app")), \
+                patch.object(gate, "docker") as command:
+            command.side_effect = ["", "native-start", "", "native-start", "native-start"]
+            gate.run_pair(self.arguments, self.previous, previous, target, hooks=hooks, restart=True)
+            self.assertEqual([item.args[-2:] for item in command.call_args_list], [
+                ("migrate", "previous"), ("preupgrade", "previous"), ("postupgrade", "target"),
+                ("retry", "target"), ("restart", "target")])
+            self.assertEqual(ledger.call_args_list[-2:], [call("pg", target["ledger"])] * 2)
+            command.side_effect = ["", "native-start", "", "native-start", ""]
+            with self.assertRaisesRegex(gate.RestartRefused, "missing application start evidence"):
+                gate.run_pair(self.arguments, self.previous, previous, target, hooks=hooks, restart=True)
+
     def stage(self, folder, count):
         def put(name, value):
             path = folder / name
@@ -558,6 +576,23 @@ class NativeLifecycleTest(ProfileTest):
             probe.exercise(True, config)
         with patch.object(probe.loopback.Client, "send", side_effect=[login, *original, *new]):
             probe.exercise(False, config)
+        with patch.object(os, "readlink", return_value="/usr/bin/python3"), \
+                patch.object(probe, "lifecycle_command") as action, patch.object(probe, "wait_healthy") as healthy, \
+                patch.object(probe.loopback.Client, "send", side_effect=[login, *original]) as send:
+            probe.lifecycle("restart", self.state, config)
+            self.assertEqual(action.call_args_list, [
+                call(self.state, "start"), call(self.state, "status"), call(self.state, "stop"),
+                call(self.state, "status", expected=1)])
+            healthy.assert_called_once_with(None)
+            self.assertEqual([item.args[0]["path"] for item in send.call_args_list],
+                             ["session", "records/1", "resources/42", "resources/42"])
+        with patch.object(probe.loopback.Client, "send", side_effect=[login, info, (200, updated)]), \
+                self.assertRaisesRegex(probe.Failure, "http-content"):
+            probe.exercise(False, config, readback=True)
+        with patch.dict(spec, restart=[{"id": "ping", "path": "health", "expect": {"state": "ready"}}]), \
+                patch.object(probe.loopback.Client, "send", return_value=(200, b'{"state":"ready"}')), \
+                self.assertRaisesRegex(probe.Failure, "http-evidence"):
+            probe.exercise(False, config, readback=True)
         for index, response, error in [(2, (200, updated), "content"), (3, (206, initial[:11]), "range"),
                                        (4, (201, b'{"recordId":1}'), "identity-reused")]:
             sequence = [login, *original, *new]
@@ -574,6 +609,70 @@ class NativeLifecycleTest(ProfileTest):
                 self.fail("unexpected start")
             self.assertEqual(command.call_args_list, [call(self.state, "start")])
             process.assert_not_called()
+
+    @unittest.skipUnless(os.getenv("SSPKS_ACCEPTANCE_INTEGRATION") == "1", "requires isolated Docker")
+    def test_restart_reads_persistent_data_from_a_new_process_and_rejects_loss(self):
+        from sspks.acceptance.sspks_accept_sandbox import runner_image
+        from tests.test_accept_runtime import APP
+
+        image = runner_image(gate, "amd64", "synthetic")
+        (self.state / "version").write_text("2-1")
+        (self.state / "service.py").write_text(APP)
+        (self.state / "controller.py").write_text("""
+from pathlib import Path
+import os, signal, subprocess, sys
+pid = Path(os.environ["SYNOPKG_PKGVAR"]) / "pid"
+action = sys.argv[1]
+if action == "start":
+    os.environ["PORT"] = "8100"
+    child = subprocess.Popen([sys.executable, "-IB", "service.py"], start_new_session=True)
+    pid.write_text(str(child.pid))
+elif action == "status":
+    if not pid.exists():
+        raise SystemExit(1)
+    os.kill(int(pid.read_text()), 0)
+elif action == "stop":
+    os.kill(int(pid.read_text()), signal.SIGTERM)
+    pid.unlink()
+else:
+    raise SystemExit(2)
+""")
+        profile = fixture()
+        profile["protection"]["response"] = {"status": "ok"}
+        read = {"id": "content", "path": "records/${key}", "headers": {"Authorization": "Bearer local"},
+                "expect": {"items.0.name": "synthetic", "count": 1, "version": "2-1"}}
+        write = {"id": "create", "path": "records", "body": {"password": "local", "name": "synthetic"},
+                 "status": [201], "capture": {"key": "id"}}
+        profile["http"].update(preserve=["key"], groups={"seed": [write, read], "verify": [read, write]})
+        config = json.dumps(dict(self.config, package="synthetic", profile=profile))
+        mounts = []
+        for source, path in ((self.state.resolve(), "target"), (gate.PROBE, "tools/native_probe.py"),
+                             (gate.PROBE.with_name("sspks_upgrade_protocol.py"), "tools/sspks_upgrade_protocol.py"),
+                             (gate.WORKER / "sspks_probe_http.py", "tools/sspks_probe_http.py")):
+            mounts.extend(["--mount", f"type=bind,src={source},dst=/{path},readonly"])
+        with gate.container("--network", "none", "--init", "--platform", "linux/amd64",
+                            "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
+                            "--entrypoint", "python3", image, "-IB", "-c", "import time; time.sleep(120)") as app:
+            command = ["exec", "-i", app, "python3", "-IBS"]
+            gate.docker(*command, "-c", """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, "/tools")
+import native_probe as probe
+c = json.load(sys.stdin)
+probe.configure(c["profile"], c["package"])
+(probe.STATE / "config").mkdir(parents=True)
+(probe.STATE / "config/app.ini").write_text("enabled")
+(probe.STATE / "upgraded").write_text("1-1")
+with probe.native_service(Path("/target")):
+    probe.exercise(True, c)
+    probe.lifecycle_command(Path("/target"), "stop")
+""", data=config)
+            restart = [*command, "/tools/native_probe.py", "restart", "target"]
+            self.assertEqual(gate.docker(*restart, data=config), "native-start")
+            gate.docker(*command, "-c", "import os; os.unlink('/tmp/acceptance/catalog.db')")
+            with self.assertRaisesRegex(gate.Refused, "http-content"):
+                gate.docker(*restart, data=config)
 
 
 if __name__ == "__main__":

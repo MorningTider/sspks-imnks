@@ -84,6 +84,15 @@ public interface BuildExecutor {
             return false;
         }
 
+        /**
+         * 本地执行端必须显式声明已启用 BuildKit 的 pnpm 依赖准备。
+         *
+         * @return 部署授权使用平台 npm 依赖源的修订清单
+         */
+        public default String buildkitPnpmRevisions() {
+            return "";
+        }
+
         /** Worker 是否支持执行独立脚本。 */
         public default boolean scriptTasks() {
             return false;

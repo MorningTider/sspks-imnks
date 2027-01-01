@@ -157,6 +157,11 @@ echo "$SPK_DATA_DIR/catalog.db"
                         self.assertIn("protection-capture", result["diagnostics"][-1])
                     else:
                         self.assertIn("restart", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
+            with tempfile.TemporaryDirectory() as directory:
+                exercise.side_effect = gate.RestartRefused("missing application start evidence")
+                result = runner.inspect(self.artifact, self.digest, {}, Path(directory))
+                self.assertEqual("FAILED", result["status"])
+                self.assertEqual("FAILED", {c["id"]: c["status"] for c in result["checks"]}["restart"])
 
     def test_contract_must_match_real_scripts_and_prior_migration(self):
         legacy_declarations.install(self)
@@ -174,6 +179,7 @@ echo "$SPK_DATA_DIR/catalog.db"
         with tempfile.TemporaryDirectory() as directory:
             runner.store.exercise_delivery(tool, target, target, "2-1", None, Path(directory), False)
         tool.run_pair.assert_called_once()
+        self.assertIs(tool.run_pair.call_args.kwargs["restart"], True)
         (target / "scripts/preupgrade").write_text("changed")
         with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "脚本"):
             runner.store.exercise_delivery(tool, target, target, "2-1", None, Path(directory), False)

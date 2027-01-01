@@ -379,6 +379,14 @@ public class DependencySourcesServiceImpl implements DependencySourcesService {
     }
 
     @Override
+    public boolean hasWorkerGroup(String ecosystem) {
+        DependencySourcesDo row = storage.current();
+        return workerGroups(row, catalogs.active(row))
+            .stream()
+            .anyMatch(group -> ecosystem.equals(group.ecosystem()));
+    }
+
+    @Override
     public DependencySources snapshot() {
         DependencySourcesDo row = storage.current();
         View current = catalogs.active(row);

@@ -18,8 +18,10 @@ sspks/acceptance/sspks_probe_steps.py
 sspks/assets/default-package-icon-256.png
 sspks/assets/default-package-icon-64.png
 sspks/build/__init__.py
+sspks/build/pnpm_registry.cjs
 sspks/build/sspks_auto_dependencies.py
 sspks/build/sspks_auto_verify.py
+sspks/build/sspks_buildkit_pnpm.py
 sspks/build/sspks_catalog.py
 sspks/build/sspks_composer.py
 sspks/build/sspks_containers.sh

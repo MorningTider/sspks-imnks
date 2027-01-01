@@ -225,6 +225,7 @@ public interface BuildTaskService {
      * @param pythonWheels Worker 是否支持 BuildKit 离线 Python wheel
      * @param dependencyCatalog Worker 能否读取按摘要保存的依赖目录
      * @param dependencyCatalogV2 Worker 能否解析包含默认源的完整受管目录
+     * @param buildkitPnpmRevisions Worker 已授权使用 pnpm 依赖准备的 BuildKit 修订清单
      * @return 本次租约或空
      */
     BuildClaimDto claim(boolean platformPipeline,
@@ -242,7 +243,8 @@ public interface BuildTaskService {
         String dependencySourcesSha256,
         boolean pythonWheels,
         boolean dependencyCatalog,
-        boolean dependencyCatalogV2);
+        boolean dependencyCatalogV2,
+        String buildkitPnpmRevisions);
 
     /**
      * 为支持心跳且仍有效的租约续期。

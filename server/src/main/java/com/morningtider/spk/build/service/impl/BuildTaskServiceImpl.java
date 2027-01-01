@@ -858,7 +858,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             dependencySourcesSha256,
             pythonWheels,
             dependencyCatalog,
-            false);
+            false,
+            "");
     }
 
     @Override
@@ -878,7 +879,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         String dependencySourcesSha256,
         boolean pythonWheels,
         boolean dependencyCatalog,
-        boolean dependencyCatalogV2) {
+        boolean dependencyCatalogV2,
+        String buildkitPnpmRevisions) {
         admission.lockQueue();
         boolean acceptsSources = dependencySources.compatible(dependencySourcesSha256,
             dependencyCatalog,
@@ -887,6 +889,13 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         queueExpiry.expire(now);
         buildTaskMapper.pruneLiveOutput();
         AutomationSettings settings = platformSettings.automation();
+        Set<String> requested = WorkerRoutePolicy.pnpmRevisions(buildkitPnpmRevisions);
+        Set<String> pnpmRevisions =
+            !requested.isEmpty() &&
+            pipelineSchemaVersion >= BuildPipelineDto.BUILDKIT_TOOLS &&
+            dependencySources.hasWorkerGroup("npm")
+                ? requested
+                : Set.of();
         boolean wheelSupport =
             pythonWheels &&
             pipelineSchemaVersion >= BuildPipelineDto.BUILDKIT_TOOLS &&
@@ -910,6 +919,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     targetPlatform,
                     acceptsSources,
                     wheelSupport,
+                    pnpmRevisions,
                     settings.resourceScheduling()
                         ? BuildAdmission.PAGE_SIZE
                         : 1,
@@ -949,13 +959,22 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             BuildClaimDto.SOURCE_ARCHIVE_INPUT);
         String applicationArchive = pipelineMapper.findTaskArchive(task.getId(),
             BuildClaimDto.APPLICATION_INPUT);
-        DependencySources sources =
-            applicationArchive == null
-                ? leaseSources(task, revision, wheelSupport)
-                : null;
         BuildEnvironmentPlan plan = task.isReplay()
             ? null
             : environments.forTask(task.getId());
+        boolean preparePnpm =
+            revision != null &&
+            pnpmRevisions.contains(revision.id()) &&
+            WorkerRoutePolicy.buildkitPnpm(task,
+                revision,
+                plan,
+                applicationArchive);
+        // 目录不匹配时不允许以无策略的租约回退官方源。
+        if (preparePnpm && !acceptsSources) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
+        DependencySources sources =
+            applicationArchive == null
+                ? leaseSources(task, revision, wheelSupport, preparePnpm)
+                : null;
         // 裸 ID 也可能通过已记录的官方仓库恢复。Worker 仍只对带摘要的官方库应用拉取地址。
         boolean directoryMirror = plan != null && plan.enabled();
         ResourceFetchSettings fetch = workerRoutes.forTask(resourceFetchService.forTask(task.getProjectId(), task.getId()),
@@ -965,7 +984,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             script,
             sourceArchive,
             applicationArchive,
-            directoryMirror);
+            directoryMirror,
+            preparePnpm);
         buildTaskMapper.saveClaimTiming(task.getId(),
             WorkerLease.token(lease),
             now,
@@ -1005,27 +1025,30 @@ public class BuildTaskServiceImpl implements BuildTaskService {
 
     private DependencySources leaseSources(BuildTaskDo task,
         BuildPipelineDto pipeline,
-        boolean wheelSupport) {
+        boolean wheelSupport,
+        boolean preparePnpm) {
         boolean wheels =
             !task.isReplay() && WorkerRoutePolicy.pythonWheels(pipeline);
         // 用执行修订复核 SQL 预筛选，避免不支持新指令的执行端直接运行项目命令。
         if (wheels && !wheelSupport) throw new BuildException(BuildErrorCode.TOOLCHAIN_UNAVAILABLE);
         if (WorkerRoutePolicy.automaticSources(pipeline)) return dependencySources.snapshot();
-        if (!wheels) return null;
+        if (!wheels && !preparePnpm) return null;
         DependencySources snapshot = dependencySources.snapshot();
         if (snapshot == null) return null;
-        List<DependencySources.Group> python = snapshot
+        List<DependencySources.Group> groups = snapshot
             .groups()
             .stream()
             .filter(group ->
-                    "python".equals(group.ecosystem()) ||
-                    "pypi".equals(group.ecosystem()))
+                    (preparePnpm && "npm".equals(group.ecosystem())) ||
+                    (wheels &&
+                        ("python".equals(group.ecosystem()) ||
+                            "pypi".equals(group.ecosystem()))))
             .toList();
-        return python.isEmpty()
+        return groups.isEmpty()
             ? null
             : new DependencySources(snapshot.revision(),
                   snapshot.catalog(),
-                  python,
+                  groups,
                   snapshot.managedCatalog());
     }
 

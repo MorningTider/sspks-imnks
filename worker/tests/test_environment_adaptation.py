@@ -48,6 +48,15 @@ class EnvironmentTest(unittest.TestCase):
             trial.assert_called_once()
             self.assertIn("DIRECT", (self.workspace/"prepare-toolchain.log").read_text())
 
+    def test_buildkit_replacement_retains_reviewed_base_for_dependency_authorization(self):
+        self.step.update(executor="buildkit-shell", autoToolchain="buildkit")
+        with patch.object(env, "probe", side_effect=[
+                {}, {"bash":"5.2.3"}]), patch.object(env, "trial"):
+            result = self.run_plan()
+            self.assertEqual(OTHER, result["image"])
+            self.assertEqual(BASE, result["_preflightBaseImage"])
+            self.assertNotIn("_preflightBaseImage", self.step)
+
     def test_local_go_tool_donor_only_after_proof(self):
         self.step.update(workDirectory=".",command="go build .")
         self.manifest = {"go.mod":"module example.org/f\ngo 1.24\n"}

@@ -254,6 +254,7 @@ public class BuildWorkerController {
      * @param dependencyCatalog 是否支持本机共享的依赖源授权副本
      * @param dependencyCatalogV2 是否支持完整受管目录和可配置的默认源
      * @param pythonWheels 支持 BuildKit 在命令执行前准备离线 Python wheel
+     * @param buildkitPnpmRevisions 部署授权准备 pnpm 依赖的 BuildKit 修订清单
      * @param executionPermit 执行第一条项目命令前向平台申请许可
      * @param principal 已认证的节点账号
      * @return 任务与租约，队列为空时返回空数据
@@ -278,6 +279,7 @@ public class BuildWorkerController {
         @RequestParam(defaultValue = "false") boolean dependencyCatalog,
         @RequestParam(defaultValue = "false") boolean dependencyCatalogV2,
         @RequestParam(defaultValue = "false") boolean pythonWheels,
+        @RequestParam(defaultValue = "") String buildkitPnpmRevisions,
         @RequestParam(defaultValue = "false") boolean executionPermit,
         @RequestParam(defaultValue = "0") int executionVersion,
         @RequestParam(defaultValue = "0") int buildLimit,
@@ -341,7 +343,8 @@ public class BuildWorkerController {
             dependencySourcesSha256,
             pythonWheels,
             dependencyCatalog,
-            dependencyCatalogV2);
+            dependencyCatalogV2,
+            buildkitPnpmRevisions);
         boolean permit = heartbeat && executionPermit;
         if (claim != null && permit) buildTaskService.reserveExecution(claim.leaseId());
         environmentMonitor.observe(principal.getName(),

@@ -20,7 +20,7 @@ from unittest.mock import patch
 import zipfile
 
 from sspks.build import sspks_auto_dependencies as auto
-from sspks.build.sspks_steps import prepare_wheels
+from sspks.build.sspks_steps import prepare_buildkit_pnpm, prepare_wheels
 from sspks.runtime.sspks_core import DependencyArchiveError, BuildLeaseRevoked
 
 
@@ -471,6 +471,74 @@ snapshots:
                     os.killpg(process.pid, signal.SIGTERM)
         self.assertTrue((self.home / "node_modules/example/package.json").exists())
 
+    def buildkit_input(self, project, revision, *, allowed="rev1, rev2", policy=True, routes=True,
+                       replay=False, directory="src", replacement=None, **options):
+        step = dict(executor="buildkit-shell", image="approved", workDirectory=directory, autoToolchain="buildkit",
+                    toolchainLock="linux/amd64;python=3.12.16", **options)
+        task = dict(projectId=project, pipelineRevisionId=revision, replay=replay,
+                    environmentPlan=dict(enabled=policy, baseImage=step["image"]))
+        if replacement:
+            step.update(image=replacement, _preflightBaseImage=step["image"])
+        env = dict(self.env, SPK_WORKER_CACHE_SCOPE=revision, SPK_PROJECT_SCOPE=project,
+                   SPK_WORKER_VERIFIED_TREE=self.tree, SPK_WORKER_STAGE_DEPENDENCIES="wheels")
+        self.index += 1
+        token = auto.SOURCE.set(task)
+        try:
+            target = auto.routes.Destination("@official", "https://" + auto.NPM, "", "@direct", False)
+            with patch.dict(os.environ, SPK_BUILDKIT_PNPM_REVISIONS=allowed), patch.object(
+                    auto.routes, "destinations", return_value=[target] if routes else None):
+                prepare_buildkit_pnpm(step, self.workspace, self.index, "0" * 40, env, time.monotonic()+15,
+                                      self.workspace / "install.log")
+        finally:
+            auto.SOURCE.reset(token)
+        self.assertEqual(env["SPK_WORKER_STAGE_DEPENDENCIES"], "wheels")
+        return Path(env["SPK_WORKER_PNPM_INPUT"]) if "SPK_WORKER_PNPM_INPUT" in env else None
+
+    def test_buildkit_pnpm_requires_a_frozen_plan_route_and_explicit_revision(self):
+        self.pnpm()
+        for options in (dict(allowed="rev10"), dict(allowed="rev1,*"), dict(_preflightBaseImage="other"),
+                        dict(policy=False), dict(routes=False), dict(replay=True),
+                        dict(dependencyArchiveSha256="a"*64), dict(dependencyInput="archive"), dict(directory="other")):
+            with self.subTest(options=options):
+                self.assertIsNone(self.buildkit_input("application", "rev1", **options))
+        self.add(".npmrc", "@internal:registry=https://private.example\n")
+        self.assertIsNone(self.buildkit_input("application", "rev1"))
+        self.assertFalse(self.requests)
+
+    def test_buildkit_pnpm_survives_an_approved_preflight_replacement(self):
+        self.pnpm()
+        root = self.buildkit_input("lib", "rev1", replacement="selected")
+        self.assertTrue((root / "runner.cjs").is_file())
+
+    def test_buildkit_pnpm_uses_pinned_work_directory_and_preserves_wheels(self):
+        lock = self.pnpm()
+        self.add("client/pnpm-lock.yaml", lock)
+        for project, revision, path in (("lib", "rev1", "src"), ("service", "rev2", "src/client")):
+            root = self.buildkit_input(project, revision, directory=path)
+            self.assertEqual((root / "lock.sha256").read_text(), sha(lock.encode()))
+            self.assertEqual((root / ("registry" + self.resource)).read_bytes(), self.tarball)
+            self.assertTrue((root / "runner.cjs").is_file())
+        self.assertEqual(self.requests.count((auto.NPM, self.resource)), 2)
+
+    @unittest.skipUnless(os.environ.get("SSPKS_TEST_PNPM"), "Requires local pnpm for frozen BuildKit install")
+    def test_buildkit_loopback_rejects_changed_tree_then_installs_verified_inputs(self):
+        lock = self.pnpm()
+        root = self.buildkit_input("library", "rev1")
+        (self.home / "package.json").write_text(json.dumps(self.package))
+        (self.home / "pnpm").symlink_to(Path(os.environ["SSPKS_TEST_PNPM"]).resolve())
+        env = {**self.env, "CI": "true", "COREPACK_ENABLE_NETWORK": "0", "PATH": str(self.home)+":"+self.env["PATH"],
+               "HTTPS_PROXY": "http://127.0.0.1:1", "HTTP_PROXY": "http://127.0.0.1:1"}
+        cmd = ["node", root / "runner.cjs", base64.b64encode(b"pnpm install --frozen-lockfile").decode()]
+        for content in (lock + "\n", lock):
+            (self.home / "pnpm-lock.yaml").write_text(content)
+            proc = subprocess.run(cmd, cwd=self.home, env=env, capture_output=True, text=True, timeout=15)
+            if content != lock:
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("differs from the approved source", proc.stderr)
+            else:
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual((self.home / "node_modules/example/package.json").is_file(), content == lock)
+
     def test_uv_and_hashed_requirements_select_linux_wheels(self):
         filename = "demo-1.0-py3-none-any.whl"
         path = "/packages/aa/bb/" + "c" * 60 + "/" + filename
@@ -784,15 +852,19 @@ tasks.register("verify") {
         lock = manager + "---\n" + app
         self.assertEqual(len(auto.pnpm_packages(lock)), 2)
         self.add("pnpm-lock.yaml", lock)
-        root = self.stage("pnpm")
-        self.assertEqual(set(json.loads((root / "registry.json").read_text())), {"example"})
         self.content[auto.NPM, "/tool"] = json.dumps({
             "versions": {"1.0": {"dist": {"integrity": sri(b"tool")}}},
             "time": {"1.0": "2022-03-01T00:00:00.000Z"}}).encode()
+        root = self.stage("pnpm")
+        doc = json.loads((root / "registry.json").read_text())
+        self.assertEqual(set(doc), {"tool", "example"})
+        self.assertEqual(doc["tool"]["time"]["1.0"], "2022-03-01T00:00:00.000Z")
+        self.assertFalse((root / "registry/tool/-/tool-1.0.tgz").exists())
         self.content[auto.NPM, "/tool/-/tool-1.0.tgz"] = b"tool"
         self.env["SPK_WORKER_TARGET_PLATFORM"] = "linux/arm64"
         root = self.stage("pnpm")
         self.assertEqual(set(json.loads((root / "registry.json").read_text())), {"tool", "example"})
+        self.assertEqual((root / "registry/tool/-/tool-1.0.tgz").read_bytes(), b"tool")
         self.add("pnpm-lock.yaml", lock + manager.replace(sri(b"tool"), sri(b"other")))
         self.requests.clear()
         with self.assertRaisesRegex(DependencyArchiveError, "Conflicting pnpm"):
@@ -862,7 +934,9 @@ tasks.register("verify") {
             serve(550_000)
             with self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
                 stage.metadata(auto.NPM, "/demo")
-            serve(650_000)
+            serve(950_000)
+            self.assertEqual(stage.pnpm_metadata("demo", {"1.0.0"}), pinned)
+            serve(1_250_000)
             with self.assertRaisesRegex(DependencyArchiveError, "Oversized"):
                 stage.pnpm_metadata("demo", {"1.0.0"})
             self.assertFalse(auto.STREAMING_INDEX.get())

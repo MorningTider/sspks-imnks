@@ -88,8 +88,14 @@ class VerificationApiTest {
     @DynamicPropertySource
     static void configure(DynamicPropertyRegistry registry) {
         registry.add("platform.storage", () -> root.resolve("spk").toString());
+        registry.add("platform.local-build.enabled", () -> "false");
         registry.add("platform.local-build.tools-directory", () ->
-            root.toString());
+            root.resolve("no-build-tools").toString());
+        registry.add("SPK_VERIFY_TOOLS", () -> root.toString());
+        registry.add("SPK_VERIFY_PYTHON", () -> "python3");
+        registry.add("SPK_VERIFY_DOCKER_BIN", () -> root.toString());
+        registry.add("SPK_VERIFY_DOCKER_HOST",
+            () -> "unix:///test/docker.sock");
         registry.add("platform.local-build.state-directory", () ->
             root.resolve("state").toString());
     }
@@ -166,6 +172,38 @@ class VerificationApiTest {
         } finally {
             db.update("DELETE FROM upstream_workflow_runs WHERE project_id='example'");
         }
+    }
+
+    @Test
+    void ordinaryWorkerBuildRequiresRestartEvidenceFromConfiguredVerifier() throws Exception {
+        Path tool = root.resolve("sspks_acceptance.py");
+        String script =
+            VerificationToolTest.WRITER +
+            """
+            assert os.environ['PATH'].split(os.pathsep)[0] == str(Path(__file__).parent)
+            assert os.environ['DOCKER_HOST'] == 'unix:///test/docker.sock'
+            report.update(scope='CROSS',previousVersion='1.0-0',status='UNCOVERED')
+            report['checks'].append(dict(id='extension',status='PASSED',detail='ok'))
+            next(c for c in report['checks'] if c['id']=='backup')['status']='UNCOVERED'
+            output.write_text(json.dumps(report))
+            """;
+        Files.writeString(tool, script);
+        Report runtime = service.verify("example", "normal", target);
+        assertEquals("UNCOVERED", runtime.status());
+        assertTrue(runtime.message().contains("跨版本升级，已验证应用启动和重启"));
+        assertTrue(runtime.message().contains("1 项未覆盖"));
+        Files.writeString(tool,
+            script +
+                """
+                report['checks']=[c for c in report['checks'] if c['id']!='restart']
+                output.write_text(json.dumps(report))
+                """);
+        assertEquals("FAILED",
+            service.verify("example", "no-restart", target).status());
+        Files.delete(tool);
+        Report missing = service.verify("example", "missing", target);
+        assertEquals("FAILED", missing.status());
+        assertTrue(missing.message().contains("验收工具未就绪"));
     }
 
     @Test

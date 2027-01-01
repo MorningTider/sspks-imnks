@@ -193,6 +193,30 @@
                     AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives a
                                     WHERE a.task_id = t.id AND a.input_name = '@application-input')
             )
+            <if test="!pnpmRevisions.isEmpty()">
+                <!-- 只为启用 pnpm 准备的节点过滤目录冲突。旧节点和未授权项目仍使用已审批的原始命令。 -->
+                AND NOT EXISTS (
+                    SELECT 1 FROM spk_task_environment_plans env
+                    JOIN spk_build_stage_toolchains tc ON tc.revision_id = r.id AND tc.template = 'buildkit'
+                    JOIN spk_build_stage_buildkit bk ON bk.revision_id = tc.revision_id AND bk.position = tc.position
+                    JOIN spk_build_pipeline_stages step ON step.revision_id = bk.revision_id AND step.position = bk.position
+                    WHERE env.task_id = t.id AND json_extract(env.plan_json, '$.enabled') = 1
+                      AND r.id IN
+                      <foreach collection="pnpmRevisions" item="revision" open="(" separator="," close=")">
+                          #{revision}
+                      </foreach>
+                      AND json_extract(env.plan_json, '$.baseImage') = step.image
+                      AND r.schema_version = 20 AND trim(r.approved_by) != ''
+                      AND trim(tc.toolchain_lock) != '' AND step.artifact_path != ''
+                      AND t.source != 'WORKSPACE' AND NOT <include refid="replay"/>
+                      AND NOT EXISTS (SELECT 1 FROM spk_build_stage_dependencies dep
+                                      WHERE dep.revision_id = step.revision_id AND dep.position = step.position)
+                      AND NOT EXISTS (SELECT 1 FROM spk_build_stage_archive_inputs input
+                                      WHERE input.revision_id = step.revision_id AND input.position = step.position)
+                      AND NOT EXISTS (SELECT 1 FROM spk_build_task_archives a
+                                      WHERE a.task_id = t.id AND a.input_name = '@application-input')
+                )
+            </if>
         </if>
         <if test="!pythonWheels or !acceptsSources">
             <!-- BuildKit 以 Bash 步骤和独立标记存储。按首行在分页前排除旧 Worker 无法处理的声明。 -->

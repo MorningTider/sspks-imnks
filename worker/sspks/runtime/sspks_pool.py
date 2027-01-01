@@ -54,7 +54,7 @@ def installed_manifest():
             return None
         digest = hashlib.sha256()
         for name in names:
-            if not re.fullmatch(r"(sspks/([a-z_]+/)?)?[a-zA-Z0-9_-]+[.](py|sh|json|png)", name):
+            if not re.fullmatch(r"(sspks/([a-z_]+/)?)?[a-zA-Z0-9_-]+[.](py|sh|json|png|cjs)", name):
                 return None
             path = INSTALL_DIR / name
             if not path.is_file() or path.resolve() != path or path.stat().st_size > 32 * 1024 ** 2:

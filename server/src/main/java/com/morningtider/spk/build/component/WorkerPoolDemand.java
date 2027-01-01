@@ -262,6 +262,7 @@ public class WorkerPoolDemand {
             platform,
             true,
             pythonWheels && schema >= BuildPipelineDto.BUILDKIT_TOOLS,
+            Set.of(),
             BuildAdmission.PAGE_SIZE,
             offset);
     }

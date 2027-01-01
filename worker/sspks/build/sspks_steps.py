@@ -5,17 +5,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tarfile
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, NamedTuple, Protocol
 
 from sspks.sources.sspks_cache import account, byte_limit, lease, managed, prune_kind, trust_scope, ttl
-from sspks.sources.sspks_resources import POLICY, private_directory, resource_cache_root
+from sspks.sources.sspks_resources import POLICY, SOURCE, private_directory, resource_cache_root
 from sspks.runtime.sspks_core import (
     worker_target_platform,
     DependencyArchiveError,
@@ -175,16 +178,78 @@ class LayerSlot(NamedTuple):
     handle: BinaryIO | None
 
 
+class TrialLayers(NamedTuple):
+    scope: str
+    pending: list[LayerSlot]
+
+
+_TRIAL_LAYERS = ContextVar("trial_layers", default=None)
+
+
+@contextmanager
+def trial_layers(scope):
+    """Delay publication until every stage, its image evidence and the trial payload pass."""
+    batch = TrialLayers(scope, []) if scope else None
+    token = _TRIAL_LAYERS.set(batch)
+    try:
+        yield
+        if batch and batch.pending:
+            require_active_attempt()
+            for cache in batch.pending:
+                promote_layer_cache(cache)
+    finally:
+        _TRIAL_LAYERS.reset(token)
+        if batch:
+            for cache in batch.pending:
+                if cache.handle:
+                    cache.handle.close()
+
+
+def project_cache_enabled(step, environment):
+    """Never share layers with a replay or an unproven environment."""
+    if (step.get("executor") != "buildkit-shell" or not environment.get("SPK_WORKER_CACHE_SCOPE")
+            or (environment.get("SPK_WORKER_PROJECT_TRIAL") and _TRIAL_LAYERS.get() is None)
+            or environment.get("SPK_WORKER_REPLAY")
+            or not POLICY.get().get("cacheEnabled", True)):
+        return False
+    if (step.get("command") or "").startswith("# sspks-cache=project\n"):
+        return True
+    return (os.getenv("SPK_BUILDKIT_PROJECT_CACHE") == "true"
+            and step.get("autoToolchain") == "buildkit" and bool(step.get("toolchainLock")))
+
+
+def validated_layer_size(directory, limit):
+    """Recheck the same cache layout at publication and on later read-only mounts."""
+    try:
+        size = cache_size(directory)
+        if size > limit or not size:
+            return 0
+        for build in directory.iterdir():
+            index = build / "index.json"
+            if (not build.name.isdecimal() or not 1 <= int(build.name) <= 64
+                    or not index.is_file() or index.stat().st_size > 1048576):
+                return 0
+            document = json.loads(index.read_bytes())
+            if not isinstance(document, dict) or document.get("schemaVersion") != 2:
+                return 0
+            manifests = document.get("manifests")
+            if not isinstance(manifests, list) or not manifests or not all(isinstance(m, dict) for m in manifests):
+                return 0
+        return size
+    except (OSError, ValueError, RecursionError):
+        return 0
+
+
 def prepare_layer_cache(step, workspace, environment, index):
     """Never share a writable mount. A contending build can run without caching."""
-    if (environment.get("SPK_WORKER_PROJECT_TRIAL") or step.get("executor") != "buildkit-shell"
-            or not environment.get("SPK_WORKER_CACHE_SCOPE")
-            or not step.get("command", "").startswith("# sspks-cache=project\n")
-            or not POLICY.get().get("cacheEnabled", True)):
+    if not project_cache_enabled(step, environment):
         return None
     if overlay := step.get("_dockerfilePlan"):
         step = dict(step, _dockerfilePlan=overlay.fingerprint)
-    key = hashlib.sha256(json.dumps([trust_scope(environment), step], sort_keys=True).encode()).hexdigest()
+    identity = [trust_scope(environment), step]
+    if batch := _TRIAL_LAYERS.get():
+        identity.append(batch.scope)
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     handle = None
     try:
         limit = byte_limit(int(os.environ.get("SPK_WORKER_LAYER_CACHE_MIB", "4096")) * 1024**2)
@@ -205,6 +270,9 @@ def prepare_layer_cache(step, workspace, environment, index):
                 prior.rename(current)
         staged.mkdir()
         hit = current.is_dir() and time.time() - current.stat().st_mtime <= ttl()
+        if hit and not validated_layer_size(current, limit):
+            record_build_output(b"Project layer cache invalid or over budget. Rebuilding without import.\n")
+            hit = False
         if hit:
             os.utime(current)
             environment["SPK_LAYER_IMPORT"] = str(current)
@@ -224,17 +292,10 @@ def promote_layer_cache(cache):
         return
     staged, current, limit, handle = cache
     try:
-        size = cache_size(staged)
-        if size > limit or not size:
-            record_build_output(b"Layer cache skipped (empty or over budget).\n")
+        size = validated_layer_size(staged, limit)
+        if not size:
+            record_build_output(b"Layer cache skipped (empty, invalid or over budget).\n")
             return
-        for build in staged.iterdir():
-            index = build / "index.json"
-            if not build.name.isdecimal() or not index.is_file() or index.stat().st_size > 1048576:
-                return
-            document = json.loads(index.read_bytes())
-            if not isinstance(document, dict) or document.get("schemaVersion") != 2 or not document.get("manifests"):
-                return
         prior = current.with_suffix(".old")
         if prior.is_dir():
             shutil.rmtree(prior)
@@ -283,6 +344,55 @@ def prune_layer_cache(root, limit):
             total += size
 
 
+def buildkit_pnpm_revisions():
+    """Advertise an exact, bounded opt-in list. Invalid settings never authorize a subset."""
+    ids = {item.strip() for item in os.getenv("SPK_BUILDKIT_PNPM_REVISIONS", "").split(",") if item.strip()}
+    if len(ids) > 32 or any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item) for item in ids):
+        return ""
+    return ",".join(sorted(ids))
+
+
+def prepare_buildkit_pnpm(step, workspace, index, commit, environment, deadline, log_path):
+    """An operator authorizes specific reviewed revisions, never arbitrary repositories."""
+    task = SOURCE.get() or {}
+    plan = task.get("environmentPlan") or {}
+    revisions = buildkit_pnpm_revisions()
+    if (not revisions or task.get("pipelineRevisionId") not in revisions.split(",") or task.get("replay")
+            or not environment.get("SPK_WORKER_CACHE_SCOPE") or not environment.get("SPK_PROJECT_SCOPE")
+            or plan.get("enabled") is not True
+            or plan.get("baseImage") != step.get("_preflightBaseImage", step.get("image"))
+            or step.get("executor") != "buildkit-shell" or step.get("autoToolchain") != "buildkit"
+            or not step.get("toolchainLock") or step.get("dependencyArchiveSha256") or step.get("dependencyInput")
+            or environment.get("SPK_WORKER_EMPTY_SOURCE") == "1"):
+        return
+    if not dependencies.routes.destinations(dependencies.NPM):
+        dependency_log(log_path, "No explicit npm route in the lease. Keeping the approved BuildKit command.")
+        return
+
+    def read(name):
+        return dependencies.read_lock(workspace, environment.get("SPK_WORKER_VERIFIED_TREE") or commit,
+                                      step["workDirectory"], name, environment, deadline)
+
+    body = read("pnpm-lock.yaml")
+    if not body:
+        return
+    # Never submit private registry package names to public mirrors.
+    for file in (".npmrc", "pnpm-workspace.yaml"):
+        config = (read(file) or "").lower()
+        if any(marker in config for marker in ("registry", "_auth", "_password", "token")):
+            dependency_log(log_path, "Project-specific npm source detected. Keeping the approved BuildKit command.")
+            return
+    # Reuse the normal pnpm resolver and its trust boundary. A wheel declaration has a separate mount.
+    request = dict(step, executor="pnpm", autoToolchain="pnpm")
+    directory = dependencies.stage_auto_dependencies(
+        workspace, MAX_STEPS + index, request, commit, environment, deadline, log_path)
+    if directory is None:
+        return
+    (directory / "lock.sha256").write_text(hashlib.sha256(body.encode()).hexdigest(), encoding="ascii")
+    shutil.copyfile(Path(__file__).with_name("pnpm_registry.cjs"), directory / "runner.cjs")
+    environment["SPK_WORKER_PNPM_INPUT"] = str(directory)
+
+
 def prepare_wheels(step, workspace, index, commit, environment, deadline, log_path):
     """Only a header in the approved BuildKit command can request this input."""
     if step.get("executor") != "buildkit-shell":
@@ -328,6 +438,7 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
         prepare_inputs(workspace, index, step, commit, stage_environment, deadline, log_path)
     try:
         prepare_wheels(step, workspace, index, commit, stage_environment, deadline, log_path)
+        prepare_buildkit_pnpm(step, workspace, index, commit, stage_environment, deadline, log_path)
     except DependencyArchiveError as error:
         dependency_log(log_path, str(error))
         raise
@@ -360,7 +471,11 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
             archive.extractall(output, filter="data")
         archive_path.unlink()
         require_active_attempt()
-        promote_layer_cache(cache)
+        if cache and (batch := _TRIAL_LAYERS.get()):
+            batch.pending.append(cache)
+            cache = None  # The trial owns the lease through postflight.
+        else:
+            promote_layer_cache(cache)
         return output
     finally:
         if cache and cache.handle:

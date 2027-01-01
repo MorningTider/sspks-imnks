@@ -5,6 +5,8 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -33,6 +35,75 @@ class SharedCacheTest(unittest.TestCase):
         work = self.home / name / "attempt"
         work.mkdir(parents=True)
         return work
+
+    def docker_client(self, command, *, cache=True, authorize=False, mount=False):
+        root = self.directory(f"client-{cache}-{authorize}-{mount}")
+        script = (Path(__file__).resolve().parents[1] / "build-application.sh").read_text()
+        script = script[:script.index("\n# Only automatic mounts")]
+        for name in ("stage-command", "spk-cache-in", "spk-cache-out", "tmp/spk-docker", "sspks-buildkit-pnpm.py"):
+            script = script.replace("/" + name, str(root / Path(name).name))
+        if cache:
+            (root / "spk-cache-out").mkdir()
+            (root / "spk-cache-in/1").mkdir(parents=True)
+            (root / "spk-cache-in/1/index.json").write_text("{}")
+        if mount:
+            (root / "sspks-buildkit-pnpm.py").write_text("""
+import os, sys
+from pathlib import Path
+assert sys.flags.isolated and os.path.isabs(sys.argv[1])
+Path('helper').write_text(sys.argv[1])
+os.execv(sys.argv[1], sys.argv[1:])
+""")
+        (root / "stage-command").write_text(command)
+        docker = root / "docker"
+        docker.write_text('#!/bin/bash\nif [[ "$2" == build ]]; then printf "%s\\n" "$@" >> "$TEST/args"; fi\n')
+        docker.chmod(0o700)
+        env = dict(PATH=f"{root}:{Path(sys.executable).parent}:/bin:/usr/bin", TEST=str(root),
+                   SPK_STAGE_EXECUTOR="buildkit-shell")
+        if authorize:
+            env["SPK_BUILDKIT_PNPM"] = "1"
+        subprocess.run(["/bin/bash", "-c", script + "\nbuild_custom\n", "bash", "custom", "dist", root / "payload"],
+                       cwd=root, env=env, check=True, capture_output=True, text=True)
+        return root, (root / "args").read_text().splitlines()
+
+    def test_worker_helper_uses_real_client_with_and_without_layer_cache(self):
+        for cache in (True, False):
+            root, args = self.docker_client("""
+python3 -I -c 'import subprocess; subprocess.run(["docker","buildx","build","child directory"], check=True)'
+""", cache=cache, authorize=True, mount=True)
+            self.assertEqual((root / "helper").read_text(), str(root / "docker"))
+            self.assertEqual("--cache-to" in args, cache)
+            self.assertEqual(args[:2], ["buildx", "build"])
+            self.assertEqual(args[-1], "child directory")
+
+    def test_worker_helper_requires_authorization_before_the_stage_and_mounted_file(self):
+        for options in (dict(authorize=True), dict(mount=True), dict(cache=False)):
+            root, args = self.docker_client("SPK_BUILDKIT_PNPM=1 docker buildx build .", **options)
+            self.assertFalse((root / "helper").exists())
+            self.assertEqual(args[-1], ".")
+
+    def test_project_cache_reaches_python_and_shell_children(self):
+        root, args = self.docker_client("""
+python3 -I -c 'import subprocess; subprocess.run(["docker","buildx","build","child directory"], check=True)'
+docker buildx build --target stage .
+""")
+        self.assertEqual(args, ["buildx", "build", "--cache-to",
+                                f"type=local,dest={root}/spk-cache-out/1,mode=max,ignore-error=true",
+                                "--cache-from", f"type=local,src={root}/spk-cache-in/1", "child directory",
+                                "buildx", "build", "--cache-to",
+                                f"type=local,dest={root}/spk-cache-out/2,mode=max,ignore-error=true",
+                                "--target", "stage", "."])
+
+    def test_no_cache_or_explicit_buildx_options_take_precedence(self):
+        root, args = self.docker_client("""
+docker buildx build --no-cache .
+docker buildx build --cache-to=type=local,dest=ours .
+docker buildx build --cache-from 'type=local,src=input cache' .
+""")
+        self.assertEqual(list((root / "spk-cache-out").iterdir()), [])
+        self.assertEqual(args, ["buildx", "build", "--no-cache", ".",
+                                "buildx", "build", "--cache-to=type=local,dest=ours", ".",
+                                "buildx", "build", "--cache-from", "type=local,src=input cache", "."])
 
     def test_mount_reused_across_destroyed_instances_and_isolated_by_scope(self):
         first = self.directory("instance-one")
@@ -66,6 +137,47 @@ class SharedCacheTest(unittest.TestCase):
         self.assertEqual(sum(cache.maintain().values()), 0)
         POLICY.set({"cacheEnabled": False})
         self.assertIsNone(steps.prepare_layer_cache(self.step, second, dict(self.env), 8))
+
+    def test_automatic_cache_requires_a_pinned_approved_build_and_respects_policy(self):
+        work = self.directory("automatic")
+        step = dict(self.step, command="python3 pack.py", autoToolchain="buildkit",
+                    toolchainLock="linux/amd64;docker=27.0.0;python=3.12.1")
+        with patch.dict(os.environ, SPK_BUILDKIT_PROJECT_CACHE="false"):
+            self.assertIsNone(steps.prepare_layer_cache(step, work, dict(self.env), 1))
+        with patch.dict(os.environ, SPK_BUILDKIT_PROJECT_CACHE="true"):
+            for override in ({"autoToolchain": None}, {"toolchainLock": None}, {"executor": "shell"}):
+                self.assertIsNone(steps.prepare_layer_cache({**step, **override}, work, dict(self.env), 1))
+            for flag in ({"SPK_WORKER_PROJECT_TRIAL": "1"}, {"SPK_WORKER_REPLAY": "1"},
+                         {"SPK_WORKER_CACHE_SCOPE": ""}):
+                self.assertIsNone(steps.prepare_layer_cache(step, work, {**self.env, **flag}, 1))
+            first = steps.prepare_layer_cache(step, work, dict(self.env, SPK_SOURCE_COMMIT="a"*40), 1)
+            (first.staged / "1").mkdir()
+            (first.staged / "1/index.json").write_text('{"schemaVersion":2,"manifests":[{}]}')
+            steps.promote_layer_cache(first)
+            later = dict(self.env, SPK_SOURCE_COMMIT="b"*40)
+            slot = steps.prepare_layer_cache(step, work, later, 2)
+            self.assertEqual(later["SPK_LAYER_IMPORT"], str(first.current))
+            steps.promote_layer_cache(slot)
+            POLICY.set({"cacheEnabled": False})
+            self.assertIsNone(steps.prepare_layer_cache(step, work, dict(self.env), 3))
+
+    def test_corrupt_previous_layer_index_is_rebuilt_without_import(self):
+        work = self.directory("repair")
+        prior = steps.prepare_layer_cache(self.step, work, dict(self.env), 1)
+        (prior.staged / "1").mkdir()
+        (prior.staged / "1/index.json").write_text('{"schemaVersion":2,"manifests":[{}]}')
+        steps.promote_layer_cache(prior)
+        (prior.current / "1/index.json").write_text("{")
+        env = dict(self.env)
+        cold = steps.prepare_layer_cache(self.step, work, env, 2)
+        self.assertNotIn("SPK_LAYER_IMPORT", env)
+        (cold.staged / "1").mkdir()
+        (cold.staged / "1/index.json").write_text('{"schemaVersion":2,"manifests":[{}]}')
+        steps.promote_layer_cache(cold)
+        restored = dict(self.env)
+        warm = steps.prepare_layer_cache(self.step, work, restored, 3)
+        self.assertEqual(restored["SPK_LAYER_IMPORT"], str(prior.current))
+        steps.promote_layer_cache(warm)
 
     def test_sweep_respects_git_locks_and_other_pools(self):
         root = private_directory(self.root / "git")

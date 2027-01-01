@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import os
 import subprocess
+import tarfile
 import tempfile
 import time
 import unittest
@@ -11,7 +12,8 @@ from unittest.mock import patch
 
 from sspks.build import sspks_environment as env
 from sspks.build import sspks_project_trial as trial
-from sspks.runtime.sspks_core import BUILD_LOG_LIMIT, BuildLeaseRevoked, stage_log_report
+from sspks.build import sspks_steps as steps
+from sspks.runtime.sspks_core import BUILD_LOG_LIMIT, BuildLeaseRevoked, DependencyArchiveError, stage_log_report
 
 BASE, FIRST, NEW, GENERATED = ("sha256:" + c * 64 for c in "abcd")
 
@@ -31,7 +33,7 @@ class ProjectTrialTest(unittest.TestCase):
                            toolchainLock="linux/amd64;bash=5.2;python=3.12.16")]
         self.task["environmentPlan"]["catalog"]["requirements"] = {"python": ">=3.13,<3.14"}
         self.versions = {BASE: "3.12.16", FIRST: "3.13.1", NEW: "3.13.2", GENERATED: "3.13.1"}
-        self.fail = set()
+        self.failing_images = set()
         self.runs = []
         self.phases = []
         self.attempt = 0
@@ -71,14 +73,14 @@ class ProjectTrialTest(unittest.TestCase):
         evidence = folder / "stage-1-image-evidence"
         evidence.write_text(image + "\nlinux/amd64\n")
         (folder / "custom-stage-1.log").write_text(image)
-        if image in self.fail:
+        if image in self.failing_images:
             raise subprocess.CalledProcessError(1, ["builder"])
         return payload, evidence
 
     def test_rollback_uses_only_last_proven_compatible_image_and_new_workspace(self):
         self.run_build()
         self.task["environmentPlan"]["candidates"] = [NEW, FIRST]
-        self.fail = {NEW}
+        self.failing_images = {NEW}
         payload, evidence = self.run_build()
         self.assertEqual([FIRST, NEW, FIRST], self.runs)
         self.assertEqual(FIRST, (payload / "product").read_text())
@@ -109,7 +111,7 @@ class ProjectTrialTest(unittest.TestCase):
     def test_expired_or_malformed_history_never_authorizes_an_extra_attempt(self):
         self.run_build()
         self.task["environmentPlan"]["candidates"] = [NEW, FIRST]
-        self.fail = {NEW}
+        self.failing_images = {NEW}
         receipt, = (self.path / "cache/environment-trials").iterdir()
         os.utime(receipt, (1, 1))
         with self.assertRaises(subprocess.CalledProcessError):
@@ -118,6 +120,50 @@ class ProjectTrialTest(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_build()
         self.assertEqual([FIRST, NEW, NEW], self.runs)
+
+    def test_managed_layers_require_a_stable_selection_and_every_trial_check(self):
+        self.steps[0].update(executor="buildkit-shell", autoToolchain="buildkit", artifactPath="dist",
+                             toolchainLock="linux/amd64;bash=5.2;docker=27.0;buildx=0.17;python=3.12.16")
+        self.execute = steps.run_pipeline_steps
+        imports = []
+
+        def command(args, environment, *_):
+            self.assertEqual("1", environment.get("SPK_WORKER_PROJECT_TRIAL"))
+            image = args[3]
+            source = environment.get("SPK_LAYER_IMPORT")
+            output = environment.get("SPK_LAYER_EXPORT")
+            previous = json.loads((Path(source) / "1/index.json").read_text())["generation"] if source else None
+            imports.append((image, bool(output), previous))
+            if output:
+                cache = Path(output) / "1"
+                cache.mkdir()
+                (cache / "index.json").write_text(json.dumps(dict(schemaVersion=2, manifests=[{}],
+                                                                  generation=self.attempt)))
+            evidence = Path(environment["SPK_WORKER_IMAGE_EVIDENCE"])
+            evidence.write_text((BASE if self.attempt == 3 else image) + "\nlinux/amd64\n")
+            if image in self.failing_images:
+                raise subprocess.CalledProcessError(1, args)
+            with tarfile.open(args[4], "w") as archive:
+                archive.addfile(tarfile.TarInfo("product"))
+
+        def probe(image, *_):
+            return dict(bash="5.2", docker="27.0", buildx="0.17", python=self.versions[image])
+
+        with patch.dict(os.environ, SPK_CACHE_POOL="managed", SPK_BUILDKIT_PROJECT_CACHE="true"), \
+                patch.object(env, "probe", side_effect=probe), patch.object(steps, "run_build_command", side_effect=command):
+            self.run_build()  # An unproven selection cannot seed the shared cache.
+            self.run_build()
+            with self.assertRaisesRegex(DependencyArchiveError, "inconsistent image evidence"):
+                self.run_build()
+            self.run_build()  # Generation 3 failed after the step itself had succeeded.
+            self.task["environmentPlan"]["candidates"] = [NEW, FIRST]
+            self.failing_images.add(NEW)
+            self.run_build()  # Both the new selection and its fallback are independent.
+            self.task["pipelineRevisionId"] = "other"
+            self.task["environmentPlan"]["candidates"] = [FIRST]
+            self.run_build()
+        self.assertEqual(imports, [(FIRST, False, None), (FIRST, True, None), (FIRST, True, 2),
+                                   (FIRST, True, 2), (NEW, False, None), (FIRST, False, None), (FIRST, False, None)])
 
     def test_only_selected_catalog_evidence_is_promoted(self):
         plan = self.task["environmentPlan"]
@@ -139,7 +185,7 @@ class ProjectTrialTest(unittest.TestCase):
 
     def test_removal_or_new_constraints_prevent_fallback(self):
         self.run_build()
-        self.fail = {NEW}
+        self.failing_images = {NEW}
         plan = self.task["environmentPlan"]
         plan["candidates"] = [NEW]
         with self.assertRaises(subprocess.CalledProcessError):
@@ -152,7 +198,7 @@ class ProjectTrialTest(unittest.TestCase):
 
     def test_never_borrow_success_from_other_project_or_path(self):
         self.run_build()
-        self.fail = {NEW}
+        self.failing_images = {NEW}
         self.task["environmentPlan"]["candidates"] = [NEW, FIRST]
         with patch.dict(self.task, projectId=str(uuid.uuid4())), self.assertRaises(subprocess.CalledProcessError):
             self.run_build()
@@ -163,13 +209,13 @@ class ProjectTrialTest(unittest.TestCase):
 
     def test_failed_trial_does_not_replace_receipt_or_loop(self):
         self.run_build()
-        self.fail = {NEW, FIRST}
+        self.failing_images = {NEW, FIRST}
         self.task["environmentPlan"]["candidates"] = [NEW, FIRST]
         with self.assertRaises(subprocess.CalledProcessError):
             self.run_build()
         self.assertEqual([FIRST, NEW, FIRST], self.runs)
         self.assertNotIn("Environment trial: CHECKED", (self.workspace / "prepare-toolchain.log").read_text())
-        self.fail = {NEW}
+        self.failing_images = {NEW}
         self.run_build()
         self.assertEqual([NEW, FIRST], self.runs[-2:])
 

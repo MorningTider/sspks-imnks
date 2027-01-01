@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from threading import RLock, local
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import http.client
@@ -63,6 +64,9 @@ class DependencyIntegrityError(DependencyArchiveError):
 MiB = 1024 ** 2
 MAX_LOCK = 12 * MiB
 MAX_METADATA = 32 * MiB
+# A full history with thousands of releases can exceed the ordinary JSON bound.
+# Only the disk-backed, incremental pnpm index reader consumes this larger response.
+PNPM_INDEX_FACTOR = 4
 MAX_BLOB = 128 * MiB
 MAX_TOTAL = 1024 * MiB
 MAX_CACHE = 2048 * MiB
@@ -341,7 +345,8 @@ def _transfer(origin, resource, deadline, limit, write, target, *, go_storage=No
                   f"Public registry {origin} rejected a pinned file (HTTP {response.status}). Redirects are blocked.")
             decoder = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
             expanded = 0
-            expanded_limit = MAX_METADATA * (2 if origin == NPM and metadata and STREAMING_INDEX.get() else 1)
+            streaming = origin == NPM and metadata and STREAMING_INDEX.get()
+            expanded_limit = MAX_METADATA * (PNPM_INDEX_FACTOR if streaming else 1)
             length = response.getheader("Content-Length")
             if length is not None:
                 check(length.isdecimal() and 0 < int(length) <= limit, "Dependency size exceeds the limit.")
@@ -423,6 +428,7 @@ class Stage:
         self.space_checked = False
         self.metadata_left = 4 * MAX_TOTAL
         self.hits = 0
+        self.pnpm_metadata_hits = 0
         self.lock = RLock()
         self.plan = {}
         self.generated = {}
@@ -567,6 +573,110 @@ class Stage:
             stream.seek(0)
             with io.TextIOWrapper(stream, encoding="utf-8") as text:
                 return selected_releases(text, selected)
+
+    def pnpm_cache_scope(self):
+        """Bind public metadata to the same project, toolchain and routes as the archives."""
+        if not self.shared or not self.cache_limit:
+            return None
+        targets = routes.destinations(NPM) or ()
+        if any(t.credential or not (t.official or t.public_mirror) for t in targets):
+            return None  # Private coordinates require a live registry authorization.
+        proxies = [t.proxy_url() for t in targets] or [approved_proxy("dependency", "SPK_TOOLCHAIN_HTTPS_PROXY")]
+        material = json.dumps(["pnpm-metadata-v1", self.namespace, self.platform, proxies])
+        return hashlib.sha256(material.encode()).hexdigest(), min(86400, ttl())
+
+    @staticmethod
+    def _pnpm_dates_valid(dates, pins, checked):
+        if not isinstance(dates, dict) or dates.keys() != pins.keys():
+            return False
+        for date in dates.values():
+            if not isinstance(date, str) or not re.fullmatch(
+                    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,9})?Z", date):
+                return False
+            try:
+                stamp = datetime.fromisoformat(date[:19]).replace(tzinfo=timezone.utc)
+            except ValueError:
+                return False
+            if stamp.timestamp() + float("0" + date[19:-1]) > checked:
+                return False
+        return True
+
+    def _pnpm_cached_dates(self, entry, pins, lifetime):
+        try:
+            info = entry.lstat()
+        except FileNotFoundError:
+            return None
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid()
+              and not info.st_mode & 0o077, "Unsafe pnpm metadata cache entry.")
+        now = time.time()
+        limit = min(MAX_LOCK, self.cache_limit, 192 + sum(len(v) + len(sri) + 64 for v, sri in pins.items()))
+        if info.st_size <= limit and 0 <= now - info.st_mtime < lifetime:
+            with self.lock:
+                check(info.st_size <= min(self._available(), self.metadata_left), "Registry metadata exceeds budget.")
+                self.left -= info.st_size
+                self.metadata_left -= info.st_size
+            fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as stream:
+                check(os.path.samestat(info, os.fstat(fd)), "pnpm metadata changed while opening.")
+                checksum, _, raw = stream.read(info.st_size + 1).partition(b"\n")
+            if checksum == hashlib.sha256(entry.name.encode() + raw).hexdigest().encode():
+                try:
+                    record = json.loads(raw)
+                except (ValueError, RecursionError):
+                    record = None
+                if isinstance(record, dict) and record.keys() == {"checked", "integrity", "time"}:
+                    checked = record["checked"]
+                    # A hit must never extend the registry's original verification time.
+                    if (type(checked) in (int, float) and now - lifetime < checked <= now
+                            and record["integrity"] == pins and self._pnpm_dates_valid(record["time"], pins, checked)):
+                        return record["time"]
+        entry.unlink()
+        account(removed=info.st_size)
+        return None
+
+    def pnpm_dates(self, name, selected, scope):
+        """Only publication dates for the exact locked releases can be reused. Never persist an index or its URLs."""
+        pins = {version: value[0] for version, value in selected.items()}
+
+        def acquire():
+            metadata = self.pnpm_metadata(name, selected)
+            checked = time.time()
+            releases = metadata.get("versions", {})
+            dates = metadata.get("time")
+            check(releases.keys() == pins.keys()
+                  and all(releases[v]["dist"]["integrity"] == sri for v, sri in pins.items())
+                  and self._pnpm_dates_valid(dates, pins, checked),
+                  "pnpm registry metadata does not match the lock.")
+            return dates, checked
+
+        if scope is None:
+            return acquire()[0]
+        namespace, lifetime = scope
+        key = hashlib.sha256(json.dumps([namespace, name, pins], sort_keys=True).encode()).hexdigest()
+        entry = self.cache / key
+        with lease(entry, self.deadline):
+            remaining(self.deadline)
+            dates = self._pnpm_cached_dates(entry, pins, lifetime)
+            if dates is not None:
+                with self.lock:
+                    self.pnpm_metadata_hits += 1
+                account(hits=1)
+                return dates
+            account(misses=1)
+            dates, checked = acquire()
+            raw = json.dumps({"checked": checked, "time": dates, "integrity": pins}, separators=(",", ":")).encode()
+            if len(raw) + 65 <= min(MAX_LOCK, self.cache_limit, self.budget()):
+                checksum = hashlib.sha256(key.encode() + raw).hexdigest().encode()
+                pending = entry.with_suffix(".stage")
+                pending.unlink(missing_ok=True)
+                try:
+                    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(checksum + b"\n" + raw)
+                    pending.replace(entry)
+                finally:
+                    pending.unlink(missing_ok=True)
+            return dates
 
     def maven_file(self, path):
         """Verify an immutable release against two public origins when no project checksum exists."""
@@ -908,36 +1018,36 @@ def pnpm_lock(stage, text):
             allowed = {v for v in options if not v.startswith("!")}
             return "!" + actual not in options and (not allowed or actual in allowed or "any" in allowed)
 
-        if not matches("os", "linux") or not matches("cpu", cpu):
-            continue
         sri = data["integrity"]
         algorithm, digest = integrity(sri)
         resource = f"/{name}/-/{name.split('/')[-1]}-{version}.tgz"
-        stage.add(Blob("registry" + resource, NPM, resource, digest, algorithm))
+        # pnpm checks release ages across the entire lock, even for optional packages
+        # from other platforms. Only materialize archives installable on this target.
+        if matches("os", "linux") and matches("cpu", cpu):
+            stage.add(Blob("registry" + resource, NPM, resource, digest, algorithm))
         versions.setdefault(name, {})[version] = (sri, resource)
     # Newer pnpm checks release age even with a frozen lock. Verify registry integrity first,
     # then publish only the selected versions and timestamps on the isolated loopback mirror.
+    scope = stage.pnpm_cache_scope() if versions else None
+
     def document(name):
         selected = versions[name]
-        meta = stage.pnpm_metadata(name, selected)
-        doc = {"name": name, "versions": {}, "time": {}, "dist-tags": {}}
+        dates = stage.pnpm_dates(name, selected, scope)
+        doc = {"name": name, "versions": {}, "time": dates, "dist-tags": {}}
         for version, (sri, path) in selected.items():
-            release = meta["versions"][version]
-            date = meta["time"][version]
-            check(release["dist"]["integrity"] == sri and re.fullmatch(r"[0-9T:.+-]{19,32}Z", date),
-                  "pnpm registry metadata does not match the lock.")
-            doc["time"][version] = date
             doc["versions"][version] = {"name": name, "version": version, "dist": {"integrity": sri, "tarball": path}}
         return doc
 
     def parallel(wave):
-        expanded = MAX_METADATA * 2 * len(wave)
+        expanded = MAX_METADATA * PNPM_INDEX_FACTOR * len(wave)
         free = shutil.disk_usage(stage.directory).free - minimum_workspace_bytes()
         return stage.budget() >= MAX_LOCK * len(wave) and stage.metadata_left >= expanded and free >= 2 * expanded
 
     packages = dict(zip(versions, stage.registry_batches(list(versions), document, parallel)))
     if packages:
         stage.generated["registry.json"] = json.dumps(packages, separators=(",", ":"))
+        if scope is not None:
+            stage.log(f"pnpm registry metadata: {stage.pnpm_metadata_hits} cache hits for {len(packages)} packages.")
 
 
 def wheel_blob(stage, name, version, url, checksum, size, arch):

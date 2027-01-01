@@ -75,25 +75,33 @@ build_compose() {
     fi
 }
 
-# Explicit buildx cache flags always take precedence over platform defaults.
-docker() {
-    local argument slot
-    local -a options
-    if [[ ${1:-} != buildx || ${2:-} != build || ! -d /spk-cache-out ]]; then
-        command docker "$@"
-        return
-    fi
+# PATH also reaches subprocesses that never import exported Bash functions.
+install_buildx_client() {
+    local cli directory pnpm=0
+    if [[ ${SPK_BUILDKIT_PNPM:-} == 1 && -f /sspks-buildkit-pnpm.py ]]; then pnpm=1; fi
+    [[ -d /spk-cache-out || $pnpm == 1 ]] || return 0
+    cli=$(type -P docker)
+    [[ "$cli" == /* ]] || return 1
+    directory=$(mktemp -d "${output%/*}/buildx-client.XXXXXXXX")
+    printf '#!/bin/bash\nset -euo pipefail\nreadonly cli=%q pnpm=%s\n' "$cli" "$pnpm" > "$directory/docker"
+    cat >> "$directory/docker" <<'CLIENT'
+if [[ ${1:-} != buildx || ${2:-} != build ]]; then exec "$cli" "$@"; fi
+
+use_project_cache() {
+    [[ -d /spk-cache-out ]] || return 1
+    local argument
     for argument in "$@"; do
         case "$argument" in
-            --no-cache*|--cache-from*|--cache-to*) command docker "$@"; return ;;
+            --no-cache*|--cache-from*|--cache-to*) return 1 ;;
         esac
     done
-    shift 2
-    slot=1
-    while ! mkdir "/spk-cache-out/$slot" 2>/dev/null; do
-        if ((slot >= 64)); then command docker buildx build "$@"; return; fi
-        slot=$((slot+1))
+    for ((slot=1; slot<=64; slot++)); do
+        if mkdir "/spk-cache-out/$slot" 2>/dev/null; then return 0; fi
     done
+    return 1
+}
+
+if use_project_cache "$@"; then
     options=(--cache-to "type=local,dest=/spk-cache-out/$slot,mode=max,ignore-error=true")
     if [[ -f "/spk-cache-in/$slot/index.json" ]]; then
         echo "Importing project layer cache (build $slot)." >&2
@@ -101,7 +109,14 @@ docker() {
     else
         echo "Starting new project layer cache (build $slot)." >&2
     fi
-    command docker buildx build "${options[@]}" "$@"
+    shift 2
+    set -- buildx build "${options[@]}" "$@"
+fi
+if [[ $pnpm == 1 ]]; then exec python3 -I /sspks-buildkit-pnpm.py "$cli" "$@"; fi
+exec "$cli" "$@"
+CLIENT
+    chmod 700 "$directory/docker"
+    export PATH="$directory:$PATH"
 }
 
 # The isolated builder may still be opening its socket. Never retry the project script.
@@ -139,8 +154,8 @@ build_custom() {
             fi
             docker buildx create --name spk-job --driver remote tcp://127.0.0.1:1234
             export BUILDX_BUILDER=spk-job
-            if [[ -d /spk-cache-out ]]; then export -f docker; fi
             wait_for_builder
+            install_buildx_client
             /bin/bash -e /stage-command
             ;;
         python) python3 /stage-command ;;
@@ -236,7 +251,8 @@ server.listen(0, '127.0.0.1', () => {
         for (const release of Object.values(pkg.versions)) {
             const path = release.dist.tarball;
             if (!path.startsWith('/') || path.includes('..')) throw Error('Invalid dependency path.');
-            archives.set(path, root + '/registry' + path);
+            const file = root + '/registry' + path;
+            if (fs.existsSync(file)) archives.set(path, file);
             release.dist.tarball = 'http://127.0.0.1:' + port + path;
         }
     }

@@ -34,6 +34,10 @@ class Refused(Exception):
     """Only fixed diagnostics may reach the build log."""
 
 
+class RestartRefused(Refused):
+    """The target was stopped, but its next startup or persistent data could not be verified."""
+
+
 def require(condition, message):
     if not condition:
         raise Refused(message)
@@ -380,7 +384,8 @@ def verify_interruption(pg):
                DROP FUNCTION public.interrupt_upgrade(); DROP SEQUENCE public.acceptance_fault;""")
 
 
-def run_pair(args, previous_root, previous, target, *, hooks=None):
+def run_pair(args, previous_root, previous, target, *, hooks=None, restart=False):
+    require(not restart or hooks, "restart requires lifecycle hooks")
     credentials = {key: secrets.token_hex(32) for key in ("db", *PROFILE["secrets"])}
     credentials["password"] = "Verify9!" + secrets.token_hex(16)
     credentials.update(profile=PROFILE, package=PACKAGE)
@@ -422,7 +427,7 @@ def run_pair(args, previous_root, previous, target, *, hooks=None):
                                                                   for k in ("reads", "writes")),
                             "missing HTTP evidence")
                     return evidence
-                if action in ("preupgrade", "retry"):
+                if action in ("preupgrade", "retry", "restart"):
                     require(result in ("rosetta-supervise", "native-start"), "missing application start evidence")
                     print(f"{PACKAGE} {root} startup={result} health and HTTP checks passed",
                           file=sys.stderr, flush=True)
@@ -435,6 +440,12 @@ def run_pair(args, previous_root, previous, target, *, hooks=None):
                 for action in ("postupgrade", "retry"):
                     execute(action, "target")
                     ledger(pg, target["ledger"])
+                if restart:
+                    try:
+                        execute("restart", "target")
+                        ledger(pg, target["ledger"])
+                    except Refused as error:
+                        raise RestartRefused(str(error)) from error
                 if args.protection_scripts:
                     print(f"{PACKAGE} upgrade protection and backup cleanup passed", file=sys.stderr, flush=True)
                 return

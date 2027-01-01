@@ -142,6 +142,20 @@ class MetadataRecoveryTest(unittest.TestCase):
             self.assertNotIn(PRIMARY, self.stage.generated["registry.json"])
             self.assertEqual(c.call_count, 1)
 
+    def test_frozen_lock_preserves_domestic_priority_without_following_index_urls(self):
+        lock = "lockfileVersion: '9.0'\npackages:\n  dep@1.2.0:\n    resolution: {integrity: " + SRI + "}\n"
+        for origin, ok in ((PRIMARY, True), ("https://unlisted.example", False)):
+            with self.subTest(origin=origin), routes.bind(self.policy("a", "b", "@official")), patch.object(
+                    auto, "https_client", return_value=response(index("dep", origin))) as client:
+                if ok:
+                    auto.pnpm_lock(self.stage, lock)
+                    self.assertNotIn(PRIMARY, self.stage.generated["registry.json"])
+                    self.assertIn("/dep/-/dep-1.2.0.tgz", self.stage.generated["registry.json"])
+                else:
+                    with self.assertRaises(DependencyArchiveError):
+                        auto.pnpm_lock(self.stage, lock)
+                self.assertEqual(client.call_count, 1)
+
     def test_missing_date_cannot_mask_mismatched_identity(self):
         doc = index("lib", PRIMARY, dates=False)
         doc["versions"][VERSION]["name"] = "wrong"

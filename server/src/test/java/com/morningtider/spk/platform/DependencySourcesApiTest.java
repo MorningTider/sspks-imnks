@@ -25,6 +25,7 @@ import com.morningtider.spk.platform.service.DependencySourcesService;
 import com.morningtider.spk.platform.vo.DependencyVerificationVo.Claim;
 import jakarta.annotation.Resource;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -320,6 +321,7 @@ class DependencySourcesApiTest {
                 "linux/amd64",
                 enabled,
                 false,
+                Set.of(),
                 5,
                 0)
             .stream()

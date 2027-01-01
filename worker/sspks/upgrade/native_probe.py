@@ -59,26 +59,42 @@ def scratch(config):
 class Scenario(loopback.Client):
     """Count only verified HTTP requests, never variable assignments in the scenario."""
 
-    def __init__(self, options, variables):
+    def __init__(self, options, variables, *, readback=False):
         super().__init__(options, variables)
         self.writes = 0
         self.reads = 0
         self.identity = None
+        self.readback = readback
+        self.sample_keys = {options["distinct"]}
+        self.finished = False
 
     def execute(self, source):
+        key = self.options["distinct"]
+        # Existing profiles log in and read the preserved sample before creating a new one.
+        # On restart, stop at that creation step instead of repeating a non-idempotent upload.
+        if self.readback and (self.finished or key in source.get("capture", {})):
+            self.finished = True
+            return
         super().execute(source)
         if source.get("reject"):
             return
         if {"upload", "body", "form"}.intersection(source):
             self.writes += 1
-        elif "bytes" in source or source.get("expect"):
-            self.reads += 1
-        key = self.options["distinct"]
+        else:
+            # An unrelated readiness GET after a sample lookup is not data evidence.
+            # Follow captured child identifiers, e.g. a sample's resource ID.
+            if self.readback:
+                fields = (source["path"], source.get("expect"))
+                if not self.sample_keys.intersection(loopback.VARIABLE.findall(json.dumps(fields))):
+                    return
+                self.sample_keys.update(source.get("capture", {}))
+            if "bytes" in source or source.get("expect"):
+                self.reads += 1
         if key in source.get("capture", {}):
             self.identity = self.variables[key]
 
 
-def exercise(previous, config):
+def exercise(previous, config, *, readback=False):
     values = scratch(config)
     plan = PROFILE["http"]
     sample = STATE / "sample.json"
@@ -87,14 +103,18 @@ def exercise(previous, config):
         old = json.loads(sample.read_bytes())
         require(set(old) == set(plan["preserve"]), "sample-state")
         values.update(old)
-    scenario = Scenario(plan, values)
+    scenario = Scenario(plan, values, readback=readback)
     try:
-        scenario.group("seed" if previous else "verify")
+        group = "seed" if previous else "verify"
+        scenario.group("restart" if readback and "restart" in plan["groups"] else group)
     except loopback.Failure as exc:
         reason = str(exc).removeprefix("probe-")
         labels = {step["id"] for group in plan["groups"].values() for step in group if "id" in step}
         raise Failure("http-" + reason if reason in labels else "probe-failed") from None
     key = plan["distinct"]
+    if readback:
+        require(scenario.reads and values[key] == old[key], "http-evidence")
+        return
     require(scenario.reads and scenario.writes and scenario.identity is not None
             and scenario.identity == values[key], "http-evidence")
     if previous:
@@ -259,6 +279,11 @@ def check_cleanup(files, backup, receipt):
 
 
 def lifecycle(action, root, config):
+    if action == "restart":
+        with native_service(root):
+            exercise(False, config, readback=True)
+            lifecycle_command(root, "stop")
+        return
     files = original_files(config)
     protection = config.get("protectionVersion")
     if action == "preupgrade":
@@ -307,7 +332,7 @@ if __name__ == "__main__":
             probe(Path("/") / source, config, action == "migrate")
         else:
             require((action, source) in (("preupgrade", "previous"), ("postupgrade", "target"),
-                                         ("retry", "target")), "arguments")
+                                         ("retry", "target"), ("restart", "target")), "arguments")
             lifecycle(action, Path("/") / source, config)
     except Failure as error:
         raise SystemExit(str(error))

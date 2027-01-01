@@ -15,10 +15,11 @@ from sspks.build.sspks_auto_dependencies import check, remaining
 from sspks.build.sspks_dependencies import dependency_log
 from sspks.build.sspks_environment import preflight
 from sspks.build.sspks_script_tools import IMAGE_ID
+from sspks.build.sspks_steps import trial_layers
 from sspks.runtime.sspks_core import (
     DependencyArchiveError, MAX_STEPS, read_image_evidence, require_active_attempt, worker_target_platform,
 )
-from sspks.sources.sspks_cache import lease, trust_scope, ttl
+from sspks.sources.sspks_cache import lease, managed, trust_scope, ttl
 from sspks.sources.sspks_resources import POLICY, private_directory, resource_cache_root
 
 
@@ -99,6 +100,18 @@ class _Session:
         if self.previous.get(str(index)) == entry:
             log(f"Environment reuse: {index} {image}")
 
+    def layer_scope(self):
+        """Use only a currently permitted selection matching the entire live success receipt."""
+        if (self.rollback or not managed() or not self.path or not self.current
+                or self.current != self.previous):
+            return None
+        try:
+            if _read(self.path) != self.current:
+                return None
+        except (OSError, ValueError, RecursionError):
+            return None
+        return hashlib.sha256(json.dumps([self.path.name, self.current], sort_keys=True).encode()).hexdigest()
+
     def can_retry(self, stages, failed):
         """A failure in an unrelated branch cannot be repaired by changing another branch's runner."""
         if not failed or self.previous.keys() != self.current.keys():
@@ -128,9 +141,9 @@ class _Session:
             self.log("Environment trial: CACHE_UNAVAILABLE")
 
 
-def _isolated(execute, stages, key, workspace, commit, metadata, environment, lock_fd, log_stage, deadline):
-    """Each pass rebuilds from the immutable Git objects and gets fresh inputs, outputs and caches."""
-    with tempfile.TemporaryDirectory(dir=workspace, prefix="project-trial-") as tmp:
+def _isolated(execute, stages, key, workspace, commit, metadata, environment, lock_fd, log_stage, deadline, scope):
+    """Rebuild from immutable Git objects with fresh input and output directories on every pass."""
+    with tempfile.TemporaryDirectory(dir=workspace, prefix="project-trial-") as tmp, trial_layers(scope):
         root = Path(tmp)
         # BSD tar on macOS otherwise adds host-specific AppleDouble files to the application.
         trial_env = dict(environment, TMPDIR=tmp, COPYFILE_DISABLE="1", SPK_WORKER_PROJECT_TRIAL="1",
@@ -190,7 +203,7 @@ def run(task, stages, key, workspace, commit, metadata, environment, lock_fd, lo
         require_active_attempt()
         remaining(deadline)
         return _isolated(execute, selected, key, workspace, commit, metadata, environment,
-                         lock_fd, report, deadline)
+                         lock_fd, report, deadline, session.layer_scope())
 
     log("Environment trial: STARTED")
     try:

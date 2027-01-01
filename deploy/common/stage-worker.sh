@@ -6,7 +6,7 @@ stage_worker() {
     worker_files=(runtime.list)
     cp "$source/runtime.list" "$target/"
     while IFS= read -r file; do
-        [[ "$file" =~ ^(sspks/([a-z_]+/)?)?[a-zA-Z0-9_-]+\.(py|sh|json|png)$ ]] || return 1
+        [[ "$file" =~ ^(sspks/([a-z_]+/)?)?[a-zA-Z0-9_-]+\.(py|sh|json|png|cjs)$ ]] || return 1
         [[ -f "$source/$file" && ! -L "$source/$file" ]] || { echo "Missing Worker file: $file" >&2; return 1; }
         if [[ "$file" == */* ]]; then mkdir -p "$target/${file%/*}"; fi
         cp "$source/$file" "$target/$file"

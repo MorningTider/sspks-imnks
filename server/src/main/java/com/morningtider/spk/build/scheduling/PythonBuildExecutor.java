@@ -192,6 +192,12 @@ public class PythonBuildExecutor implements BuildExecutor {
                 dependencyCatalog &&
                 hasMarker(exchange.resolve("dependency-catalog-v2"));
             boolean pythonWheels = hasMarker(exchange.resolve("python-wheels"));
+            Path pnpm = exchange.resolve("buildkit-pnpm-revisions");
+            String pnpmRevisions =
+                Files.isRegularFile(pnpm, LinkOption.NOFOLLOW_LINKS) &&
+                Files.size(pnpm) <= WorkerRoutePolicy.MAX_PNPM_REVISION_BYTES
+                    ? Files.readString(pnpm)
+                    : "";
             Path limits = exchange.resolve("capacity.json");
             BuildCapacity capacity = Files.isRegularFile(limits,
                 LinkOption.NOFOLLOW_LINKS)
@@ -208,7 +214,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                 sourceCatalog,
                 pythonWheels,
                 dependencyCatalog,
-                dependencyCatalogV2);
+                dependencyCatalogV2,
+                pnpmRevisions);
         } finally {
             if (!ready) {
                 try {
@@ -348,7 +355,8 @@ public class PythonBuildExecutor implements BuildExecutor {
         String dependencySourcesSha256,
         boolean pythonWheels,
         boolean dependencyCatalog,
-        boolean dependencyCatalogV2) implements Session {
+        boolean dependencyCatalogV2,
+        String buildkitPnpmRevisions) implements Session {
         private ResourceFetchSettings checked(ResourceFetchSettings fetch) {
             return fetch == null || fetch.network() == null
                 ? fetch

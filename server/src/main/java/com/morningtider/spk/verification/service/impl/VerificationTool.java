@@ -54,6 +54,19 @@ class VerificationTool {
     @Value("${platform.local-build.tools-directory}")
     private Path toolsDirectory;
 
+    // 验收工具独立于构建执行器，授权正式验收无需同时允许在平台进程所在机器构建项目。
+    @Value("${SPK_VERIFY_TOOLS:}")
+    private String verifyTools = "";
+
+    @Value("${SPK_VERIFY_PYTHON:}")
+    private String verifyPython = "";
+
+    @Value("${SPK_VERIFY_DOCKER_BIN:}")
+    private String verifyDockerBin = "";
+
+    @Value("${SPK_VERIFY_DOCKER_HOST:}")
+    private String verifyDockerHost = "";
+
     // 独立 Worker 部署可以单独授权同名重发的隔离验收。路径仅来自部署配置。
     @Value("${SPK_REISSUE_VERIFY_TOOLS:}")
     private String reissueTools = "";
@@ -82,16 +95,37 @@ class VerificationTool {
     @Value("${SPK_ACCEPTANCE_CONFIG:}")
     private String configDirectory;
 
-    private Path script() {
-        return toolsDirectory.toAbsolutePath().resolve("sspks_acceptance.py");
+    /**
+     * 将验收脚本与部署指定的解释器、容器运行环境作为一组选择，防止混用不同授权范围的参数。
+     */
+    private record Runner(Path directory,
+        String interpreter,
+        String dockerBin,
+        String dockerHost) {
+        boolean available() {
+            return (directory.isAbsolute() &&
+                Files.isRegularFile(directory.resolve("sspks_acceptance.py"),
+                    LinkOption.NOFOLLOW_LINKS));
+        }
+    }
+
+    private Runner runner() {
+        if (!verifyTools.isBlank()) {
+            return new Runner(Path.of(verifyTools),
+                verifyPython.isBlank() ? python : verifyPython,
+                verifyDockerBin,
+                verifyDockerHost);
+        }
+        return new Runner(toolsDirectory.toAbsolutePath(), python, "", "");
     }
 
     boolean available() {
-        return Files.isRegularFile(script(), LinkOption.NOFOLLOW_LINKS);
+        return runner().available();
     }
 
     boolean externalOnly() {
-        return !localBuild && !available();
+        // 显式授权的工具损坏或被移除时必须报错，不能退回旧部署的未覆盖兼容路径。
+        return verifyTools.isBlank() && !localBuild && !available();
     }
 
     void validate(JsonNode policy) {
@@ -124,23 +158,19 @@ class VerificationTool {
         Target target,
         boolean preview,
         boolean reissue) {
-        boolean isolated = reissue && externalOnly() && !reissueTools.isBlank();
-        Path directory = isolated
-            ? Path.of(reissueTools)
-            : toolsDirectory.toAbsolutePath();
-        if (!directory.isAbsolute() ||
-            !Files.isRegularFile(directory.resolve("sspks_acceptance.py"),
-                LinkOption.NOFOLLOW_LINKS)) throw new VerificationException(VerificationErrorCode.TOOL);
+        Runner runner = runner();
+        if (reissue && externalOnly() && !reissueTools.isBlank()) {
+            runner = new Runner(Path.of(reissueTools),
+                reissuePython.isBlank() ? python : reissuePython,
+                reissueDockerBin,
+                reissueDockerHost);
+        }
+        if (!runner.available()) throw new VerificationException(VerificationErrorCode.TOOL);
         try {
             Path state = Files.createDirectories(stateDirectory.toAbsolutePath());
             Path work = Files.createTempDirectory(state, "verification-");
             try {
-                return execute(work,
-                    policy,
-                    target,
-                    preview,
-                    directory,
-                    isolated);
+                return execute(work, policy, target, preview, runner);
             } finally {
                 FileSystemUtils.deleteRecursively(work);
             }
@@ -158,14 +188,12 @@ class VerificationTool {
         JsonNode policy,
         Target target,
         boolean preview,
-        Path directory,
-        boolean isolated) throws IOException, InterruptedException {
+        Runner runner) throws IOException, InterruptedException {
+        Path directory = runner.directory();
         Path output = work.resolve("report.json");
         Path input = work.resolve("policy.json");
         mapper.writeValue(input.toFile(), policy);
-        String interpreter =
-            isolated && !reissuePython.isBlank() ? reissuePython : python;
-        ProcessBuilder command = new ProcessBuilder(interpreter,
+        ProcessBuilder command = new ProcessBuilder(runner.interpreter(),
             "-B",
             directory.resolve("sspks_acceptance.py").toString());
         if (target == null) {
@@ -189,15 +217,15 @@ class VerificationTool {
         }
         Map<String, String> environment = command.environment();
         environment.keySet().retainAll(ENVIRONMENT);
-        if (isolated && !reissueDockerHost.isBlank()) {
-            if (!reissueDockerHost.startsWith("unix:///")) throw new VerificationException(VerificationErrorCode.TOOL);
-            environment.put("DOCKER_HOST", reissueDockerHost);
+        if (!runner.dockerHost().isBlank()) {
+            if (!runner.dockerHost().startsWith("unix:///")) throw new VerificationException(VerificationErrorCode.TOOL);
+            environment.put("DOCKER_HOST", runner.dockerHost());
         }
-        if (isolated && !reissueDockerBin.isBlank()) {
-            if (!Path.of(reissueDockerBin).isAbsolute() ||
-                reissueDockerBin.contains(java.io.File.pathSeparator)) throw new VerificationException(VerificationErrorCode.TOOL);
+        if (!runner.dockerBin().isBlank()) {
+            if (!Path.of(runner.dockerBin()).isAbsolute() ||
+                runner.dockerBin().contains(java.io.File.pathSeparator)) throw new VerificationException(VerificationErrorCode.TOOL);
             environment.put("PATH",
-                reissueDockerBin +
+                runner.dockerBin() +
                     java.io.File.pathSeparator +
                     environment.getOrDefault("PATH", "/usr/bin:/bin"));
         }

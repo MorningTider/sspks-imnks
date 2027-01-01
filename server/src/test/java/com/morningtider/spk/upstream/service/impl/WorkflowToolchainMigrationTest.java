@@ -15,12 +15,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildEnvironmentPlan;
 import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildPipelineStageDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildRecoveryDto;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
+import com.morningtider.spk.build.service.BuildEnvironmentService;
 import com.morningtider.spk.build.service.BuildPipelineService;
 import com.morningtider.spk.build.service.BuildTaskService;
 import com.morningtider.spk.platform.dto.DependencySources;
@@ -56,6 +58,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 使用真实审批、流程和 SQLite 队列，不执行实际构建或发布。 */
@@ -98,6 +101,9 @@ class WorkflowToolchainMigrationTest {
 
     @Resource
     private BuildTaskService builds;
+
+    @Resource
+    private BuildEnvironmentService environments;
 
     @Resource
     private DependencySourcesService sources;
@@ -362,6 +368,121 @@ class WorkflowToolchainMigrationTest {
         return claimWheels(catalog, wheels, false);
     }
 
+    private MockHttpServletRequestBuilder pnpmWorker(String catalog) {
+        return post("/api/worker/builds/claim")
+            .with(user("package-worker").roles("WORKER"))
+            .with(csrf())
+            .param("platformPipeline", "true")
+            .param("spkVersionOverride", "true")
+            .param("pipelineSchemaVersion", "20")
+            .param("upgradeHooks", "true")
+            .param("httpsGit", "true")
+            .param("heartbeat", "true")
+            .param("dependencySourcesSha256", catalog)
+            .param("dependencyCatalog", "true")
+            .param("dependencyCatalogV2", "true");
+    }
+
+    private void authorizeBuildkit() {
+        environments.save("p",
+            new BuildEnvironmentPlan(0,
+                true,
+                IMAGE,
+                List.of("sha256:" + "d".repeat(64)),
+                true),
+            "admin");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void buildkitPnpmRequiresTheAuthorizedCatalogAndKeepsWheelInputs(boolean wheels) throws Exception {
+        authorizeBuildkit();
+        String command = wheels
+            ? "# spk:python-wheels 3.12 demo==1.0\necho compile"
+            : "echo compile";
+        String revision = recipe(true, true, command, IMAGE, true);
+        bind(revision);
+        enqueue("a", "CRON");
+        workflow.executeNext();
+        workflow.executeNext();
+        String catalog = sources.read().catalog();
+        Group npm = new Group("npm",
+            List.of(new Route("npm-cn", "@direct"),
+                new Route("@official", "@inherit")));
+        Group index = new Group("pypi",
+            List.of(new Route("@official", "@inherit")));
+        Group files = new Group("python",
+            List.of(new Route("pypi-files-cn", "@inherit")));
+        Group unrelated = new Group("go",
+            List.of(new Route("@official", "@inherit")));
+        sources.save(new DependencySources(0,
+                catalog,
+                List.of(npm, index, files, unrelated)),
+            "admin");
+        String managed = sources
+            .saveCatalog(sources.catalog(), "admin")
+            .catalog();
+        mvc.perform(pnpmWorker("outdated")
+                .param("buildkitPnpmRevisions", "other," + revision)
+                .param("pythonWheels", "true"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").doesNotExist());
+        mvc.perform(pnpmWorker(catalog)
+                .param("buildkitPnpmRevisions", "other," + revision)
+                .param("pythonWheels", "true"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.dependencySources.catalog").value(catalog))
+            .andExpect(jsonPath("$.data.dependencySources.managedCatalog").value(managed))
+            .andExpect(jsonPath("$.data.dependencySources.groups.length()").value(wheels ? 3 : 1))
+            .andExpect(jsonPath("$.data.dependencySources.groups[0].ecosystem").value("npm"))
+            .andExpect(jsonPath("$.data.dependencySources.groups[0].routes[0].source").value("npm-cn"))
+            .andExpect(jsonPath("$.data.dependencySources.groups[0].routes[1].source").value("@official"))
+            .andExpect(jsonPath("$.data.pipeline.stages[0].command").value(command));
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "true,true,npm", "false,false,npm", "false,true,go" })
+    void pnpmNeedsAllOfWorkerOptInProjectApprovalAndNpmGroup(boolean older,
+        boolean approved,
+        String ecosystem) throws Exception {
+        if (approved) authorizeBuildkit();
+        String revision = recipe(true, true);
+        bind(revision);
+        enqueue("a", "CRON");
+        workflow.executeNext();
+        workflow.executeNext();
+        Group group = new Group(ecosystem,
+            List.of(new Route("@official", "@direct")));
+        sources.save(new DependencySources(0, sources.read().catalog(), List.of(group)),
+            "admin");
+        MockHttpServletRequestBuilder request = pnpmWorker("outdated");
+        if (!older) request.param("buildkitPnpmRevisions", revision);
+        mvc.perform(request)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.task.id").exists())
+            .andExpect(jsonPath("$.data.dependencySources").doesNotExist());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void otherApprovedRevisionStillRunsWithoutNpmEvenIfCatalogIsOutdated(boolean outdated) throws Exception {
+        authorizeBuildkit();
+        String revision = recipe(true, true);
+        bind(revision);
+        enqueue("a", "CRON");
+        workflow.executeNext();
+        workflow.executeNext();
+        String catalog = sources.read().catalog();
+        Group group = new Group("npm", List.of(new Route("npm-cn", "@direct")));
+        sources.save(new DependencySources(0, catalog, List.of(group)),
+            "admin");
+        mvc.perform(pnpmWorker(outdated ? "outdated" : catalog).param("buildkitPnpmRevisions",
+                "other," + revision + "-other"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.pipeline.id").value(revision))
+            .andExpect(jsonPath("$.data.dependencySources").doesNotExist());
+    }
+
     private BuildClaimDto claimWheels(String catalog,
         boolean wheels,
         boolean managed) {
@@ -387,7 +508,8 @@ class WorkflowToolchainMigrationTest {
             catalog,
             wheels,
             managed,
-            completeCatalog);
+            completeCatalog,
+            "");
     }
 
     private BuildClaimDto startApplication() {

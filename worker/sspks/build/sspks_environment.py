@@ -245,7 +245,11 @@ def select(task, step, index, workspace, commit, environment, deadline, log, ses
         if environment.get("SPK_WORKER_TASK_ID"):
             backup(image, environment, deadline, lambda message: log("Environment recovery: " + message))
     log(f"Environment selection: {index} {mode} {target} " + ",".join(used))
-    return selected_step(step, target, upgrades, measured[target], index, log)
+    selected = selected_step(step, target, upgrades, measured[target], index, log)
+    # Authorization belongs to the approved input. Cache layers still key on the actual image.
+    if step.get("autoToolchain") == "buildkit":
+        selected["_preflightBaseImage"] = step["image"]
+    return selected
 
 
 def preflight(task, stages, workspace, commit, environment, deadline, session=None):

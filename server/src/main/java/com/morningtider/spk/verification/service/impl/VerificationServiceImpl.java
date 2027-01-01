@@ -277,6 +277,7 @@ public class VerificationServiceImpl implements VerificationService {
             row.setMessage(FAILED);
             if (error instanceof VerificationException verification) {
                 for (VerificationErrorCode reason : List.of(VerificationErrorCode.REPORT,
+                    VerificationErrorCode.TOOL,
                     VerificationErrorCode.CHANGED)) {
                     if (reason.getCode().equals(verification.getErrorCode())) row.setMessage(reason.getMessage());
                 }

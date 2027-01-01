@@ -236,7 +236,7 @@ curl() {
     def test_manifest_contains_each_runtime_file_once(self):
         files = [*WORKER.glob("*.*"), *(WORKER / "sspks").rglob("*")]
         expected = {str(file.relative_to(WORKER)) for file in files
-                    if file.is_file() and file.suffix in (".py", ".sh", ".png", ".json")}
+                    if file.is_file() and file.suffix in (".py", ".sh", ".png", ".json", ".cjs")}
         self.assertEqual(sorted(expected), MANIFEST.read_text().splitlines())
 
 

@@ -79,6 +79,7 @@ from sspks.build.sspks_toolchain import prepare_script_tools, prepare_tools
 from sspks.build.sspks_environment import preflight as environment_preflight
 from sspks.build.sspks_steps import (
     STEP_EXECUTORS,
+    buildkit_pnpm_revisions,
     check_pipeline_images,
     copy_script_output,
     execute_step,
@@ -612,6 +613,8 @@ def run_task(password, workspace, lock_fd, active=None):
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
     if schema in BUILDKIT_CAPABILITIES:
         capabilities.append("pythonWheels=true")
+        if revisions := buildkit_pnpm_revisions():
+            capabilities.append(f"buildkitPnpmRevisions={revisions}")
     if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
                              f"pipelineSchemaVersion={schema}", "composePipeline=true", "scriptTasks=true", "scriptFileTransfers=true", "scriptValueTransfers=true"))
@@ -921,6 +924,8 @@ def exchange_task(exchange, workspace, lock_fd):
     schema = worker_schema_version()
     if schema in BUILDKIT_CAPABILITIES:
         (exchange / "python-wheels").write_text("1", encoding="ascii")
+        if revisions := buildkit_pnpm_revisions():
+            (exchange / "buildkit-pnpm-revisions").write_text(revisions, encoding="ascii")
     (exchange / "capacity.json").write_text(json.dumps(worker_capacity(schema)), encoding="utf-8")
     ready.write_text(str(schema), encoding="utf-8")
     ready.replace(exchange / "ready")
