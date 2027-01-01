@@ -204,6 +204,7 @@ public class WorkerRoutePolicy {
 
     /**
      * 只允许与入队时授权的基础镜像匹配的已审批 BuildKit 步骤使用 npm 出口。
+     * 固定归档单独核验挂载，运行中才绑定的依赖输入不参与。
      *
      * @param task 执行任务
      * @param pipeline 执行修订
@@ -230,7 +231,10 @@ public class WorkerRoutePolicy {
                 .anyMatch(stage ->
                         "buildkit-shell".equals(stage.executor()) &&
                         "buildkit".equals(stage.autoToolchain()) &&
-                        stage.dependencyArchiveSha256() == null &&
+                        (stage.dependencyArchiveSha256() == null ||
+                            stage
+                                .dependencyArchiveSha256()
+                                .matches("[0-9a-f]{64}")) &&
                         stage.dependencyInput() == null &&
                         stage.toolchainLock() != null &&
                         !stage.toolchainLock().isBlank() &&

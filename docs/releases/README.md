@@ -6,6 +6,8 @@
 
 ## 当前分支的升级核对
 
+[BuildKit 冻结安装](../operations/dependency-sources.md#buildkit-冻结安装)可与固定离线归档并用。同步升级平台和 Worker，保留原审批与归档摘要。对已授权的构建修订分别核对归档校验、pnpm 准备记录和实际安装日志。
+
 服务端新增[仅构建和验收入口](../projects/usage.md#只构建和验收)。Worker 对使用原生数据库迁移契约的应用增加[独立环境还原验收](../verification/automatic-acceptance.md)。同步升级两端后，核对本次报告的备份还原、应用重启和业务样本。旧报告保留原结果。
 
 本轮同时升级服务端和 Worker。先核验备份可恢复，确认没有在途任务，再切换服务。对照[冻结安装和缓存](../operations/dependency-sources.md#buildkit-冻结安装)复核受管池的运行清单、npm 出口和获准修订。检查[独立验收工具](../verification/automatic-acceptance.md#独立验收工具)是否能读取已审批契约，隔离复验旧版到新版的启动、升级与重启。保留既有审批要求和历史报告，回滚时一并恢复启动环境。

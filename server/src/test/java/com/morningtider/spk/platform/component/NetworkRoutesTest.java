@@ -376,6 +376,22 @@ class NetworkRoutesTest {
         task.setSource("WORKSPACE");
         assertFalse(WorkerRoutePolicy.buildkitPnpm(task, revision, plan, null));
         task.setSource("TAG");
+        ObjectNode archived = draft.deepCopy();
+        ObjectNode step = (ObjectNode) archived.path("stages").get(0);
+        step.put("dependencyArchiveSha256", "a".repeat(64));
+        BuildPipelineDto pinned = mapper.treeToValue(archived,
+            BuildPipelineDto.class);
+        assertTrue(WorkerRoutePolicy.buildkitPnpm(task, pinned, plan, null));
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task, pinned, plan, "application"));
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                pinned,
+                BuildEnvironmentPlan.disabled(),
+                null));
+        step.put("dependencyInput", "runtime-archive");
+        assertFalse(WorkerRoutePolicy.buildkitPnpm(task,
+                mapper.treeToValue(archived, BuildPipelineDto.class),
+                plan,
+                null));
         for (String key : List.of("dependencyArchiveSha256",
             "dependencyInput")) {
             ObjectNode copy = draft.deepCopy();

@@ -352,7 +352,7 @@ def buildkit_pnpm_revisions():
     return ",".join(sorted(ids))
 
 
-def prepare_buildkit_pnpm(step, workspace, index, commit, environment, deadline, log_path):
+def prepare_buildkit_pnpm(step, workspace, index, commit, environment, deadline, log_path, *, verified_archive=None):
     """An operator authorizes specific reviewed revisions, never arbitrary repositories."""
     task = SOURCE.get() or {}
     plan = task.get("environmentPlan") or {}
@@ -362,7 +362,8 @@ def prepare_buildkit_pnpm(step, workspace, index, commit, environment, deadline,
             or plan.get("enabled") is not True
             or plan.get("baseImage") != step.get("_preflightBaseImage", step.get("image"))
             or step.get("executor") != "buildkit-shell" or step.get("autoToolchain") != "buildkit"
-            or not step.get("toolchainLock") or step.get("dependencyArchiveSha256") or step.get("dependencyInput")
+            or not step.get("toolchainLock") or step.get("dependencyInput")
+            or step.get("dependencyArchiveSha256") != verified_archive
             or environment.get("SPK_WORKER_EMPTY_SOURCE") == "1"):
         return
     if not dependencies.routes.destinations(dependencies.NPM):
@@ -382,8 +383,9 @@ def prepare_buildkit_pnpm(step, workspace, index, commit, environment, deadline,
         if any(marker in config for marker in ("registry", "_auth", "_password", "token")):
             dependency_log(log_path, "Project-specific npm source detected. Keeping the approved BuildKit command.")
             return
-    # Reuse the normal pnpm resolver and its trust boundary. A wheel declaration has a separate mount.
-    request = dict(step, executor="pnpm", autoToolchain="pnpm")
+    # Only the lock and toolchain describe the pnpm input. Never replace /dependency-cache.
+    request = dict(executor="pnpm", autoToolchain="pnpm", workDirectory=step["workDirectory"],
+                   toolchainLock=step["toolchainLock"])
     directory = dependencies.stage_auto_dependencies(
         workspace, MAX_STEPS + index, request, commit, environment, deadline, log_path)
     if directory is None:
@@ -438,7 +440,8 @@ def execute_step(executor, step, workspace, commit, metadata, environment,
         prepare_inputs(workspace, index, step, commit, stage_environment, deadline, log_path)
     try:
         prepare_wheels(step, workspace, index, commit, stage_environment, deadline, log_path)
-        prepare_buildkit_pnpm(step, workspace, index, commit, stage_environment, deadline, log_path)
+        prepare_buildkit_pnpm(step, workspace, index, commit, stage_environment, deadline, log_path,
+                              verified_archive=dependency)
     except DependencyArchiveError as error:
         dependency_log(log_path, str(error))
         raise

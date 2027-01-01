@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 
-from sspks.build import sspks_auto_dependencies as auto
+from sspks.build import sspks_auto_dependencies as auto, sspks_steps as steps
 from sspks.build.sspks_steps import prepare_buildkit_pnpm, prepare_wheels
 from sspks.runtime.sspks_core import DependencyArchiveError, BuildLeaseRevoked
 
@@ -504,6 +504,63 @@ snapshots:
         self.add(".npmrc", "@internal:registry=https://private.example\n")
         self.assertIsNone(self.buildkit_input("application", "rev1"))
         self.assertFalse(self.requests)
+
+    def test_buildkit_archive_and_pnpm_have_independent_verified_inputs(self):
+        lock = self.pnpm()
+        self.add("nested/pnpm-lock.yaml", lock)
+        image = "sha256:" + "1" * 64
+        destination = auto.routes.Destination("@official", "https://" + auto.NPM, "", "@direct", False)
+        archives = self.home / "archives"
+        archives.mkdir()
+        for index, (revision, work) in enumerate((("alpha", "src"), ("beta", "src/nested")), 1):
+            content = pack({"tools/data": revision.encode()})
+            digest = sha(content)
+            stored = archives / (digest + ".tar.gz")
+            step = dict(executor="buildkit-shell", autoToolchain="buildkit", workDirectory=work,
+                        image=image, artifactPath="out", command="docker buildx build .",
+                        toolchainLock="linux/amd64;bash=5;docker=28;buildx=0.21",
+                        dependencyArchiveSha256=digest)
+            task = dict(projectId=revision, pipelineRevisionId=revision,
+                        environmentPlan=dict(enabled=True, baseImage=image))
+            env = dict(self.env, SPK_BUILD_DEPENDENCY_ARCHIVES=str(archives), SPK_WORKER_CACHE_SCOPE=revision,
+                       SPK_PROJECT_SCOPE=revision, SPK_WORKER_VERIFIED_TREE=self.tree)
+
+            def execute(number):
+                return steps.execute_step(steps.STEP_EXECUTORS["buildkit-shell"], step, self.workspace,
+                                          "0" * 40, self.home, env, None, lambda _: None,
+                                          time.monotonic() + 20, number, {})
+
+            def build(args, actual, fd, log_path):
+                fixed = Path(actual["SPK_WORKER_STAGE_DEPENDENCIES"])
+                registry = Path(actual["SPK_WORKER_PNPM_INPUT"])
+                self.assertNotEqual(fixed, registry)
+                self.assertEqual((fixed / "tools/data").read_bytes(), revision.encode())
+                self.assertEqual((registry / "lock.sha256").read_text(), sha(lock.encode()))
+                self.assertEqual((registry / ("registry" + self.resource)).read_bytes(), self.tarball)
+                with tarfile.open(args[4], "w"):
+                    pass
+
+            token = auto.SOURCE.set(task)
+            try:
+                with self.subTest(revision=revision), patch.dict(os.environ, SPK_BUILDKIT_PNPM_REVISIONS=revision), \
+                        patch.object(auto.routes, "destinations", return_value=[destination]), \
+                        patch.object(steps, "run_build_command", side_effect=build) as run:
+                    stored.write_bytes(b"broken")
+                    self.requests.clear()
+                    with self.assertRaisesRegex(DependencyArchiveError, "SHA-256 mismatch"):
+                        execute(index)
+                    self.assertFalse(self.requests)
+                    run.assert_not_called()
+                    stored.write_bytes(content)
+                    execute(index)
+                    self.assertIn((auto.NPM, self.resource), self.requests)
+                    self.requests.clear()
+                    execute(index + 2)
+                    self.assertNotIn((auto.NPM, self.resource), self.requests)
+                    self.assertEqual(run.call_count, 2)
+                    self.assertEqual(step["dependencyArchiveSha256"], digest)
+            finally:
+                auto.SOURCE.reset(token)
 
     def test_buildkit_pnpm_survives_an_approved_preflight_replacement(self):
         self.pnpm()
