@@ -246,3 +246,13 @@ Worker 声明支持受管目录后才能领取需要该能力的任务。租约�
 [依赖验证](../operations/dependency-sources.md#指定-worker-验证文件)使用独立的进程内任务。任务身份包含管理员、执行账号、生态、出口、代理、策略修订、目录摘要和时限。切页后按管理员和当前配置查询，不会重新提交。空闲 HTTP Worker 轮询自己的任务，只能领取单一授权来源的内置样本。租约和首次回执绑定执行账号，过期、重复或变更配置后的回执无效。平台重启后不重放进行中的验证。回归入口为 `DependencySourcesApiTest`、`worker/tests/test_dependency_routes.py` 和 `web/tests/browser/dependency-catalog.mjs`。
 
 每个出口在一次遍历中最多尝试一次，剩余超时由后续出口分摊。切换前丢弃未完成的临时文件。可恢复错误按顺序切换，证书、授权、重定向和摘要异常停止。回归入口包括 `DependencyCatalogTest`、`DependencyFileVerifierTest`、`DependencySourcesApiTest`、`WorkflowToolchainMigrationTest`、`test_dependency_catalog.py` 和 `web/tests/browser/dependency-catalog.mjs`。
+
+### npm 和 pnpm 元数据兼容性
+
+Worker 在下载依赖时按[当前租约的出口顺序](../operations/dependency-sources.md#npm-和-pnpm-元数据自动切换)处理元数据。检查对象是本次实际响应的来源、包坐标和所需字段，选择逻辑与上游项目名、仓库地址无关。
+
+1. 对已授权的匿名公共镜像，检查 npm 和 pnpm 所选版本的发布地址。识别镜像改写到自身且不符合当前多源规则的地址，pnpm 还检查锁定版本及对应发布时间是否齐全。
+2. 遇到可恢复的不兼容响应，丢弃该份元数据，按策略重取同一请求。重取共用步骤截止时间和数据量预算。禁止把不同响应的摘要、发布时间或下载地址拼成一份发布记录。Worker 不创建新的流水线运行、不改写锁文件或全局出口配置。
+3. 保留包身份、锁定摘要、TLS、认证和跳转校验。禁止把未知地址当作本镜像改写，禁止通过此路径将显式绑定的私有地址或凭据转交其他来源。无法取得兼容记录时终止依赖准备。
+
+回归时用合成响应分别覆盖首选镜像改写、备用镜像缺少字段、末项可用和无可用项。对身份、摘要错误和未授权地址，断言不会借用下一来源掩盖错误。正式运行时关联同一构建的 `[dependency-repair]`、`[dependency-retry]` 与成功尝试的阶段记录，核对固定提交、SPK 摘要与包内运行回执。传输成功次数只说明请求情况。

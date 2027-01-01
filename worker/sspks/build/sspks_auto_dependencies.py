@@ -52,6 +52,10 @@ class DependencyNotFound(DependencyArchiveError):
     """An explicit route lacks this file. Other files may be present."""
 
 
+class MirrorMetadataError(DependencyArchiveError):
+    """A public mirror cannot supply canonical metadata for this request."""
+
+
 class DependencyIntegrityError(DependencyArchiveError):
     """A downloaded file does not match the trusted identity, size or digest."""
 
@@ -210,11 +214,30 @@ def https_client(origin, deadline, *, kind="dependency", proxy=None):
 
 
 def registry_download(origin, resource, deadline, limit, write, *, base=None):
+    def acquire(target, site_deadline, last):
+        if last:
+            return _download(origin, resource, site_deadline, limit, write, target)
+        with tempfile.SpooledTemporaryFile(max_size=MiB) as pending:
+            received = _download(origin, resource, site_deadline, limit, pending.write, target)
+            pending.seek(0)
+            while chunk := pending.read(128 * 1024):
+                remaining(deadline)
+                write(chunk)
+            return received
+
+    return _try_routes(origin, resource, deadline, acquire, base=base)
+
+
+def _try_routes(origin, resource, deadline, acquire, *, base=None, metadata=False):
     """Try each approved route once. A missing file is distinct from an unreachable source."""
     public_path(origin, resource)
     choices = routes.ordered(origin, base, resource)
+    if metadata:
+        check(base is None and routes.public_alternatives(origin), "Metadata recovery requires public routes.")
+        choices = routes.metadata_choices(choices)
+        check(choices, "No compatible metadata source remains in this lease.")
     if not choices:
-        return _download(origin, resource, deadline, limit, write, None)
+        return acquire(None, deadline, True)
     missing = MISSING_ROUTES.get()
     if missing:
         choices = [target for target in choices if target not in missing]
@@ -224,19 +247,16 @@ def registry_download(origin, resource, deadline, limit, write, *, base=None):
     for index, target in enumerate(choices):
         last = index == len(choices) - 1
         try:
-            if last:
-                return _download(origin, resource, deadline, limit, write, target)
+            remaining(deadline)
             # A stalled site must leave time for the remaining sites in this lease.
             now = time.monotonic()
             site_deadline = now + (deadline - now) / (len(choices) - index)
-            with tempfile.SpooledTemporaryFile(max_size=MiB) as pending:
-                received = _download(origin, resource, site_deadline, limit, pending.write, target)
-                pending.seek(0)
-                while chunk := pending.read(128 * 1024):
-                    remaining(deadline)
-                    write(chunk)
-                return received
-        except (DependencyNotFound, DependencyFetchUnavailable) as error:
+            return acquire(target, site_deadline, last)
+        except (DependencyNotFound, DependencyFetchUnavailable, MirrorMetadataError) as error:
+            if isinstance(error, MirrorMetadataError):
+                if not metadata or not target.public_mirror:
+                    raise
+                routes.incompatible_metadata(origin, target, str(error))
             if isinstance(error, DependencyFetchUnavailable):
                 transient = error
             elif missing is not None:
@@ -247,10 +267,11 @@ def registry_download(origin, resource, deadline, limit, write, *, base=None):
             routes.note_retry(origin, target, choices[index + 1], resource)
 
 
-def _download(origin, resource, deadline, limit, write, target):
+def _download(origin, resource, deadline, limit, write, target, *, review=None):
     with routes.attempt(origin, target, resource) as endpoint:
         try:
             received = _transfer(origin, resource, deadline, limit, write, target)
+            result = review(received) if review else received
         except DependencyNotFound:
             endpoint.reachable(0)
             raise
@@ -258,7 +279,7 @@ def _download(origin, resource, deadline, limit, write, target):
             endpoint.unavailable()
             raise
         endpoint.reachable(received)
-        return received
+        return result
 
 
 def _transfer_timeout(deadline):
@@ -480,7 +501,36 @@ class Stage:
 
         return self.retry_file(attempt)
 
-    def metadata(self, host, path, *, base=None):
+    def reviewed_metadata(self, path, read):
+        """Charge every response, including rejected mirrors, before accepting its contents."""
+        def review(stream, size, target):
+            with self.lock:
+                self.left -= size
+                self.metadata_left -= stream.tell()
+                check(self.metadata_left >= 0 and self.left >= 0, "Registry metadata exceeds budget.")
+            remaining(self.deadline)
+            stream.seek(0)
+            return read(stream, target)
+
+        def acquire(target, site_deadline, last):
+            with self.lock:
+                check(self.metadata_left > 0, "Registry metadata exceeds budget.")
+                limit = min(self._available(), MAX_LOCK)
+            with tempfile.SpooledTemporaryFile(max_size=MiB, dir=self.directory) as pending:
+                return _download(NPM, path, site_deadline, limit, pending.write, target,
+                                 review=lambda size: review(pending, size, target))
+
+        return self.retry_file(lambda: _try_routes(NPM, path, self.deadline, acquire, metadata=True))
+
+    def metadata(self, host, path, *, base=None, inspect=None):
+        if inspect and base is None and host == NPM and routes.public_alternatives(host):
+            def read(stream, target):
+                doc = json.load(stream)
+                if target.public_mirror:
+                    inspect(doc, target)
+                return doc
+
+            return self.reviewed_metadata(path, read)
         with io.BytesIO() as stream:
             received = self.download(host, path, MAX_LOCK, stream, base=base)
             data = stream.getvalue()
@@ -490,8 +540,20 @@ class Stage:
         return json.loads(data)
 
     def pnpm_metadata(self, name, selected):
-        from sspks.build.sspks_npm import selected_releases
+        from sspks.build.sspks_npm import selected_releases, inspect_index
 
+        if isinstance(selected, dict) and routes.public_alternatives(NPM):
+            def read(stream, target):
+                with io.TextIOWrapper(stream, encoding="utf-8") as text:
+                    data = selected_releases(text, selected, name=name)
+                inspect_index(data, name, selected, target)
+                return data
+
+            token = STREAMING_INDEX.set(True)
+            try:
+                return self.reviewed_metadata("/" + name.replace("/", "%2F"), read)
+            finally:
+                STREAMING_INDEX.reset(token)
         with tempfile.TemporaryFile(dir=self.directory) as stream:
             token = STREAMING_INDEX.set(True)
             try:

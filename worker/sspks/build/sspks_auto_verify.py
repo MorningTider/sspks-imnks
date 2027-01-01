@@ -13,6 +13,7 @@ import time
 import zipfile
 
 from sspks.build import sspks_delivery as delivery
+from sspks.build import sspks_dependency_routes
 from sspks.packaging.sspks_package import prepare_package_metadata, validate_spk
 from sspks.runtime.sspks_core import (
     COMMIT, GITHUB_REPOSITORY, PINNED_IMAGE, record_build_output, require_execution_permit, worker_target_platform,
@@ -145,7 +146,11 @@ def execute(task, pipeline, version, workspace, log_stage, budget, lock_fd):
                             catalog=hashlib.sha256(json.dumps(approved, sort_keys=True).encode()).hexdigest()),
                        ensure_ascii=True, separators=(',', ':')))
         advance('prepare-dependencies')
-        trial.prepare()
+        try:
+            trial.prepare()
+        finally:
+            for message in sspks_dependency_routes.repair_summary():
+                log(message)
         log(f"Fresh dependencies prepared, gitlinks={len(trial.submodules)}, trees={len(trial.trees)}, cacheScope=attempt")
         delivery.build_verify(trial, progress)
         return artifact

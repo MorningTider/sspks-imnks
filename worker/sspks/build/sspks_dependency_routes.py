@@ -58,6 +58,7 @@ class Destination:
     strip: str
     proxy: str
     credential: bool
+    public_mirror: bool = False
 
     def address(self, resource):
         require(not self.strip or resource.startswith(self.strip + "/"))
@@ -187,7 +188,8 @@ def _catalog(bundle):
             else:
                 repo = repositories[name]
                 require(repo["ecosystem"] == group["ecosystem"])
-                target = Destination(name, repo["base"], ecosystem["prefix"], proxy, repo["credential"])
+                target = Destination(name, repo["base"], ecosystem["prefix"], proxy, repo["credential"],
+                                     repo["kind"] == "DOMESTIC" and not repo["credential"])
             require(target not in destinations)
             target.proxy_url()
             destinations.append(target)
@@ -238,6 +240,9 @@ class Policy:
     scope: str
     reported: set = field(default_factory=set)
     endpoints: dict = field(default_factory=dict)
+    incompatible: set = field(default_factory=set)
+    repairs: dict = field(default_factory=dict)
+    lock: object = field(default_factory=Lock)
 
 
 @contextmanager
@@ -267,6 +272,39 @@ def cache_scope():
 def destinations(origin):
     policy = _ACTIVE.get()
     return policy.selected.get(origin) if policy else None
+
+
+def public_alternatives(origin):
+    choices = destinations(origin) or ()
+    return (len({d.base for d in choices}) > 1 and any(d.public_mirror for d in choices)
+            and all(d.public_mirror or d.name == "@official" for d in choices))
+
+
+def metadata_choices(choices):
+    policy = _ACTIVE.get()
+    with policy.lock:
+        return [d for d in choices if d not in policy.incompatible]
+
+
+def incompatible_metadata(origin, target, reason):
+    """Only a systematic URL rewrite disqualifies a mirror for other metadata in this lease."""
+    policy = _ACTIVE.get()
+    with policy.lock:
+        if reason == "rewritten-tarball":
+            policy.incompatible.add(target)
+        key = origin, target.name, reason
+        policy.repairs[key] = policy.repairs.get(key, 0) + 1
+        if policy.repairs[key] == 1:
+            record_build_output(f"[dependency-repair] {origin} {target.name} {reason}\n".encode("ascii"))
+
+
+def repair_summary():
+    policy = _ACTIVE.get()
+    if policy:
+        with policy.lock:
+            return [f"[dependency-repair] {origin} {source} {reason} requests={count}"
+                    for (origin, source, reason), count in sorted(policy.repairs.items())]
+    return []
 
 
 def reference(origin, url):
@@ -344,7 +382,11 @@ def note_retry(origin, previous, following, resource):
     policy = _ACTIVE.get()
     old, new = _key(origin, previous, resource), _key(origin, following, resource)
     transition = old, new
-    if policy and transition not in policy.reported:
+    if not policy:
+        return
+    with policy.lock:
+        if transition in policy.reported:
+            return
         policy.reported.add(transition)
         record_build_output((f"[dependency-retry] {old[3] or origin} {old[1]} ({old[2]}) -> "
                              f"{new[1]} ({new[2]})\n").encode("ascii"))

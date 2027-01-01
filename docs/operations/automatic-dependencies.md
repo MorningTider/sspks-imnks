@@ -41,6 +41,8 @@ Maven 依据工具链中锁定的 Maven 和 JDK 版本准备插件及依赖。Wo
 
 ## Node.js 项目如何组装运行包
 
+Worker 查询公开 npm、pnpm 元数据时会检查发布地址能否按当前依赖源策略下载。镜像改写地址或缺少 pnpm 锁定版本、发布时间时，可[按已保存的顺序重查元数据](dependency-sources.md#npm-和-pnpm-元数据自动切换)。锁文件、私有地址和强摘要的校验要求保持不变。
+
 在启用自动工具链的步骤中，产物目录选择 `app`，按项目声明使用下列操作。若项目已定义同名脚本，保留该脚本的行为。已有的 `build` 或其他普通脚本继续按原规则执行。
 
 - **直接打包 npm 库或命令行工具**。使用 `sspks:package`。要求 `package.json` 声明名称、正式版本和明确的 `files` 列表，且不需要编译、准备或安装钩子。Worker 从运行依赖逐级查找实际引用，保留已锁版本。旧锁缺少 URL 或仅有 SHA-1 时，按名称和准确版本核对已准入的注册表元数据。原 SHA-1 只用于对照历史记录，下载仍须通过强摘要校验。
@@ -99,7 +101,7 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 - 宿主机仅从 Git 固定树读取普通文件。默认来源限于 `registry.npmjs.org`、`files.pythonhosted.org`、`pypi.org`、`repo.maven.apache.org`、`maven-central.storage-download.googleapis.com`、`proxy.golang.org` 和 `static.crates.io` 的固定 HTTPS 路径。NuGet 使用 `api.nuget.org`。Composer PHAR 使用 `getcomposer.org`，库元数据使用 `repo.packagist.org`。公开 GitHub 发行物限于 `api.github.com` 的固定提交文件树和 `codeload.github.com` 的固定 ZIP 或强摘要锁定的 npm 归档路径。不跟随跳转，不读取项目提供的代理、凭证或自定义仓库配置。可在「网络与下载 → 依赖源」[按生态设置可信镜像、代理和故障切换](dependency-sources.md)。相关包名、版本和文件路径会发送至所选仓库。含私有坐标的项目应只配置可信内网出口，或使用离线归档。
 - 默认直连。管理员可在 Worker 进程环境设置 `SPK_TOOLCHAIN_HTTPS_PROXY=http://proxy.example:7890`。仅允许无认证的 HTTP CONNECT 代理，不得附带用户信息、路径或查询参数。隧道目标固定为已准入的 HTTPS 仓库及其授权端口，默认 443，Worker 仍校验原站证书。该地址不会传入构建容器。连接仅在当前依赖准备步骤内复用。
 - 项目缓存键包含项目范围、目标架构、工具、依赖源策略和内容摘要。缺少项目范围时按固定源码树隔离。命中后仍会复核摘要。元数据及双源核验可能仍需 HTTPS 请求。镜像和包管理器自身的固定制品独立处理。
-- Worker 私有缓存位于工作状态目录下的 `auto-dependencies`。按最近命中时间裁剪至 2 GiB、最多 60000 个文件。单个锁文件或元数据响应最多 12 MiB，普通 npm 元数据解压后单份最多 32 MiB。pnpm 版本索引按临时文件分段读取，仅保留锁中版本的发布时间和完整性字段，单份解压上限为 64 MiB。元数据解压累计最多 4 GiB，单个制品最多 128 MiB。单次准备最多 4096 个依赖文件，预算 1 GiB，计入镜像核对数据、元数据和解压内容。任务还受磁盘预留空间、步骤时限和租约取消约束。
+- Worker 私有缓存位于工作状态目录下的 `auto-dependencies`。按最近命中时间裁剪至 2 GiB、最多 60000 个文件。单个锁文件或元数据响应最多 12 MiB，普通 npm 元数据解压后单份最多 32 MiB。pnpm 版本索引按临时文件分段读取，检查锁中版本的发布地址、发布时间和完整性字段，单份解压上限为 64 MiB。元数据解压累计最多 4 GiB，单个制品最多 128 MiB。单次准备最多 4096 个依赖文件，预算 1 GiB，计入镜像核对数据、元数据和解压内容。任务还受磁盘预留空间、步骤时限和租约取消约束。
 - 未完成的依赖目录不会挂载。临时连接故障、响应中断及 HTTP 408、429、500、502、503、504 最多再试两次，依次等待 1 秒和 2 秒。证书、摘要、锁格式和来源错误直接停止。隔离重放禁止自动准备工具或下载依赖。管理员可在 Worker 上用 `SPK_TOOLCHAIN_PUBLIC_ENABLED=false` 停用公开工具链解析。
 
 ## 手工镜像后续扩展

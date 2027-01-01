@@ -9,7 +9,7 @@ import shutil
 
 from sspks.build.sspks_auto_dependencies import Blob, MAX_LOCK, NPM, Stage, check, integrity
 from sspks.build.sspks_dependencies import dependency_log
-from sspks.build.sspks_npm import STABLE, release_data
+from sspks.build.sspks_npm import STABLE, exact_release
 from sspks.build.sspks_versions import satisfies
 
 
@@ -120,8 +120,7 @@ def prepare(ctx):
         resource = f"/{tool}/-/{tool}-{manager}.tgz"
         digest = p["checksum"]
         if not digest:
-            meta = stage.metadata(NPM, f"/{tool}/{manager}")
-            algorithm, digest = integrity(release_data(meta, tool, manager)["integrity"])
+            algorithm, digest = integrity(exact_release(stage, tool, manager)["integrity"])
             check(algorithm == "sha512", "Node package manager needs a SHA-512 digest.")
         stage.materialize(Blob("manager.tgz", NPM, resource, digest, "sha512"))
         dependency_log(ctx.log, f"Verified {tool} {manager} SHA-512 {digest}.")

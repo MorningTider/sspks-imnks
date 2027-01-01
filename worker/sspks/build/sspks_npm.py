@@ -8,8 +8,9 @@ import hashlib
 import json
 import re
 
+from sspks.build import sspks_dependency_routes as routes
 from sspks.build.sspks_auto_dependencies import (
-    MAX_FILES, MAX_LOCK, NPM, NPM_NAME, check, integrity, npm_tarball,
+    MAX_FILES, MAX_LOCK, NPM, NPM_NAME, MirrorMetadataError, check, integrity, npm_tarball,
 )
 from sspks.build.sspks_versions import satisfies
 
@@ -33,13 +34,37 @@ def age_limit(config):
     return days
 
 
-def release_data(meta, name, version):
+def rewritten_tarball(url, name, version, target):
+    path = f"/{name}/-/{name.split('/')[-1]}-{version}.tgz"
+    if url == f"https://{NPM}{path}":
+        return False
+    check(target.public_mirror and url in (target.base + path, path), "Unexpected npm release URL.")
+    return True
+
+
+def release_data(meta, name, version, *, target=None, locked=""):
     check(meta["name"] == name and meta["version"] == version, "npm metadata identity mismatch.")
     dist = meta["dist"]
     integrity(dist["integrity"])
+    if locked.startswith("sha1-"):
+        # SHA-1 is only a compatibility check. Installation always uses a separate strong integrity.
+        raw = base64.b64decode(locked[5:], validate=True)
+        check(len(raw) == 20 and raw.hex() == dist["shasum"], "npm legacy digest mismatch.")
+    else:
+        check(not locked or locked == dist["integrity"], "npm metadata disagrees with locked integrity.")
+    if target and rewritten_tarball(dist["tarball"], name, version, target):
+        raise MirrorMetadataError("rewritten-tarball")
     _, pkg, filename = npm_tarball(dist["tarball"])
     check(pkg == name and filename == f"{name.split('/')[-1]}-{version}.tgz", "npm metadata tarball mismatch.")
     return {"version": version, "resolved": dist["tarball"], "integrity": dist["integrity"]}
+
+
+def exact_release(stage, name, version, locked=""):
+    def inspect(doc, target):
+        release_data(doc, name, version, target=target, locked=locked)
+
+    meta = stage.metadata(NPM, "/" + name.replace("/", "%2F") + "/" + version, inspect=inspect)
+    return release_data(meta, name, version, locked=locked)
 
 
 def pinned_packages(stage, manifest, lock):
@@ -82,34 +107,43 @@ def pinned_packages(stage, manifest, lock):
         check(re.fullmatch(NPM_NAME, name) and STABLE.fullmatch(version), "npm repair requires exact coordinates.")
         if item.get("resolved"):
             npm_tarball(item["resolved"])
-        meta = stage.metadata(NPM, "/" + name.replace("/", "%2F") + "/" + version)
-        release = release_data(meta, name, version)
+        release = exact_release(stage, name, version, old)
         check(not item.get("resolved") or item["resolved"] == release["resolved"],
               "npm metadata disagrees with pinned URL.")
-        if old.startswith("sha1-"):
-            # SHA-1 is only a compatibility check. Installation always uses a separate strong integrity.
-            raw = base64.b64decode(old[5:], validate=True)
-            check(len(raw) == 20 and raw.hex() == meta["dist"]["shasum"], "npm legacy digest mismatch.")
-        else:
-            check(not old or old == release["integrity"], "npm metadata disagrees with locked integrity.")
         item.update(release)
     return result
 
 
-def candidates(stage, name, days, now):
-    doc = stage.metadata(NPM, "/" + name.replace("/", "%2F"))
+def candidates(doc, name, constraint, days, now):
     check(doc.get("name") == name, "npm registry package name mismatch.")
     versions = [v for v in doc["versions"] if STABLE.fullmatch(v)]
     for version in sorted(versions, key=lambda v: tuple(map(int, v.split("."))), reverse=True):
         data = doc["versions"][version]
-        if data.get("deprecated"):
+        if data.get("deprecated") or not satisfies(version, constraint):
             continue
         if days:
+            check(data.get("name") == name and data.get("version") == version, "npm metadata identity mismatch.")
             stamp = doc.get("time", {}).get(version)
-            check(isinstance(stamp, str) and stamp.endswith("Z"), "Missing npm release date.")
+            if stamp is None:
+                raise MirrorMetadataError("missing-release-date")
+            check(isinstance(stamp, str) and stamp.endswith("Z"), "Invalid npm release date.")
             if (now - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).days < days:
                 continue
         yield version, data
+
+
+def choose_release(stage, name, constraint, days, now):
+    def choose(doc):
+        return next(candidates(doc, name, constraint, days, now), None)
+
+    def inspect(doc, target):
+        result = choose(doc)
+        if not result:
+            raise MirrorMetadataError("missing-compatible-version")
+        version, record = result
+        release_data(record, name, version, target=target)
+
+    return choose(stage.metadata(NPM, "/" + name.replace("/", "%2F"), inspect=inspect))
 
 
 def resolve(stage, manifest, days):
@@ -133,7 +167,7 @@ def resolve(stage, manifest, days):
                 continue
             path = (parent + "/" if existing else "") + "node_modules/" + name
             check(path not in packages and len(packages) <= MAX_FILES, "Conflicting or excessive npm dependencies.")
-            chosen = next(((v, r) for v, r in candidates(stage, name, days, now) if satisfies(v, constraint)), None)
+            chosen = choose_release(stage, name, constraint, days, now)
             check(chosen, "No compatible stable npm release. Provide a complete lock or offline archive.")
             version, data = chosen
             check(not any(data.get(key) for key in UNSUPPORTED) and not data.get("scripts", {}).keys() &
@@ -224,10 +258,13 @@ class RegistryReader:
         self.index += 1
 
 
-def selected_releases(stream, versions):
+def selected_releases(stream, versions, *, name=None):
     data = {}
     reader = RegistryReader(stream)
     for field in reader.fields():
+        if field == "name" and name is not None:
+            check(reader.read() == name, "pnpm package identity mismatch.")
+            continue
         if field not in ("versions", "time"):
             reader.read()
             continue
@@ -242,9 +279,35 @@ def selected_releases(stream, versions):
                           "Malformed npm release record.")
                     value = entry["dist"].get("integrity")
                     check(isinstance(value, str) and len(value) <= 128, "Invalid npm integrity.")
-                    entry = {"dist": {"integrity": value}}
+                    dist = {"integrity": value}
+                    if name is not None:
+                        check(entry.get("name", name) == name and entry.get("version", version) == version,
+                              "pnpm release identity mismatch.")
+                        if "tarball" in entry["dist"]:
+                            dist["tarball"] = entry["dist"]["tarball"]
+                    entry = {"dist": dist}
                 else:
                     check(isinstance(entry, str) and len(entry) <= 32, "Invalid release date.")
                 data[field][version] = entry
     check(not reader.peek(), "Trailing npm metadata.")
     return data
+
+
+def inspect_index(data, name, selected, target):
+    """Check every present digest before treating absent records as a lagging index."""
+    versions = data.get("versions", {})
+    times = data.get("time", {})
+    rewritten = False
+    for version, entry in versions.items():
+        dist = entry["dist"]
+        check(dist["integrity"] == selected[version][0], "pnpm registry metadata does not match the lock.")
+        if "tarball" in dist:
+            rewritten |= rewritten_tarball(dist["tarball"], name, version, target)
+    if versions.keys() != selected.keys():
+        raise MirrorMetadataError("missing-locked-version")
+    if times.keys() != selected.keys():
+        raise MirrorMetadataError("missing-release-date")
+    # With mirror-only pnpm policies the lock already supplies the canonical path and strong digest.
+    # Never use a registry-provided URL for the offline index.
+    if rewritten and any(d.name == "@official" for d in routes.destinations(NPM) or ()):
+        raise MirrorMetadataError("rewritten-tarball")
