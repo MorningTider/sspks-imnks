@@ -1202,6 +1202,10 @@ class RepositorySpkValidationTest(unittest.TestCase):
     def test_server_native_policy_rejection_closes_upload_as_failed(self):
         self.check_rejection(400, "0040020")
 
+    def test_verification_rejection_closes_upload_without_resending_artifact(self):
+        self.check_rejection(400, "0040155", "包内运行记录")
+        self.assertFalse(sspks_transport.WorkerApiError(500, "0040155").rejects_artifact())
+
     def test_new_binding_revision_closes_upload_as_failed(self):
         self.check_rejection(409, "0010054", "重新验收")
 

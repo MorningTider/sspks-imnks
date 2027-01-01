@@ -5,7 +5,7 @@ import base64
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
-from threading import RLock
+from threading import RLock, local
 from dataclasses import dataclass
 import gzip
 import hashlib
@@ -269,10 +269,26 @@ def _transfer_timeout(deadline):
     return min(15, seconds)
 
 
-def _transfer(origin, resource, deadline, limit, write, target):
-    destination, path = target.address(resource) if target else (origin, resource)
-    headers = target.headers() if target else {}
-    key = (origin, target)
+def _go_storage_path(resource, location):
+    """Bind the Go proxy's large-module object to that exact locked zip and bucket."""
+    message = "Unexpected Go module storage location."
+    module, _, archive = resource.removeprefix("/").partition("/@v/")
+    check(module and archive.endswith(".zip") and "/" not in archive, message)
+    suffix = module.replace("/", ":") + "-" + archive
+    check(isinstance(location, str) and len(location) <= 8192 and re.fullmatch(
+        r"https://storage[.]googleapis[.]com/proxy-golang-org-prod/[0-9a-f]{16,64}-"
+        + re.escape(suffix) + r"[?][a-zA-Z0-9@._~%+=&/-]+", location), message)
+    return location.removeprefix("https://storage.googleapis.com")
+
+
+def _transfer(origin, resource, deadline, limit, write, target, *, go_storage=None):
+    if go_storage is None:
+        destination, path = target.address(resource) if target else (origin, resource)
+        headers = target.headers() if target else {}
+    else:
+        destination, path = "storage.googleapis.com", _go_storage_path(resource, go_storage)
+        headers = {}
+    key = (destination, target)
     clients = CONNECTIONS.get()
     client = clients.pop(key, None) if clients is not None else None
     if client is None:
@@ -287,6 +303,12 @@ def _transfer(origin, resource, deadline, limit, write, target):
         client.request("GET", path, headers={"Accept-Encoding": "gzip" if metadata else "identity",
                                              "User-Agent": "SSPKS-Worker/1", **headers})
         with client.getresponse() as response:
+            if (response.status == 302 and origin == destination == GO and resource.endswith(".zip")
+                    and (not target or target.name == "@official") and not headers):
+                # A separate client retains only the approved transport. The
+                # downloaded bytes still pass the normal go.sum h1 check.
+                return _transfer(origin, resource, deadline, limit, write, target,
+                                 go_storage=response.getheader("Location", ""))
             if response.status == 404:
                 raise DependencyNotFound(f"HTTP 404 from {origin}.")
             if response.status in (401, 403, 407):
@@ -330,8 +352,14 @@ def _transfer(origin, resource, deadline, limit, write, target):
         if clients is not None and client.sock:
             clients[key] = client
         return received
-    except ssl.SSLError as error:
+    except (ssl.SSLEOFError, ssl.SSLZeroReturnError) as error:
+        # The peer closed before a complete response. Retry with a new,
+        # fully verified connection and an empty destination.
+        raise DependencyFetchUnavailable(f"TLS connection interrupted for {origin}.") from error
+    except ssl.SSLCertVerificationError as error:
         raise DependencyAccessError(f"Certificate verification failed for {origin}.") from error
+    except ssl.SSLError as error:
+        raise DependencyAccessError(f"TLS negotiation failed for {origin}.") from error
     except (OSError, http.client.IncompleteRead) as error:
         tunnel = re.match(r"Tunnel connection failed: ([0-9]{3})\b", str(error))
         if isinstance(error, PermissionError) or (tunnel and int(tunnel[1]) not in TEMPORARY_HTTP):
@@ -354,7 +382,8 @@ def fetch(origin, resource, deadline, limit, write, *, base=None):
 class Stage:
     """Verify each dependency under its cache lease before staging an independent copy."""
 
-    def __init__(self, directory, cache, deadline, namespace="tools", *, shared=False, log=None):
+    def __init__(self, directory, cache, deadline, namespace="tools", *, shared=False, log=None, composer_tree=None):
+        self.composer_tree = composer_tree
         self.directory = directory
         self.log = log or (lambda message: None)
         # Keep transient files outside the mount even when the operator disables reuse.
@@ -377,6 +406,7 @@ class Stage:
         self.plan = {}
         self.generated = {}
         self.ready = set()
+        self._maven_writes = {}
         self.versions = {}
         self.cache.mkdir(mode=0o700, exist_ok=True)
         info = self.cache.lstat()
@@ -490,16 +520,26 @@ class Stage:
 
             def compare(chunk):
                 digest.update(chunk)
-                self.left -= len(chunk)
+                with self.lock:
+                    self.left -= len(chunk)
+                    check(self.left >= 0, "Maven metadata and downloads exceed the step budget.")
 
             fetch(CENTRAL_MIRROR, resource, self.deadline, min(limit, self.budget()), compare)
             return digest.hexdigest()
 
         expected = self.retry_file(independent_digest)
         blob = Blob(path, CENTRAL, resource, expected)
-        self.add(blob)
-        self.materialize(blob)
-        self.ready.add(path)
+        with self.lock:
+            self.add(blob)
+            # Identical bytes may be requested under two distinct Maven coordinates.
+            # Protect the local digest cache as well as the managed lease path.
+            writer = self._maven_writes.setdefault(expected, RLock())
+        with writer:
+            self.materialize(blob)
+        with self.lock:
+            self.ready.add(path)
+            if len(self.ready) % 100 == 0:
+                self.log(f"Verified {len(self.ready)} Central paths against both origins so far.")
         return self.directory / path
 
     def checksum(self, path, blob):
@@ -1315,7 +1355,40 @@ def jvm_lock(stage, filename, text):
     check(stage.plan, "Gradle verification metadata contains no pinned artifacts.")
 
 
-def go_lock(stage, text):
+def _go_requirements(manifest):
+    """A Go 1.17+ main module lists all build imports, including indirects."""
+    if not manifest:
+        return None
+    requirements = set()
+    pruning = block = False
+    for raw in manifest.splitlines():
+        line = raw.partition("//")[0].strip()
+        if not line:
+            continue
+        if block and line == ")":
+            block = False
+            continue
+        if not block:
+            parts = line.split(maxsplit=1)
+            if len(parts) != 2 or parts[0] not in ("module", "go", "toolchain", "require"):
+                return None
+            if parts[0] == "go":
+                release = re.fullmatch(r"1[.](\d{1,3})(?:[.]\d+)?", parts[1])
+                pruning = bool(release and int(release[1]) >= 17)
+            if parts[0] != "require":
+                continue
+            line = parts[1]
+            if line == "(":
+                block = True
+                continue
+        module = line.split()
+        if len(module) != 2 or not re.fullmatch(rf"{NAME}(?:/{NAME})*", module[0]) or not re.fullmatch("v" + VERSION, module[1]):
+            return None
+        requirements.add(tuple(module))
+    return requirements if pruning and not block and requirements else None
+
+
+def go_lock(stage, text, *, required=None):
     for line in text.splitlines():
         if not line.strip():
             continue
@@ -1327,6 +1400,8 @@ def go_lock(stage, text):
         _, checksum = integrity("sha256-" + value[3:])
         escaped = re.sub("[A-Z]", lambda m: "!" + m[0].lower(), module + "/@v/" + version)
         extension = ".mod" if key.endswith("/go.mod") else ".zip"
+        if extension == ".zip" and required is not None and (module, version) not in required:
+            continue
         stage.add(Blob("go/" + escaped + extension, GO, "/" + escaped + extension, checksum, "go" + "-" + extension[1:]))
         stage.generated["go/" + escaped + ".info"] = json.dumps({"Version": version})
 
@@ -1499,11 +1574,15 @@ def composer_package(stage, package):
     check(re.fullmatch(rf"{NAME}/{NAME}", name) and url and url[2] == commit and dist.get("type") == "zip"
           and package.get("source", {}).get("reference") == commit, error)
     repo = url[1]
-    response = stage.metadata(GITHUB, f"/repos/{repo}/git/trees/{commit}?recursive=1")
-    check(response.get("sha") == commit and response.get("truncated") is False and isinstance(response.get("tree"), list),
-          "Incomplete Git tree for locked Composer release.")
-    tree = {item["path"]: item["sha"] for item in response["tree"]
-            if item["type"] == "blob" and item["mode"] in ("100644", "100755")}
+    if stage.composer_tree is not None:
+        tree = stage.composer_tree(repo, commit)
+    else:
+        response = stage.metadata(GITHUB, f"/repos/{repo}/git/trees/{commit}?recursive=1")
+        check(response.get("sha") == commit and response.get("truncated") is False and isinstance(response.get("tree"), list),
+              "Incomplete Git tree for locked Composer release.")
+        tree = {item["path"]: item["sha"] for item in response["tree"]
+                if item["type"] == "blob" and item["mode"] in ("100644", "100755")}
+    check(isinstance(tree, dict) and tree, "Missing Git object checksums for Composer release.")
     root = stage.directory / "composer" / name
     check(not root.exists(), "Duplicate Composer package.")
     with tempfile.NamedTemporaryFile(dir=stage.directory) as archive:
@@ -1601,10 +1680,56 @@ def python_dependencies(stage, filename, text, platform):
     python_lock(stage, filename, text, "x86_64" if platform == "linux/amd64" else "aarch64")
 
 
+@contextmanager
+def maven_downloads(fetch_file):
+    """Verify siblings concurrently while keeping POM traversal and selection single-threaded."""
+    state = local()
+    pools = []
+    pending = {}
+    failures = []
+
+    def initialize():
+        state.clients = {}
+        pools.append(state.clients)
+
+    def download(path):
+        if failures:
+            raise DependencyArchiveError("Stopped Maven preparation after a failed download.") from failures[0]
+        CONNECTIONS.set(state.clients)
+        try:
+            return fetch_file(path)
+        except Exception as error:
+            failures.append(error)
+            raise
+
+    def schedule(path):
+        if failures:
+            raise failures[0]
+        if path not in pending:
+            check(len(pending) < MAX_FILES, "Too many Maven files.")
+            pending[path] = executor.submit(copy_context().run, download, path)
+        return pending[path]
+
+    def read(path):
+        return schedule(path).result()
+
+    executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="spk-central", initializer=initialize)
+    try:
+        yield read, schedule
+        for task in pending.values():
+            task.result()
+    finally:
+        executor.shutdown(wait=True, cancel_futures=True)
+        for clients in pools:
+            for client in clients.values():
+                client.close()
+
+
 def jvm_dependencies(stage, filename, text, platform):
     if filename == "pom.xml":
-        resolver = MavenResolver(stage.maven_file, jdk=stage.versions.get("jdk"))
-        stage.generated.update(resolver.project(text, stage.versions.get("maven")))
+        with maven_downloads(stage.maven_file) as (read, schedule):
+            resolver = MavenResolver(read, jdk=stage.versions.get("jdk"), schedule=schedule)
+            stage.generated.update(resolver.project(text, stage.versions.get("maven")))
     elif filename in ("build.gradle", "build.gradle.kts"):
         dependency_free_gradle(text)
     elif filename == "gradle.lockfile":
@@ -1630,7 +1755,7 @@ def plan(stage, tool, filename, text, platform):
     MANAGERS.acquire(tool, stage, filename, text, platform)
 
 
-def stage_auto_dependencies(workspace, index, step, commit, environment, deadline, log_path):
+def stage_auto_dependencies(workspace, index, step, commit, environment, deadline, log_path, *, composer_tree=None):
     """Prepare a read-only /dependency-cache directory from the exact tree for one build step."""
     tool = step.get("autoToolchain") or step.get("executor")
     check(tool in LOCKS, "Unsupported automatic dependency manager. Supply an offline archive.")
@@ -1681,7 +1806,7 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
             namespace = f"{project}:{platform}:{tool}"
             if shared:
                 namespace += ":" + trust_scope(environment) + ":" + (step.get("toolchainLock") or "")
-            stage = Stage(staged, root / "auto-dependencies", deadline, namespace, shared=shared,
+            stage = Stage(staged, root / "auto-dependencies", deadline, namespace, shared=shared, composer_tree=composer_tree,
                           log=lambda message: dependency_log(log_path, message))
             stage.platform = platform
             lock = step.get("toolchainLock") or ""
@@ -1697,7 +1822,14 @@ def stage_auto_dependencies(workspace, index, step, commit, environment, deadlin
                     source = json.loads(body)
                     check(isinstance(source, dict), "Invalid npm lock. Refusing to replace an existing lock.")
                 body = json.dumps(runtime_lock(stage, npm_project, source, config or ""))
-            plan(stage, tool, filename, body, platform)
+            if tool == "go" and step.get("command") == "sspks:go-binary":
+                manifest = read_lock(workspace, tree, directory, "go.mod", environment, deadline)
+                selected = _go_requirements(manifest)
+                if selected:
+                    dependency_log(log_path, f"Go build graph: {len(selected)} required modules, including indirects.")
+                go_lock(stage, body, required=selected)
+            else:
+                plan(stage, tool, filename, body, platform)
             if tool == "gradle" and filename in ("build.gradle", "build.gradle.kts"):
                 for other in ("settings.gradle", "settings.gradle.kts", "build.gradle.kts", "buildSrc"):
                     if other == filename:

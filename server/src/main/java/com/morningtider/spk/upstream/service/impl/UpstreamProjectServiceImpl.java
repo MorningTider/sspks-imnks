@@ -213,7 +213,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     ? previous.getRefName()
                     : clean(draft.releaseTagPrefix());
         }
-        if (name.isEmpty() || name.length() > 120) {
+        if (name.isEmpty() || name.length() > UpstreamProjectDto.MAX_NAME_LENGTH) {
             throw new UpstreamException(UpstreamErrorCode.UPSTREAM_PROJECT_NAME);
         }
         String deploymentPolicy = draft.deploymentPolicy();

@@ -321,6 +321,25 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         return BuildPipelineDto.from(revision, stages);
     }
 
+    @Transactional
+    @Override
+    public BuildPipelineDto approveVerification(String projectId,
+        String actor) {
+        UpstreamProjectDo project = projects.selectById(projectId);
+        if (project == null) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+        if (actor == null ||
+            actor.isBlank() ||
+            projectCredentials.selectById(projectId) != null ||
+            !AutoVerification.supports(project.getRepository(),
+                project.getSource())) {
+            throw new BuildException(BuildErrorCode.BUILD_VERIFICATION_REQUIRED);
+        }
+        BuildPipelineDo revision = AutoVerification.revision(projectId);
+        if (mapper.insertRevision(revision) != 1) throw new BuildException(BuildErrorCode.BUILD_PIPELINE_NOT_FOUND);
+        mapper.approve(projectId, revision.id(), actor);
+        return toDto(mapper.findRevision(projectId, revision.id()));
+    }
+
     @Override
     public List<BuildPipelineDto> list(String projectId) {
         return mapper
@@ -375,6 +394,11 @@ public class BuildPipelineServiceImpl implements BuildPipelineService {
         }
         if (projectId == null || revisionId == null) {
             throw new BuildException(BuildErrorCode.BUILD_PIPELINE_APPROVAL_REQUIRED);
+        }
+        BuildPipelineDo revision = mapper.findRevision(projectId, revisionId);
+        if (revision != null &&
+            BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(revision.template())) {
+            throw new BuildException(BuildErrorCode.BUILD_VERIFICATION_REQUIRED);
         }
         mapper.insertRecipeVersion(recipeKey,
             projectId,

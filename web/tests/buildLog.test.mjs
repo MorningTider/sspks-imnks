@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { h } from "vue";
 import { renderToString } from "vue/server-renderer";
+import { phaseLabel } from "../src/utils/buildDisplay.ts";
 import {
     indexBuildLog,
     nextLogError,
@@ -14,6 +15,14 @@ import {
     diagnoseLog,
     preferredLogError,
 } from "../src/utils/buildLog.ts";
+
+test("仅内置自动验证任务在校验阶段显示隔离运行", () => {
+    const task = {image: "auto-verify"};
+    assert.equal(phaseLabel("validate-spk", task), "隔离运行包内应用");
+    assert.equal(phaseLabel("custom-stage-1", task), "编译构建");
+    assert.equal(phaseLabel("validate-spk"), "静态校验 SPK");
+    assert.equal(phaseLabel("custom-stage-1", {image: "other"}), "构建步骤 1");
+});
 
 test("容器内存超限只接受宿主上报的资源阶段和判定记录", () => {
     const lines = [

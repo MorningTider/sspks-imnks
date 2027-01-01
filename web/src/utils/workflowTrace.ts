@@ -18,11 +18,18 @@ export const workflowRunLabels: Record<WorkflowRun["state"], string> = {
 
 // SUCCEEDED 只表示节点满足当时的放行策略。使用本次校验节点保存的说明，
 // 不从组包状态或同一项目最近一份报告推断启动结果。
-export function verificationSummaries(run: WorkflowRun) {
+export function verificationSummaries(
+    run: WorkflowRun,
+    automatic?: ReadonlySet<string>,
+) {
     const nodes = new Map(run.nodes.map((node) => [node.id, node]));
     const results: { id: string; message: string }[] = [];
-    for (const { id, kind } of run.steps) {
-        if (kind !== "VERIFY_SPK") continue;
+    for (const { id, kind, value } of run.steps) {
+        if (
+            kind !== "VERIFY_SPK" &&
+            !(kind === "BUILD_SPK" && automatic?.has(value))
+        )
+            continue;
         const node = nodes.get(id);
         if (!node) continue;
         if (node.state === "SKIPPED") {

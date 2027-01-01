@@ -18,6 +18,9 @@ public record UpstreamProjectDto(String id,
     String parentId,
     String parentName,
     String githubCredentialId) {
+    /** 手动填写及自动生成的项目显示名共用的字符上限。 */
+    public static final int MAX_NAME_LENGTH = 120;
+
     /** 兼容默认项目和预览调用。 */
     public UpstreamProjectDto(String id,
         String name,

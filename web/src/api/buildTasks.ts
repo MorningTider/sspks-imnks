@@ -86,6 +86,8 @@ export interface BuildProject {
     name: string;
     repository?: string;
     source?: string;
+    credentialId?: string | null;
+    githubCredentialId?: string | null;
     releaseAssetSuffix?: string | null;
 }
 
@@ -603,8 +605,21 @@ function pipelinePath(projectId: string) {
     );
 }
 
-export function listPipelines(projectId: string) {
-    return request<PipelineRevision[]>(pipelinePath(projectId));
+type VerificationRecipe = {
+    id: string;
+    template: "auto-verify";
+};
+
+export function listProjectRecipes(projectId: string) {
+    return request<(PipelineRevision | VerificationRecipe)[]>(
+        pipelinePath(projectId),
+    );
+}
+
+// 仅验证配方由平台生成，不能用作单次构建、备用修订或可编辑模板。
+export async function listPipelines(projectId: string) {
+    const recipes = await listProjectRecipes(projectId);
+    return recipes?.filter((item) => item.template !== "auto-verify") ?? null;
 }
 
 export function listBuildRecipes() {

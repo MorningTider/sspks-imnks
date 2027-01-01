@@ -336,6 +336,12 @@ public enum BuildErrorCode implements ServiceCode {
     BUILD_IMAGE_RECLAIM_BLOCKED("0040118",
         HttpStatus.CONFLICT,
         "镜像已受保护、现场采样已变化或回收正在进行，请刷新后核对"),
+    BUILD_VERIFICATION_REQUIRED("0040154",
+        HttpStatus.BAD_REQUEST,
+        "自动验证仅支持无凭据的公开 GitHub 分支或标签，须由流水线发起且不能附加脚本或归档"),
+    BUILD_VERIFICATION_MISSING("0040155",
+        HttpStatus.BAD_REQUEST,
+        "自动验证缺少与本次提交、执行镜像和安装包匹配的包内运行记录"),
     BUILD_TIMEOUT_CONFIGURATION_INVALID("0040076",
         HttpStatus.INTERNAL_SERVER_ERROR,
         "构建时限 SPK_BUILD_TIMEOUT_SECONDS 须为 60 至 3600 秒");

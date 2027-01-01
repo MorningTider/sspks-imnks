@@ -356,6 +356,7 @@ class WorkflowAdaptation {
                 String strategy = "FIXED";
                 List<String> paired = List.of();
                 if (base == null) strategy = "UNAVAILABLE";
+                else if (BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(base.template())) strategy = "AUTO_VERIFY";
                 else if (step.kind() == Kind.BUILD_APPLICATION && containerPlan(base)) {
                     if (matrix(step)) strategy = "MATRIX";
                     else {
@@ -434,7 +435,8 @@ class WorkflowAdaptation {
             : command;
     }
 
-    private BuildPipelineDto revision(String project, String id) {
+    /** 根据项目和修订标识读取已批准的配方，不受最近修订列表的数量上限影响。 */
+    BuildPipelineDto revision(String project, String id) {
         BuildPipelineDo revision = revisions.findRevision(project, id);
         if (revision == null || revision.approvedBy() == null) return null;
         return BuildPipelineDto.from(revision, revisions.findStages(id));

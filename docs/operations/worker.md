@@ -39,6 +39,8 @@ flowchart LR
 
 定时器在开机后 30 秒首次触发，之后在上次执行退出 15 秒后再次触发。每次最多领取一个任务。这个周期决定多快发现排队任务，项目检查新版的频率在[流水线触发节点](../projects/configuration.md#定时触发)配置。
 
+[自动验证流水线](../projects/automatic-verification.md)需要执行端明确配置可信工具目录。仅使用原有功能时保持原环境即可。
+
 ### 领取能力
 
 [执行端](../../worker/sspks/runtime/worker.py)在领取前检查运行环境。基础检查失败时声明的配方能力为 0。具备托管模板基础条件、缺少 Pillow 时为 5。安装 Pillow 后普通步骤上报 19，支持公共目录工具链和脚本环境锁。显式配置隔离 BuildKit 并通过预检后上报 20，支持 BuildKit 客户端锁。普通 Worker 即使版本号更高，也不能领取需要 BuildKit 的任务。详见[自动工具链与依赖准备](../development/automatic-build.md)。

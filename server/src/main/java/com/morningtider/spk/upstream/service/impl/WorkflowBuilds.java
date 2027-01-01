@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.morningtider.spk.artifact.support.SpkArchitecture;
 import com.morningtider.spk.build.dto.BuildClaimDto;
+import com.morningtider.spk.build.dto.BuildPipelineDto;
 import com.morningtider.spk.build.dto.BuildProgressDto;
 import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
 import com.morningtider.spk.build.dto.BuildScriptFilesDto.Source;
@@ -194,7 +195,9 @@ class WorkflowBuilds {
                 workflowPackageVersion(run, source, versionStep),
                 notes.changelog(),
                 step.script(),
-                script ? run.getId() + "/" + step.id() : null,
+                script || step.kind() == Kind.BUILD_SPK
+                    ? run.getId() + "/" + step.id()
+                    : null,
                 step.files() != null && step.files().output(),
                 step.files() == null
                     ? List.of()
@@ -346,6 +349,17 @@ class WorkflowBuilds {
                         Map.of("archive",
                             mapper.valueToTree(builds.applicationOutput(task.id()))),
                         null);
+                }
+                if (step.kind() == Kind.BUILD_SPK &&
+                    task.pipelineRevisionId() != null &&
+                    BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(recipes
+                            .findRevision(task.projectId(),
+                                task.pipelineRevisionId())
+                            .template())) {
+                    yield active.result("SUCCEEDED",
+                        task.artifactId(),
+                        task.id(),
+                        "SPK 组包和包内运行验证通过，仅供验证。");
                 }
                 yield active.result("SUCCEEDED",
                     task.artifactId(),

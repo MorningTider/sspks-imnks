@@ -41,7 +41,11 @@ import { formatDateTime } from "../utils/dateTime";
 import { defineAsyncComponent } from "vue";
 import AdminFormDialog from "./AdminFormDialog.vue";
 import WorkflowBuildMonitor from "./WorkflowBuildMonitor.vue";
-import { buildStates as states, phaseLabel } from "../utils/buildDisplay";
+import {
+    buildStates as states,
+    phaseLabel,
+    isVerificationBuild,
+} from "../utils/buildDisplay";
 import PackageInfoEditor from "./PackageInfoEditor.vue";
 import UpgradePolicyFields from "./UpgradePolicyFields.vue";
 import { checkPackageInfo } from "../utils/packageInfoValidation";
@@ -518,6 +522,7 @@ const repairableTasks = computed(() =>
             task.projectId === selected.value &&
             task.commitSha === commit.value &&
             task.state === "FAILED" &&
+            !isVerificationBuild(task) &&
             !task.replay &&
             (task.pipelineRevisionId || task.scriptRepairable),
     ),
@@ -2940,7 +2945,12 @@ usePolling(
                                 v-if="task.pipelineRevisionId"
                                 :title="task.pipelineRevisionId"
                             >
-                                流水线 {{ task.pipelineRevisionId.slice(0, 8) }}
+                                {{
+                                    isVerificationBuild(task)
+                                        ? "自动验证"
+                                        : "流水线"
+                                }}
+                                {{ task.pipelineRevisionId.slice(0, 8) }}
                             </small>
                         </td>
                         <td>
@@ -2966,13 +2976,8 @@ usePolling(
                                 最近心跳
                                 <PlatformDateTime :value="task.heartbeatAt" />
                             </small>
-                            <small
-                                v-if="
-                                    task.failureStage &&
-                                    phaseLabel(task.failureStage)
-                                "
-                            >
-                                {{ phaseLabel(task.failureStage) }}失败
+                            <small v-if="task.failureStage">
+                                {{ phaseLabel(task.failureStage, task) }}失败
                             </small>
                         </td>
                         <td>

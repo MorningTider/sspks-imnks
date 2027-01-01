@@ -148,7 +148,7 @@
           <if test="!spkVersionOverride">AND (t.pipeline_revision_id IS NULL OR t.package_version IS NULL)</if>
           AND (r.id IS NULL OR r.schema_version &lt;= #{pipelineSchemaVersion})
           <!-- 普通节点即使支持较新的步骤格式，也不能领取 BuildKit 任务。 -->
-          <if test="pipelineSchemaVersion == 15 or pipelineSchemaVersion == 17 or pipelineSchemaVersion == 19">
+          <if test="pipelineSchemaVersion == 15 or pipelineSchemaVersion == 17 or pipelineSchemaVersion == 19 or pipelineSchemaVersion == 21">
               AND (r.id IS NULL OR r.schema_version NOT IN (14,16,20))
           </if>
           <if test="pipelineSchemaVersion &lt; 11">
@@ -184,6 +184,7 @@
     <select id="selectCandidates" resultType="com.morningtider.spk.build.entity.BuildTaskDo">
         <include refid="claimable"/>
         <if test="!acceptsSources">
+            AND (r.id IS NULL OR r.schema_version != 21)
             <!-- 非自动构建、纯打包和固定预设均无需依赖源协议。 -->
             AND NOT EXISTS (
                 SELECT 1 FROM spk_build_stage_toolchains tc

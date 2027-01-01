@@ -103,6 +103,7 @@ public class WorkerRoutePolicy {
         boolean mirror =
             !packageOnly &&
             (enableMirror ||
+                schema == BuildPipelineDto.AUTO_VERIFY ||
                 official(task.getImage()) ||
                 (script != null && official(script.image())));
         if (!packageOnly) {
@@ -132,6 +133,8 @@ public class WorkerRoutePolicy {
      * @return 是否需下发自动解析策略
      */
     public static boolean automaticSources(BuildPipelineDto pipeline) {
+        if (pipeline != null &&
+            Integer.valueOf(BuildPipelineDto.AUTO_VERIFY).equals(pipeline.schemaVersion())) return true;
         return (pipeline != null &&
             Integer.valueOf(BuildPipelineDto.AUTOMATIC_TOOLS).equals(pipeline.schemaVersion()) &&
             pipeline

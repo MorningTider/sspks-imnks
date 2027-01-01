@@ -6,6 +6,10 @@
 
 ## 当前分支的升级核对
 
+- [自动验证流水线](../projects/automatic-verification.md)新增 Worker 能力 21 和 22。升级平台后再给执行端配置 `SPK_AUTO_VERIFY_CATALOG`。核对新建、未编排项目接入、重复运行、定时去重、旧 Worker 不领取、无效回执失败、验证包不能发布。回退前暂停相关定时检查，排空新任务并保存运行记录，撤销该变量后再切回旧版。
+- [独立 Worker 验证](../operations/cold-delivery.md)增加公开仓库从拉取到包内运行的流程。核对 macOS、systemd 发行清单包含全部驱动和 `--verify-projects` 入口，用新目录验证正常样本、入口冲突、错误摘要和提前退出。确认测试包不能安装，受管任务的审批、发布和设备授权保持原状。
+- [自动依赖](../operations/automatic-dependencies.md)需回归 Maven 双源并发校验、Go 官方存储单跳和锁定摘要、临时中断重试与认证失败终止。回滚时整套恢复上一版 Worker，保留本次证据目录。本项不修改数据库结构。
+
 升级前保存数据库、运行目录、凭据配置和当前发行清单。按[备份及演练](../operations/platform-backup.md)核对独立摘要、隔离恢复和回滚目录保护。暂停入队并等待在途执行结束，再同步升级服务端、前端和 Worker，核对三端实际修订及新心跳。数据库增加调度、复核、接入、授权、执行许可和回执记录。降级前排空任务，沿用同一次备份的数据库和发行文件，避免旧组件忽略新门槛。
 
 [固定仓库复验](../development/git-build-recheck.md)覆盖 npm 运行依赖、pnpm 冻结安装、Python wheel 隔离安装和 `pip check`、PHP 库离线解析、Maven 传递版本范围以及验收结果展示。升级时同时核对前端、服务端与 Worker 运行清单中的 `sspks_npm.py` 和 `sspks_composer.py`，检查新增的 [Packagist 依赖源](../operations/dependency-sources.md)。原有固定归档、脚本与审批保持原绑定。回退旧 Worker 前停用依赖新增组包模式的步骤并排空租约。静态校验不能代替应用运行测试。

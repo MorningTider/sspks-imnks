@@ -53,9 +53,12 @@ from sspks.sources.sspks_images import (
 )
 
 
+GIT_UNKNOWN = "unclassified failure, no automatic retry"
+
+
 def git_diagnostic(output):
     """Use fixed messages only. A permanent rejection overrides a trailing disconnect."""
-    if re.search(rb"authentication failed|permission denied|returned error: (?:401|403|407)\b|"
+    if re.search(rb"authentication failed|permission denied|(?:returned error:|response) (?:401|403|407)\b|"
                  rb"could not read (?:username|password)|proxy authentication required", output, re.I):
         return b"source-auth", "authentication or permission denied"
     if re.search(rb"certificate (?:verify|verification|problem|has expired)|self.signed certificate|"
@@ -70,12 +73,19 @@ def git_diagnostic(output):
         return b"fetch-source", "repository unavailable or not visible"
     if re.search(rb"no space left on device|disk quota exceeded|read-only file system", output, re.I):
         return b"fetch-source", "local storage unavailable"
+    if re.search(rb"(?:SSL_connect|SSL_read|SSL_write):? SSL_ERROR_SYSCALL\b|"
+                 rb"SSL peer shut down incorrectly|TLS connection was non-properly terminated|"
+                 rb"unexpected EOF while reading", output, re.I):
+        return b"source-transient", "TLS connection interrupted"
+    if re.search(rb"(?:CONNECT tunnel failed, response|received HTTP code) (?:408|429|50[0234])\b|"
+                 rb"proxy CONNECT (?:aborted|timed out)|proxy connection closed", output, re.I):
+        return b"source-transient", "proxy tunnel interrupted or temporarily unavailable"
     if GIT_TRANSIENT_ERROR.search(output) or re.search(
             rb"could not resolve (?:host|proxy)|early EOF|unexpected disconnect|"
-            rb"unexpected EOF while reading|the remote end hung up unexpectedly|"
+            rb"the remote end hung up unexpectedly|"
             rb"returned error: (?:408|429|500)\b|curl (?:6|7|92)\b", output, re.I):
         return b"source-transient", "connection interrupted, stalled or temporarily unavailable"
-    return b"fetch-source", "unclassified failure, no automatic retry"
+    return b"fetch-source", GIT_UNKNOWN
 
 
 def classify_git_error(output, log_path=None):

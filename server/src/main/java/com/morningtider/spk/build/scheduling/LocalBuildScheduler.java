@@ -230,6 +230,7 @@ public class LocalBuildScheduler {
                     BuildErrorCode.BUILD_SCRIPT_VALUES_INVALID.getCode().equals(rejection.getErrorCode());
                 if (rejection instanceof BuildException &&
                     !scriptOutputRejected &&
+                    !BuildErrorCode.BUILD_VERIFICATION_MISSING.getCode().equals(rejection.getErrorCode()) &&
                     !BuildErrorCode.BUILD_NATIVE_CONTAINER_DEPENDENCY.getCode().equals(rejection.getErrorCode())) {
                     throw rejection;
                 }

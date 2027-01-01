@@ -81,7 +81,9 @@ const active = computed(
 const currentPhase = computed(
     () =>
         progress.value?.phaseName ??
-        (progress.value?.phase ? phaseLabel(progress.value.phase) : ""),
+        (progress.value?.phase
+            ? phaseLabel(progress.value.phase, task.value)
+            : ""),
 );
 const attemptIds = computed(() => [
     ...new Set([
@@ -200,7 +202,9 @@ const failureStage = computed(
         (showingCurrentAttempt.value ? task.value?.failureStage : null),
 );
 const failureName = computed(
-    () => selectedFailure.value?.name ?? phaseLabel(failureStage.value ?? ""),
+    () =>
+        selectedFailure.value?.name ??
+        phaseLabel(failureStage.value ?? "", task.value),
 );
 // 仅把实际失败阶段内的报错作为首选。较早阶段可能已有成功的自动重试。
 const failureRange = computed(() => {
@@ -735,7 +739,7 @@ onUnmounted(() => {
                     >
                         <b
                             >{{ i + 1 }}.
-                            {{ item.name ?? phaseLabel(item.stage) }}</b
+                            {{ item.name ?? phaseLabel(item.stage, task) }}</b
                         >
                         <span
                             >{{ item.state ? buildStates[item.state] : "未记录"
@@ -1168,16 +1172,7 @@ onUnmounted(() => {
                     "
                 >
                     <dt>失败阶段</dt>
-                    <dd>
-                        {{
-                            selectedFailure?.name ??
-                            phaseLabel(
-                                selectedFailure?.stage ??
-                                    task.failureStage ??
-                                    "",
-                            )
-                        }}
-                    </dd>
+                    <dd>{{ failureName }}</dd>
                 </template>
             </dl>
         </details>

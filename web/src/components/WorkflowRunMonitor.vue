@@ -12,6 +12,7 @@ import { rejectedNode, verificationSummaries } from "../utils/workflowTrace";
 
 const props = defineProps<{
     run: WorkflowRun;
+    verificationRecipes: ReadonlySet<string>;
     status: (index: number) => string;
     active: string;
     title: (nodeId: string) => string;
@@ -40,7 +41,9 @@ const outcome = computed(() => {
 const rejected = computed(() =>
     props.run.nodes.some((node) => rejectedNode(props.run, node)),
 );
-const verification = computed(() => verificationSummaries(props.run));
+const verification = computed(() =>
+    verificationSummaries(props.run, props.verificationRecipes),
+);
 const counts = computed(() => {
     const count = (state: string) =>
         props.run.nodes.filter((n) => n.state === state).length;

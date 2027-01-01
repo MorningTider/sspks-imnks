@@ -34,6 +34,15 @@ public interface BuildPipelineService {
         BuildPackageIconDto icon);
 
     /**
+     * 为公开源码工作流创建并批准只验证、不发布的平台内置修订。
+     *
+     * @param projectId 项目标识
+     * @param actor 当前管理员
+     * @return 禁止附加执行脚本的已批准修订
+     */
+    BuildPipelineDto approveVerification(String projectId, String actor);
+
+    /**
      * 查询项目的流水线修订。
      *
      * @param projectId 项目标识

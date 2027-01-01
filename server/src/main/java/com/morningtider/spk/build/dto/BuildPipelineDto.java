@@ -2,6 +2,7 @@ package com.morningtider.spk.build.dto;
 
 import com.morningtider.spk.build.entity.BuildPipelineDo;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 服务层使用的流水线修订。
@@ -33,12 +34,28 @@ public record BuildPipelineDto(String id,
     // 18 是能分别运行普通自动步骤和 BuildKit 的旧 Worker 能力值。
     public static final int SCRIPT_TOOLS = 19;
     public static final int BUILDKIT_TOOLS = 20;
+    public static final int AUTO_VERIFY = 21;
+    public static final int AUTO_VERIFY_BUILDKIT = 22;
+    public static final String AUTO_VERIFY_TEMPLATE = "auto-verify";
     public static final int LIMITED_STEPS = 15;
     public static final int LIMITED_BUILDKIT = 16;
     public static final int BUILDKIT_SCHEMA_VERSION = 14;
     public static final int NODE_SCRIPT_SCHEMA_VERSION = 9;
     public static final int PAYLOAD_ICON_SCHEMA_VERSION = 10;
     public static final int MAX_STEPS = 12;
+
+    private static final Pattern VERIFICATION_REPOSITORY = Pattern.compile("https://github[.]com/[a-zA-Z0-9-]{1,39}/(?![.]{1,2}/?$)[a-zA-Z0-9_.-]{1,100}/?");
+
+    /**
+     * 核对内置验证支持的无凭据仓库地址格式。实际公开可读性由匿名 Git 取源确认。
+     *
+     * @param repository 上游仓库地址
+     * @return 是否可申请自动源码验证
+     */
+    public static boolean supportsVerificationRepository(String repository) {
+        return (repository != null &&
+            VERIFICATION_REPOSITORY.matcher(repository).matches());
+    }
 
     /**
      * 转换流水线修订。

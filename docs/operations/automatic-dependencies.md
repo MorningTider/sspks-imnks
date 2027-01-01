@@ -23,7 +23,7 @@ Maven 依据工具链中锁定的 Maven 和 JDK 版本准备插件及依赖。Wo
 | pip | `requirements.lock`、`requirements.txt`、`uv.lock` | 同样校验 wheel。默认构建命令读取 requirements 文件。只有 uv 锁文件的项目请用 Python 模板。动态范围、环境标记、源码包和 VCS 依赖需转成目标平台的精确需求或用归档。 |
 | Maven | `.mvn/dependencies.sha256`、`maven-lock.sha256`、`pom.xml` | 按下节说明准备本地仓库及默认生命周期插件。容器使用 `mvn --offline package`。 |
 | Gradle | `gradle/verification-metadata.xml`、`gradle/dependencies.sha256`、`gradle.lockfile`、`build.gradle` 或 `build.gradle.kts` | 优先使用各制品的 SHA-256。普通锁文件应列出完整坐标，按 POM 和 JAR 解析。在容器内为插件、项目和构建脚本注册本地 Maven 仓库，使用镜像内的 Gradle 执行 `--offline`。 |
-| Go | `go.sum` | 通过本地文件代理提供固定模块、版本信息及 `.mod`。按规范文件名和解压内容复算 h1。若仅有不含 require 或 replace 的 `go.mod`，不下载模块。模块代理重定向和缺失校验的文件需要归档。 |
+| Go | `go.sum` | 通过本地文件代理提供固定模块、版本信息及 `.mod`。按规范文件名和解压内容复算 h1。若仅有不含 require 或 replace 的 `go.mod`，不下载模块。仅官方模块代理的 ZIP 可按固定模块名和版本跳转一次至 `storage.googleapis.com/proxy-golang-org-prod/` 下匹配的对象，不转发原站认证头，仍复算 h1。其他重定向和缺失校验的文件需另行准备归档。 |
 | Cargo | `Cargo.lock` | v3 或 v4，仅支持有 SHA-256 的 crates.io 归档和项目本地包。安全展开为 vendor 目录，生成 `.cargo-checksum.json`，离线替代 crates.io。Git 依赖和私有仓库需用归档。 |
 | .NET | `packages.lock.json` 或独立的 `.csproj` | 从 NuGet 官方目录核对包名、版本、文件大小和整包 SHA-512。签名包的整包摘要可能与锁定的 `contentHash` 不同，这时在隔离容器用 .NET SDK 6 及以上自带的 NuGet 读取器校验内容，再执行锁定还原。没有锁时仅接受单个未声明依赖、工程引用或外部导入的项目，使用本地空源还原。 |
 | Composer | `composer.lock` 或 `composer.json` | 已提交的锁优先。无锁时仅在已固定 Composer 工具及摘要的环境解析公开稳定库的正式依赖。容器使用 `--no-dev --no-plugins --no-scripts`。私有包、自定义仓库、动态引用或超出限制时需要受信任的离线归档。 |
@@ -116,3 +116,9 @@ find . -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' -o -name '*
 ## 本地复核
 
 在 `worker/` 使用 Python 3.12 运行 `python3 -B -m unittest tests.test_auto_dependencies`。测试使用临时 Git 树和合成仓库数据。存在 npm 时会实际执行离线安装。存在 pip 时用测试生成的自定义后端验证构建隔离与离线产物。设置 `SSPKS_TEST_PNPM` 或 `SSPKS_TEST_GRADLE` 为已安装程序的绝对路径，可以额外验证 pnpm 回环安装和 Gradle 离线依赖解析。两项测试需要本机套接字权限，不访问真实包仓库或 NAS。pnpm 测试使用独立的临时 HOME，请将变量指向本地可直接运行的 pnpm 程序。需要联网查找发行版的 Corepack 启动器会在离线测试中失败。
+
+## 独立批量验证
+
+[从空目录验证公开仓库](cold-delivery.md)时，独立 Worker 以固定 Git 提交核对 Composer 发行文件，按受支持的入口生成构建计划。普通受管任务沿用租约授权和目录设置。Go 1.17 及以上的独立二进制目标若可完整解析模块声明，会按直接和间接依赖选取 ZIP，仍核对 `go.sum`，无法确认时保留完整锁定列表。Maven 按解析结果并发下载独立文件，最多四路，逐个核对双源结果，任何一个不一致都将阻止构建。
+
+依赖下载遇到 TLS 流提前中断时，按既有重试预算重新建立经过验证的连接，从空文件重下。证书错误、其他握手错误、权限拒绝和摘要错误均会停止请求。Git 对可确认的临时中断做有限重试，独立验证每次最多尝试三次。

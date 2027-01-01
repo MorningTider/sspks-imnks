@@ -132,6 +132,9 @@ class WorkflowDefinitions {
     private BuildPipelineService pipelines;
 
     @Resource
+    private WorkflowAdaptation adaptation;
+
+    @Resource
     private PackageStore packages;
 
     @Resource
@@ -1077,7 +1080,7 @@ class WorkflowDefinitions {
                     BUILD_APPLICATION,
                     PACKAGE_SPK -> (!Boolean.TRUE.equals(step.versionFromTag()) ||
                     taggedSource(project.source())) &&
-                    recipesMatch(project, step, inline) &&
+                    recipesMatch(project, step, steps, inline) &&
                     (step.kind() == Kind.PACKAGE_SPK ||
                         inline ||
                         (workspace
@@ -1127,8 +1130,17 @@ class WorkflowDefinitions {
         }
     }
 
+    boolean verification(String projectId, List<Step> steps) {
+        if (steps.size() != 2 || steps.getLast().kind() != Kind.BUILD_SPK) return false;
+        BuildPipelineDto recipe = adaptation.revision(projectId,
+            steps.getLast().value());
+        return (recipe != null &&
+            BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(recipe.template()));
+    }
+
     private boolean recipesMatch(UpstreamProjectDto project,
         Step step,
+        List<Step> steps,
         boolean inline) {
         List<Variant> variants =
             step.settings() == null ? List.of() : step.settings().variants();
@@ -1141,30 +1153,37 @@ class WorkflowDefinitions {
                   .collect(Collectors.toSet());
         String fallback =
             step.settings() == null ? null : step.settings().fallbackRevision();
-        List<BuildPipelineDto> available = pipelines.list(project.id());
+        if (fallback != null) revisions = Set.of(step.value(), fallback);
+        List<BuildPipelineDto> available = revisions
+            .stream()
+            .map(id -> adaptation.revision(project.id(), id))
+            .toList();
+        if (available.stream().anyMatch(Objects::isNull)) return false;
         if (fallback != null) {
-            List<BuildPipelineDto> pair = available
-                .stream()
-                .filter(item ->
-                        item.id().equals(step.value()) ||
-                        item.id().equals(fallback))
-                .toList();
-            if (pair.size() != 2 ||
-                !Objects.equals(pair.getFirst().artifactPath(),
-                    pair.getLast().artifactPath()) ||
-                !Objects.equals(pair.getFirst().template(),
-                    pair.getLast().template()) ||
+            if (!Objects.equals(available.getFirst().artifactPath(),
+                    available.getLast().artifactPath()) ||
+                !Objects.equals(available.getFirst().template(),
+                    available.getLast().template()) ||
                 (step.kind() == Kind.BUILD_SPK &&
-                    !Objects.equals(pair.getFirst().packageInfo(),
-                        pair.getLast().packageInfo()))) return false;
-            revisions = Set.of(step.value(), fallback);
+                    !Objects.equals(available.getFirst().packageInfo(),
+                        available.getLast().packageInfo()))) return false;
         }
-        Set<String> required = revisions;
         return (available
                 .stream()
                 .filter(revision -> {
-                    if (!required.contains(revision.id()) ||
-                        revision.approvedBy() == null) return false;
+                    if (BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(revision.template())) {
+                        return (!inline &&
+                            steps.size() == 2 &&
+                            steps.getFirst().kind() == Kind.RESOURCE &&
+                            steps.getFirst().detectsSource() &&
+                            step.kind() == Kind.BUILD_SPK &&
+                            step.settings() == null &&
+                            step.values() == null &&
+                            !Boolean.TRUE.equals(step.versionFromTag()) &&
+                            project.credentialId() == null &&
+                            project.githubCredentialId() == null &&
+                            List.of("BRANCH", "TAG").contains(project.source()));
+                    }
                     if (incrementsRevision(step) &&
                         !Boolean.TRUE.equals(step.versionFromTag())) packageVersions.validate(revision.packageInfo());
                     return true;

@@ -64,6 +64,7 @@ public class PythonBuildExecutor implements BuildExecutor {
         "XDG_RUNTIME_DIR",
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
+        "SPK_AUTO_VERIFY_CATALOG",
         "SPK_GIT_HTTPS_PROXY",
         "SPK_GIT_CA_FILE",
         "SPK_WORKER_TARGET_PLATFORM",
@@ -288,6 +289,8 @@ public class PythonBuildExecutor implements BuildExecutor {
                     case "18" -> 18;
                     case "19" -> BuildPipelineDto.SCRIPT_TOOLS;
                     case "20" -> BuildPipelineDto.BUILDKIT_TOOLS;
+                    case "21" -> BuildPipelineDto.AUTO_VERIFY;
+                    case "22" -> BuildPipelineDto.AUTO_VERIFY_BUILDKIT;
                     case "0" -> 0;
                     default -> throw new IOException("本机构建预检格式无效");
                 };

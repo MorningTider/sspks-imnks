@@ -173,8 +173,27 @@ class DependencyRoutingTest(unittest.TestCase):
         self.assertFalse(list(output.iterdir()))
 
     @patch("sspks.sources.sspks_resources.time.sleep")
+    def test_tls_interruption_reconnects_with_verification(self, sleep):
+        for error in (auto.ssl.SSLEOFError(), auto.ssl.SSLZeroReturnError()):
+            broken = MagicMock()
+            broken.request.side_effect = error
+            stage = auto.Stage(self.root, self.root / "cached", self.deadline)
+            with routes.bind(None), patch.object(auto.http.client, "HTTPSConnection",
+                                                side_effect=[broken, client(200, b'{}')]) as calls:
+                self.assertEqual(stage.metadata("pypi.org", "/info"), {})
+                self.assertEqual(calls.call_count, 2)
+                for call in calls.call_args_list:
+                    context = call.kwargs["context"]
+                    self.assertTrue(context.check_hostname)
+                    self.assertEqual(context.verify_mode, auto.ssl.CERT_REQUIRED)
+            broken.close.assert_called_once()
+            sleep.assert_called_once_with(1)
+            sleep.reset_mock()
+
+    @patch("sspks.sources.sspks_resources.time.sleep")
     def test_denied_proxy_or_bad_tls_never_retries_or_uses_another_route(self, sleep):
-        for error in (auto.ssl.SSLCertVerificationError("rejected"), OSError("Tunnel connection failed: 407 denied")):
+        for error in (auto.ssl.SSLCertVerificationError("rejected"), auto.ssl.SSLError("negotiation error"),
+                      OSError("Tunnel connection failed: 407 denied")):
             session = MagicMock()
             session.request.side_effect = error
             with routes.bind(self.policy), patch.object(auto.http.client, "HTTPSConnection",

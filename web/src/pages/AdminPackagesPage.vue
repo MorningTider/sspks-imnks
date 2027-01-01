@@ -47,6 +47,7 @@ const versionRows = computed(
 );
 const states = [
     "DRAFT",
+    "VERIFICATION_ONLY",
     "APPROVED",
     "PUBLISHED",
     "UNLISTED",
@@ -612,6 +613,7 @@ function unlist(item: AdminArtifact) {
                                         v-if="
                                             [
                                                 'DRAFT',
+                                                'VERIFICATION_ONLY',
                                                 'APPROVED',
                                                 'DELETING',
                                                 'UNLISTED',

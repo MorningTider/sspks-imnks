@@ -86,13 +86,14 @@ import {
     deleteBuildProject,
     getBuildProgress,
     listBuildProjects,
-    listPipelines,
+    listProjectRecipes,
     type BuildProject,
     type BuildTask,
     type PipelineRevision,
 } from "../api/buildTasks";
 import {
     createIndependentWorkflow,
+    createProjectVerification,
     defaultChangelogMode,
     deleteWorkflowConfiguration,
     cancelWorkflowRun,
@@ -112,6 +113,7 @@ import {
     saveWorkflow,
     previewAdaptation,
     saveWorkflowNodeTemplate,
+    startAutoVerification,
     startWorkflow,
     startWorkflowWithApplication,
     type WorkflowBranch,
@@ -373,6 +375,7 @@ const labels: Record<WorkflowRun["state"], string> = {
 const projects = ref<BuildProject[]>([]);
 const projectId = ref("");
 const approvedRevisions = ref<PipelineRevision[]>([]);
+const verificationRecipes = ref(new Set<string>());
 const nodePorts = ref<WorkflowNodePorts[]>([]);
 const configuration = ref<WorkflowConfiguration>();
 const editingDraftId = ref("");
@@ -524,6 +527,10 @@ const workspaceDialog = ref(false);
 const workspaceParent = ref<BuildProject>();
 const workspaceName = ref("");
 const workspaceError = ref("");
+const verificationDialog = ref(false);
+const verificationRepository = ref("");
+const verificationDetails =
+    "每次重新拉取源码，自动识别入口、准备依赖、编译构建并组装 SPK，再在隔离环境中运行包内应用。验证包不安装、不发布。";
 const scriptDialog = ref(false);
 const webhookDialog = ref(false);
 const scriptDraft = ref<WorkflowScript>();
@@ -689,6 +696,33 @@ const taggedSource = computed(() =>
 );
 const dirty = computed(
     () => JSON.stringify(configuration.value) !== stored.value,
+);
+function publicGitHubRepository(repository?: string) {
+    return /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/(?!\.{1,2}\/?$)[A-Za-z0-9_.-]{1,100}\/?$/.test(
+        repository ?? "",
+    );
+}
+const canCreateVerification = computed(() => {
+    const project = selectedProject.value;
+    return (
+        project &&
+        publicGitHubRepository(project.repository) &&
+        (project.source === "BRANCH" || project.source === "TAG") &&
+        !project.credentialId &&
+        !project.githubCredentialId &&
+        configuration.value &&
+        !configuration.value.revision &&
+        !editingDraftId.value &&
+        !selectedRun.value &&
+        !recipeOpen.value
+    );
+});
+const verificationFlow = computed(() =>
+    configuration.value?.steps.some(
+        (step) =>
+            step.kind === "BUILD_SPK" &&
+            verificationRecipes.value.has(step.value),
+    ),
 );
 const completionLabel = computed(() => {
     if (
@@ -2346,6 +2380,12 @@ function applyTemplate() {
 }
 
 function stepStatus(index: number) {
+    if (
+        !selectedRun.value &&
+        verificationFlow.value &&
+        visibleSteps.value[index]?.kind === "BUILD_SPK"
+    )
+        return "验证包 · 仅隔离运行";
     const node = selectedRun.value?.nodes.find(
         (item) => item.id === visibleSteps.value[index]?.id,
     );
@@ -2427,34 +2467,70 @@ async function createWorkspace() {
 }
 
 function openProject(id: string) {
+    return operation(() => loadEditor(id));
+}
+
+async function loadEditor(id: string) {
+    editingDraftId.value = "";
+    selectLink(null);
+    recipeOpen.value = false;
+    packageInspector.value = false;
+    recipeNodeId.value = "";
+    manualOpen.value = false;
+    projectId.value = id;
+    runId.value = "";
+    historyError.value = "";
+    configuration.value = undefined;
+    stored.value = "";
+    selectedId.value = "";
+    triggerSelected.value = true;
+    childRun.value = undefined;
+    entryId.value =
+        props.initialProjectId === id ? (props.initialEntryId ?? "") : "";
+    templateKind.value = "";
+    const [value, revisions, editorProjects] = await Promise.all([
+        readWorkflow(id),
+        listProjectRecipes(id),
+        listBuildProjects(),
+    ]);
+    projects.value = editorProjects ?? [];
+    verificationRecipes.value = new Set(
+        (revisions ?? [])
+            .filter((item) => item.template === "auto-verify")
+            .map((item) => item.id),
+    );
+    approvedRevisions.value = (revisions ?? [])
+        .filter((item) => item.template !== "auto-verify")
+        .filter((item) => item.approvedBy);
+    if (value) useConfiguration(value);
+}
+
+function openVerificationDialog() {
+    error.value = "";
+    verificationRepository.value = "";
+    verificationDialog.value = true;
+}
+
+function createVerification() {
+    const id = projectId.value;
+    const repository = verificationRepository.value.replace(/\/$/, "");
+    if (
+        id
+            ? !canCreateVerification.value || dirty.value
+            : !verificationDialog.value || !publicGitHubRepository(repository)
+    )
+        return;
     return operation(async () => {
-        editingDraftId.value = "";
-        selectLink(null);
-        recipeOpen.value = false;
-        packageInspector.value = false;
-        recipeNodeId.value = "";
-        manualOpen.value = false;
-        projectId.value = id;
-        runId.value = "";
-        historyError.value = "";
-        configuration.value = undefined;
-        stored.value = "";
-        selectedId.value = "";
-        triggerSelected.value = true;
-        childRun.value = undefined;
-        entryId.value =
-            props.initialProjectId === id ? (props.initialEntryId ?? "") : "";
-        templateKind.value = "";
-        const [value, revisions, editorProjects] = await Promise.all([
-            readWorkflow(id),
-            listPipelines(id),
-            listBuildProjects(),
-        ]);
-        projects.value = editorProjects ?? [];
-        approvedRevisions.value = (revisions ?? []).filter(
-            (item) => item.approvedBy,
-        );
-        if (value) useConfiguration(value);
+        const result = id
+            ? { projectId: id, run: await startAutoVerification(id) }
+            : await createProjectVerification(repository);
+        if (!result?.projectId || !result.run)
+            throw new Error("未收到运行记录，请刷新项目列表确认。");
+        verificationDialog.value = false;
+        notice.value = "自动验证已启动，可在执行记录中查看进度。";
+        historyChanged.value++;
+        await loadEditor(result.projectId);
+        showRun(result.run);
     });
 }
 
@@ -2533,6 +2609,8 @@ async function confirmAdaptation(id: string, draft: WorkflowConfiguration) {
         draft.steps.find((step) => step.id === key)?.name || key;
     const labels = {
         FIXED: "保留原配方，工具与入口不随新提交自动改写",
+        AUTO_VERIFY:
+            "按当前提交重新识别入口、工具和依赖，组包后隔离验证，不发布",
         UNAVAILABLE: "缺少已审批修订，需重新绑定",
         MATRIX: "矩阵不自动改写容器入口",
         UNBOUND: "容器入口不自动改写，需绑定同一修订的应用归档和组包节点",
@@ -3035,7 +3113,9 @@ usePolling(
         @manual-closed="closeManualBuild"
         @open-history="openManualBuildHistory"
     />
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="error && !verificationDialog" class="error" role="alert">
+        {{ error }}
+    </p>
     <AdminFormDialog v-model="applicationRunOpen" title="上传应用归档并运行">
         <form
             v-if="applicationRunOpen"
@@ -3096,14 +3176,72 @@ usePolling(
         <p v-if="notice" role="status" class="success">{{ notice }}</p>
         <div class="section-head">
             <h2>项目流水线</h2>
-            <button
-                type="button"
-                :disabled="busy"
-                @click="openWorkspaceDialog()"
-            >
-                新建独立流水线
-            </button>
+            <div class="workflow-actions">
+                <button
+                    type="button"
+                    :disabled="busy"
+                    @click="openVerificationDialog"
+                >
+                    新建自动验证流水线
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    :disabled="busy"
+                    @click="openWorkspaceDialog()"
+                >
+                    新建独立流水线
+                </button>
+            </div>
         </div>
+        <AdminFormDialog
+            v-model="verificationDialog"
+            title="新建自动验证流水线"
+            :busy="busy"
+        >
+            <form
+                class="node-template-form"
+                @submit.prevent="createVerification"
+            >
+                <label>
+                    公开 GitHub 仓库地址
+                    <input
+                        v-model.trim="verificationRepository"
+                        type="url"
+                        placeholder="https://github.com/owner/repo"
+                        required
+                        :disabled="busy"
+                    />
+                </label>
+                <p class="node-template-note">
+                    平台将为默认分支新建项目和流水线，并立即运行。{{
+                        verificationDetails
+                    }}
+                </p>
+                <p
+                    v-if="
+                        verificationRepository &&
+                        !publicGitHubRepository(verificationRepository)
+                    "
+                    class="error"
+                    role="alert"
+                >
+                    请填写公开仓库的 HTTPS 地址，不含凭证、分支或查询参数。
+                </p>
+                <p v-else-if="error" class="error" role="alert">{{ error }}</p>
+                <div class="workflow-actions">
+                    <button
+                        type="submit"
+                        :disabled="
+                            busy ||
+                            !publicGitHubRepository(verificationRepository)
+                        "
+                    >
+                        {{ busy ? "正在创建…" : "创建并运行自动验证" }}
+                    </button>
+                </div>
+            </form>
+        </AdminFormDialog>
         <AdminFormDialog
             v-model="workspaceDialog"
             :title="
@@ -3313,6 +3451,7 @@ usePolling(
                                 失败通知设置
                             </button>
                             <button
+                                v-if="!verificationFlow"
                                 type="button"
                                 class="secondary"
                                 :disabled="busy || dirty"
@@ -3321,6 +3460,7 @@ usePolling(
                                 自动验收
                             </button>
                             <button
+                                v-if="!verificationFlow"
                                 type="button"
                                 class="secondary"
                                 :disabled="busy"
@@ -3329,6 +3469,7 @@ usePolling(
                                 AI 生成流水线
                             </button>
                             <button
+                                v-if="!verificationFlow"
                                 type="button"
                                 class="secondary"
                                 :disabled="
@@ -3348,7 +3489,7 @@ usePolling(
                                 Webhook
                             </button>
                             <button
-                                v-if="!independent"
+                                v-if="!independent && !verificationFlow"
                                 type="button"
                                 class="secondary"
                                 :disabled="busy"
@@ -3359,7 +3500,7 @@ usePolling(
                         </div>
                     </details>
                     <details
-                        v-if="!recipeOpen"
+                        v-if="!recipeOpen && !verificationFlow"
                         ref="templatesMenu"
                         class="toolbar-menu"
                     >
@@ -3446,6 +3587,34 @@ usePolling(
                 </template>
             </div>
         </header>
+        <div v-if="canCreateVerification" class="workflow-actions completion">
+            <button
+                type="button"
+                :disabled="busy || dirty"
+                @click="createVerification"
+            >
+                创建并运行自动验证
+            </button>
+            <span v-if="dirty"
+                >请放弃或保存画布更改。自动验证仅可在尚未保存流水线的项目中初始化。</span
+            >
+            <span v-else
+                >使用项目的公开分支或标签创建流水线。{{
+                    verificationDetails
+                }}</span
+            >
+        </div>
+        <div
+            v-else-if="verificationFlow && !selectedRun"
+            class="workflow-actions completion"
+        >
+            <strong>自动验证流水线</strong>
+            <span
+                >节点和配方只读，点击触发节点可设置定时检测。{{
+                    verificationDetails
+                }}</span
+            >
+        </div>
         <div v-if="completionLabel" class="workflow-actions completion">
             <button
                 type="button"
@@ -3461,10 +3630,19 @@ usePolling(
         </div>
         <p v-if="notice" role="status">{{ notice }}</p>
         <p v-if="busy && !configuration" role="status">正在读取流程…</p>
+        <button
+            v-else-if="error && !configuration"
+            type="button"
+            class="secondary"
+            @click="openProject(projectId)"
+        >
+            重新加载流水线
+        </button>
         <WorkflowRunMonitor
             v-if="selectedRun"
             :key="selectedRun.id"
             :run="selectedRun"
+            :verification-recipes="verificationRecipes"
             :title="runNodeTitle"
             :status="stepStatus"
             :active="selectedId"
@@ -3479,8 +3657,10 @@ usePolling(
             v-if="configuration"
             v-show="!recipeOpen"
             class="workflow-layout"
+            :inert="busy && canCreateVerification"
             :class="{
-                editing: !selectedRun,
+                editing: !selectedRun && !verificationFlow,
+                verifying: !selectedRun && verificationFlow,
                 tracing: !!selectedRun,
                 'trace-list': selectedRun && !tracingGraph,
             }"
@@ -3491,7 +3671,7 @@ usePolling(
             "
         >
             <WorkflowNodeLibrary
-                v-if="!selectedRun"
+                v-if="!selectedRun && !verificationFlow"
                 :items="libraryItems"
                 :disabled="busy || libraryBusy"
                 @add="addNode"
@@ -3516,7 +3696,7 @@ usePolling(
                 <WorkflowGraph
                     :key="selectedRun?.id ?? projectId"
                     ref="graph"
-                    :editable="!selectedRun && !busy"
+                    :editable="!selectedRun && !busy && !verificationFlow"
                     :accepting="acceptingNode"
                     :steps="visibleSteps"
                     :active="selectedId"
@@ -3615,7 +3795,7 @@ usePolling(
                     "
                     :allows-recovery="genericKinds.has(activeLink.to.kind)"
                     :allows-any="supportsAnyJoin(activeLink.to)"
-                    :readonly="Boolean(selectedRun) || busy"
+                    :readonly="Boolean(selectedRun) || busy || verificationFlow"
                     :endpoints="
                         visibleSteps.map((step) => ({
                             id: step.id,
@@ -4061,6 +4241,19 @@ usePolling(
                     >
                         查看输出值
                     </a>
+                </template>
+                <template v-else-if="selectedStep && verificationFlow">
+                    <h3>{{ nodeTitle(selectedStep) }}</h3>
+                    <template v-if="selectedStep.kind === 'BUILD_SPK'">
+                        <strong>自动验证配方 · 只读</strong>
+                        <code>{{ selectedStep.value }}</code>
+                        <p>{{ verificationDetails }}</p>
+                    </template>
+                    <template v-else>
+                        <strong>公开 Git 源码</strong>
+                        <p>{{ selectedProject?.repository }}</p>
+                        <p>本次运行锁定上游提交，后续构建只使用该提交。</p>
+                    </template>
                 </template>
                 <template v-else-if="selectedStep">
                     <h3>
@@ -5528,16 +5721,20 @@ details.node-run-information > summary {
     }
 }
 @container (max-width: 930px) {
-    .workflow-layout.tracing:not(.trace-list) {
+    .workflow-layout.tracing:not(.trace-list),
+    .workflow-layout.verifying {
         grid-template-columns: minmax(0, 1fr);
     }
-    .tracing .workflow-splitter {
+    .tracing .workflow-splitter,
+    .verifying .workflow-splitter {
         display: none;
     }
-    .tracing > .workflow-canvas {
+    .tracing > .workflow-canvas,
+    .verifying > .workflow-canvas {
         height: clamp(150px, 23vh, 230px);
     }
-    .tracing > .workflow-properties {
+    .tracing > .workflow-properties,
+    .verifying > .workflow-properties {
         height: auto;
         border-top: 1px solid #d4deea;
         border-left: 0;

@@ -31,6 +31,9 @@ const props = defineProps({ artifact: { type: Object, required: true } });
 const emit = defineEmits(["close", "changed", "open-build", "delete-version"]);
 const versionDetails = ref(null);
 const history = ref(null);
+const verificationOnly = computed(
+    () => history.value?.state === "VERIFICATION_ONLY",
+);
 const error = ref("");
 const working = ref(false);
 const signatureBusy = ref(false);
@@ -140,9 +143,12 @@ async function loadHistory(item) {
         ).catch(() => null),
         listArtifactBuilds(item.id),
         getAdminPackageVersions(item.package_id),
-        request(
-            publicationEndpoint(item.package_id) + "/automatic-publication",
-        ),
+        item.state === "VERIFICATION_ONLY"
+            ? null
+            : request(
+                  publicationEndpoint(item.package_id) +
+                      "/automatic-publication",
+              ),
     ]);
     packageVersions.value = versions ?? [];
     offeredVersion.value = null;
@@ -466,11 +472,16 @@ function approveHistory() {
                     class="version-publication"
                     aria-labelledby="publication-heading"
                 >
-                    <h3 id="publication-heading">套件发布</h3>
-                    <p>
+                    <h3 id="publication-heading">
+                        {{ verificationOnly ? "仅验证" : "套件发布" }}
+                    </h3>
+                    <p v-if="verificationOnly">
+                        此包仅供隔离运行验证，不能安装或发布。
+                    </p>
+                    <p v-else>
                         供源回退会暂停此套件的自动发布。请在「设备验收与供源回退」选择实际设备，核对机型、固件及全局影响。
                     </p>
-                    <template v-if="publicationPaused">
+                    <template v-if="!verificationOnly && publicationPaused">
                         <p>此套件的自动发布已暂停。</p>
                         <button
                             type="button"
@@ -481,7 +492,11 @@ function approveHistory() {
                             恢复自动发布
                         </button>
                     </template>
-                    <p v-if="history.public_release_blocked">
+                    <p
+                        v-if="
+                            !verificationOnly && history.public_release_blocked
+                        "
+                    >
                         当前部署限制此套件公开发布。
                     </p>
                     <button
@@ -506,6 +521,7 @@ function approveHistory() {
                     </button>
                     <button
                         v-if="
+                            verificationOnly ||
                             history.state === 'UNLISTED' ||
                             history.state === 'WITHDRAWN' ||
                             history.state === 'DELETING'
@@ -527,7 +543,7 @@ function approveHistory() {
                 {{ error }}
             </p>
             <TrustedImportPanel
-                v-if="available && manualSource"
+                v-if="available && manualSource && !verificationOnly"
                 :key="'trusted-' + history.id"
                 :artifact="history.artifact"
                 :disabled="working || signatureBusy"
@@ -535,6 +551,7 @@ function approveHistory() {
                 @changed="trustedChanged"
             />
             <RuntimeChecksPanel
+                v-if="!verificationOnly"
                 :key="history.id"
                 :package-id="history.packageId"
                 :version="history.version"
@@ -545,6 +562,7 @@ function approveHistory() {
                 @rolled-back="refreshRollback"
             />
             <button
+                v-if="!verificationOnly"
                 type="button"
                 class="secondary"
                 :aria-expanded="legacyVisible"
@@ -558,7 +576,7 @@ function approveHistory() {
                 }}
             </button>
             <ArtifactSignaturePanel
-                v-if="available"
+                v-if="available && !verificationOnly"
                 :inert="trustedBusy"
                 @pending="signatureBusy = $event"
                 :key="'signing-' + history.id + '-' + signingRevision"
@@ -571,7 +589,7 @@ function approveHistory() {
                 :versions="packageVersions"
             />
             <section
-                v-if="legacyVisible"
+                v-if="legacyVisible && !verificationOnly"
                 class="version-publication version-acceptance"
                 aria-labelledby="acceptance-heading"
             >
@@ -669,7 +687,11 @@ function approveHistory() {
                     </div>
                 </template>
             </section>
-            <form class="version-category" @submit.prevent="saveCategory">
+            <form
+                v-if="!verificationOnly"
+                class="version-category"
+                @submit.prevent="saveCategory"
+            >
                 <label
                     >网页分类<input
                         v-model="categoryInput"
@@ -681,10 +703,15 @@ function approveHistory() {
                 </button>
             </form>
             <DsmCategoryEditor
+                v-if="!verificationOnly"
                 :key="history.packageId"
                 :artifact-id="history.id"
             />
-            <CatalogCreditEditor :key="history.id" :artifact-id="history.id" />
+            <CatalogCreditEditor
+                v-if="!verificationOnly"
+                :key="history.id"
+                :artifact-id="history.id"
+            />
             <section class="version-section" v-if="history.compatibility">
                 <h3>DSM 兼容声明</h3>
                 <dl class="version-facts">

@@ -1,4 +1,4 @@
-import type { BuildState } from "../api/buildTasks";
+import type { BuildState, BuildTask } from "../api/buildTasks";
 
 export const buildStates: Record<BuildState, string> = {
     QUEUED: "排队中",
@@ -26,6 +26,7 @@ const failureStages: Record<string, string> = {
     "fetch-source": "拉取源码",
     "prepare-workspace": "准备独立工作区",
     "prepare-toolchain": "准备并核验工具链",
+    "prepare-dependencies": "准备构建依赖",
     "check-image": "检查构建镜像",
     "prepare-icon": "准备 SPK 图标",
     "render-icon": "从构建产物生成 SPK 图标",
@@ -40,7 +41,15 @@ const failureStages: Record<string, string> = {
     "report-script": "回传脚本结果",
 };
 
-export function phaseLabel(stage: string) {
+export function isVerificationBuild(task?: Pick<BuildTask, "image">) {
+    return task?.image === "auto-verify";
+}
+
+export function phaseLabel(stage: string, task?: Pick<BuildTask, "image">) {
+    if (isVerificationBuild(task)) {
+        if (stage === "custom-stage-1") return "编译构建";
+        if (stage === "validate-spk") return "隔离运行包内应用";
+    }
     const step = /^custom-stage-(\d+)$/.exec(stage);
     return step ? `构建步骤 ${step[1]}` : (failureStages[stage] ?? stage);
 }

@@ -257,7 +257,8 @@ public class PackageStoreImpl implements PackageStore {
             .stream()
             .map(record -> {
                 SpkArtifactDto artifact = SpkArtifactDto.from(record);
-                artifact.setPublicReleaseBlocked(excluded.contains(record.getPackageId()));
+                artifact.setPublicReleaseBlocked("VERIFICATION_ONLY".equals(record.getState()) ||
+                        excluded.contains(record.getPackageId()));
                 artifact.setCategory(categories.get(record.getPackageId()));
                 return artifact;
             })
@@ -535,7 +536,8 @@ public class PackageStoreImpl implements PackageStore {
         artifact.setDisplayName(info.getOrDefault("displayname", info.get("package")));
         artifact.setSha256(prepared.sha256());
         artifact.setSizeBytes(prepared.size());
-        artifact.setState("DRAFT");
+        boolean verificationOnly = "yes".equals(info.get("sspks_verification_only"));
+        artifact.setState(verificationOnly ? "VERIFICATION_ONLY" : "DRAFT");
         artifact.setCreatedAt(Instant.now().toString());
         SpkCompatibilityDto compatibility = SpkCompatibilityDto.fromInfo(info);
         artifact.setMaintainer(compatibility.maintainer());
@@ -573,7 +575,8 @@ public class PackageStoreImpl implements PackageStore {
                 exception);
         }
         SpkArtifactDto saved = find(artifact.getId(), false);
-        if (intake == SpkSourceService.Intake.RESTRICTED_DRAFT) {
+        if (verificationOnly ||
+            intake == SpkSourceService.Intake.RESTRICTED_DRAFT) {
             verifyContents(saved);
         } else if (signing.enabled()) {
             SpkFileVerification snapshot = verifyContents(saved);
@@ -611,7 +614,8 @@ public class PackageStoreImpl implements PackageStore {
         if (published && !signing.available(result)) {
             throw new ArtifactException(ArtifactErrorCode.SPK_NOT_FOUND);
         }
-        result.setPublicReleaseBlocked(excluded.contains(artifact.getPackageId()));
+        result.setPublicReleaseBlocked("VERIFICATION_ONLY".equals(artifact.getState()) ||
+                excluded.contains(artifact.getPackageId()));
         return result;
     }
 

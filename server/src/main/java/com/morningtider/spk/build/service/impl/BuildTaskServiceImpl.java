@@ -362,6 +362,25 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             }
             image = revision.image();
         }
+        boolean verification =
+            revision != null &&
+            BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(revision.template());
+        if (verification &&
+            (!Integer.valueOf(BuildPipelineDto.AUTO_VERIFY).equals(revision.schemaVersion()) ||
+                !BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(image) ||
+                automatic ||
+                checked == null ||
+                script != null ||
+                output ||
+                !inputs.isEmpty() ||
+                checked.credentialId() != null ||
+                !archives.isEmpty() ||
+                executionKey == null ||
+                executionKey.isBlank() ||
+                !AutoVerification.supports(checked.repository(),
+                    checked.candidate().source()))) {
+            throw new BuildException(BuildErrorCode.BUILD_VERIFICATION_REQUIRED);
+        }
         if (packageOnly) {
             if (revision == null ||
                 archives.size() != 1 ||
@@ -379,7 +398,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             !COMMIT.matcher(commitSha).matches() ||
             image == null ||
             image.length() > 512 ||
-            !IMAGE.matcher(image).matches()) {
+            (!verification && !IMAGE.matcher(image).matches())) {
             throw new BuildException(BuildErrorCode.BUILD_INPUT);
         }
         UpstreamCheckDto check =
@@ -431,6 +450,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                     ? "\nexpected-version:" + packageVersion
                     : "\n" + packageVersion;
         }
+        // 同一次节点轮询保持幂等。新的运行即使选择相同提交也重新领取、构建和验证。
+        if (verification) identity += "\nverification:" + executionKey;
         if (taskInfo != null) {
             identity += "\npackage-info:" + taskInfo;
         }
@@ -509,6 +530,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         BuildTaskDo task = new BuildTaskDo();
         task.setTargetPlatform(targetPlatform);
         task.setId(UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString());
+        if (verification) taskInfo = AutoVerification.info(task.getId());
         task.setProjectId(projectId);
         task.setRepository(check.repository());
         task.setSource(candidate.source());
@@ -532,7 +554,8 @@ public class BuildTaskServiceImpl implements BuildTaskService {
             if (existing != null) {
                 return existingTask(existing, applicationVersion);
             }
-            if (!applicationOnly) {
+            // 验证包按任务分配唯一套件 ID，不占用项目的正式版本号。
+            if (!applicationOnly && !verification) {
                 requireAvailableVersion(projectId,
                     effectiveVersion(packageVersion, revision),
                     architecture(revision),
@@ -1118,6 +1141,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 ? List.of()
                 : pipelineMapper.findStages(task.getPipelineRevisionId());
         String name = null;
+        if (phase != null &&
+            BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(task.getImage())) {
+            name = switch (phase) {
+                case "custom-stage-1" -> "编译构建";
+                case "prepare-dependencies" -> "准备构建依赖";
+                case "validate-spk" -> "隔离运行包内应用";
+                default -> null;
+            };
+        }
         List<String> tests = new ArrayList<>();
         for (int i = 0; i < stages.size(); i++) {
             String key = STEP_PREFIX + (i + 1);
@@ -1460,6 +1492,15 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                         task.getPackageVersion())) {
                     throw new ArtifactException(ArtifactErrorCode.SPK_BUILD_INFO_MISMATCH);
                 }
+                if (revision != null &&
+                    BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(revision.template())) {
+                    AutoVerification.verify(task,
+                        prepared,
+                        phases,
+                        detail,
+                        actualImageId,
+                        actualImagePlatform);
+                }
                 BuildUpgradeRehearsal.verify(prepared, revision);
                 if (requiresNativePackage(task.getProjectId(), revision)) {
                     BuildPackageInfo.requireNativeDependencies(new String(prepared.infoContent(),
@@ -1695,6 +1736,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 "prepare-archive",
                 "prepare-icon",
                 "prepare-toolchain",
+                "prepare-dependencies",
                 "source-archive",
                 "source-integrity",
                 "docker-transient",
@@ -1729,7 +1771,9 @@ public class BuildTaskServiceImpl implements BuildTaskService {
         if (current == null) {
             throw new BuildException(BuildErrorCode.BUILD_TASK_NOT_FOUND);
         }
-        if (!producesApplication(id) && !pipelineMapper.isReplay(id)) {
+        if (!producesApplication(id) &&
+            !pipelineMapper.isReplay(id) &&
+            !BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(current.getImage())) {
             requireAvailableVersion(current.getProjectId(),
                 effectiveVersion(current),
                 architecture(revision(current)),
@@ -1778,6 +1822,7 @@ public class BuildTaskServiceImpl implements BuildTaskService {
                 .findActiveProjectTasks(projectId, id, now.toEpochMilli())
                 .stream()
                 .anyMatch(task ->
+                        !BuildPipelineDto.AUTO_VERIFY_TEMPLATE.equals(task.getImage()) &&
                         !producesApplication(task.getId()) &&
                         version.equals(effectiveVersion(task)) &&
                         SpkArchitecture.overlaps(arch,

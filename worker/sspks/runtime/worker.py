@@ -57,6 +57,7 @@ from sspks.runtime.sspks_core import (
 )
 from sspks.config.registry import installed_hashes
 from sspks.build import sspks_auto_dependencies as dependencies
+from sspks.build import sspks_auto_verify as auto_verify
 from sspks.build import sspks_dependency_routes as dependency_routes
 from sspks.build import sspks_dependency_probe as dependency_probe
 from sspks.build import sspks_project_trial as project_trial
@@ -126,6 +127,7 @@ SOURCES = Adapters({
 
 SCRIPT_TOOLS_SCHEMA = 19
 BUILDKIT_TOOLS_SCHEMA = 20
+BUILDKIT_CAPABILITIES = (BUILDKIT_TOOLS_SCHEMA, auto_verify.BUILDKIT_CAPABILITY)
 BUILDKIT_SCHEMAS = (BUILDKIT_SCHEMA_VERSION, 16, BUILDKIT_TOOLS_SCHEMA)
 
 
@@ -208,6 +210,12 @@ def build(task, workspace, log_stage, lock_fd, pipeline=None, package_version=No
         tree = environment.get("SPK_WORKER_VERIFIED_TREE") or commit
         remember(workspace, tree, path, application_archive)
         return path, recipe
+
+    if pipeline and pipeline.get("template") == "auto-verify":
+        if (application_only or any(field is not None for field in
+                                    (application_archive, script, source_archive, package_icon, access))):
+            raise ValueError("Automatic verification requires an anonymous, fresh source checkout")
+        return auto_verify.execute(task, pipeline, package_version, workspace, log_stage, budget, lock_fd), None
 
     if application_archive is not None:
         if pipeline is None or pipeline["id"] != task["pipelineRevisionId"]:
@@ -448,6 +456,7 @@ def worker_schema_version():
         return 0
     if importlib.util.find_spec("PIL") is None:
         return PIPELINE_SCHEMA_VERSION
+    verification = auto_verify.available()
     if os.environ.get("SPK_BUILDKIT_IMAGE"):
         # Capability is opt-in. Validate local deployment settings before taking a lease.
         try:
@@ -456,8 +465,8 @@ def worker_schema_version():
             print("BuildKit capability check unavailable; claiming ordinary jobs only", flush=True)
         else:
             if probe.returncode == 0:
-                return BUILDKIT_TOOLS_SCHEMA
-    return SCRIPT_TOOLS_SCHEMA  # ordinary steps only; the queue excludes BuildKit schemas
+                return auto_verify.BUILDKIT_CAPABILITY if verification else BUILDKIT_TOOLS_SCHEMA
+    return auto_verify.SCHEMA if verification else SCRIPT_TOOLS_SCHEMA  # ordinary steps only; the queue excludes BuildKit schemas
 
 
 def main(active=None):
@@ -522,7 +531,7 @@ def worker_capacity(schema):
     capacity = {"hostArchitecture": host_architecture(), "targetPlatform": worker_target_platform(),
                 "executionVersion": 1, "buildLimit": limits["buildSeconds"],
                 "clientLimit": limits["clientGiB"], "builderLimit": limits["builderGiB"]}
-    if schema in (16, 18, BUILDKIT_TOOLS_SCHEMA):
+    if schema in (16, 18, *BUILDKIT_CAPABILITIES):
         capacity["snapshotter"] = os.environ.get("SPK_BUILDKIT_SNAPSHOTTER") or "native"
         capacity["controlledNetwork"] = (os.environ.get("SPK_BUILDKIT_NETWORK") or "none") != "none"
     return capacity
@@ -553,7 +562,7 @@ def pool_capacity():
             "hostArchitecture": capacity["hostArchitecture"], "pipelineSchemaVersion": schema,
             "buildSeconds": capacity["buildLimit"], "clientGiB": capacity["clientLimit"],
             "builderGiB": capacity["builderLimit"], "executionVersion": capacity["executionVersion"],
-            "pythonWheels": str(schema == BUILDKIT_TOOLS_SCHEMA).lower(),
+            "pythonWheels": str(schema in BUILDKIT_CAPABILITIES).lower(),
             "offlineImages": str(bool(offline_image_root())).lower()}
 
 
@@ -601,7 +610,7 @@ def run_task(password, workspace, lock_fd, active=None):
     if catalog_available():
         capabilities.append("dependencyCatalog=true")
     capabilities.extend(f"{key}={value}" for key, value in worker_capacity(schema).items())
-    if schema == BUILDKIT_TOOLS_SCHEMA:
+    if schema in BUILDKIT_CAPABILITIES:
         capabilities.append("pythonWheels=true")
     if schema:
         capabilities.extend(("platformPipeline=true", "spkVersionOverride=true", "upgradeHooks=true",
@@ -787,7 +796,10 @@ def build_attempt(workspace, task, pipeline, package_version, fetch_access, lock
     summary_path = workspace / "claimed.log"
     try:
         summary_path.unlink(missing_ok=True)
-        with POLICY.bind(task.get("resourceFetchSettings")), dependency_routes.bind(dependency_sources) as transfers, \
+        settings = task.get("resourceFetchSettings")
+        if pipeline and pipeline.get("template") == "auto-verify":
+            settings = {**(settings or {}), "cacheEnabled": False}
+        with POLICY.bind(settings), dependency_routes.bind(dependency_sources) as transfers, \
                 managed_attempt(managed_acceptance):
             independent = task.get("source") == "WORKSPACE"
             log_stage("prepare-workspace" if independent or application_archive else "fetch-source")
@@ -906,7 +918,7 @@ def exchange_task(exchange, workspace, lock_fd):
         (exchange / "offline-images").touch()
     ready = exchange / ".ready"
     schema = worker_schema_version()
-    if schema == BUILDKIT_TOOLS_SCHEMA:
+    if schema in BUILDKIT_CAPABILITIES:
         (exchange / "python-wheels").write_text("1", encoding="ascii")
     (exchange / "capacity.json").write_text(json.dumps(worker_capacity(schema)), encoding="utf-8")
     ready.write_text(str(schema), encoding="utf-8")
@@ -1013,6 +1025,8 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
         diagnostic = f"Platform rejected output (HTTP {error.status}, code {error.error_code or 'unknown'})."
         if error.error_code == "0010054":
             diagnostic += " 任务领取后受信规则已变更，请按新版本重新验收。"
+        elif error.error_code == "0040155":
+            diagnostic += " 平台未能核对本次提交、镜像和安装包的包内运行记录，验证包未入库。"
         (workspace / f"{stage}.log").write_text(diagnostic + "\n", encoding="utf-8")
         failure = [field for field in failure if not field.startswith("buildLog=")]
         report = stage_log_report(workspace, phase_trace)
@@ -1029,6 +1043,8 @@ def run_claimed_task(password, workspace, claim, task, lease, lock_fd, report_ph
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify-projects", nargs=3, type=Path, metavar=("SOURCES", "CATALOG", "OUTPUT"),
+                      help="Run independent cold project trials without publication or device access")
     mode.add_argument("--local", type=Path, metavar="EXCHANGE")
     mode.add_argument("--init-pool", type=Path, metavar="DIRECTORY", help="Create new per-instance credentials")
     mode.add_argument("--init-manager", type=Path, metavar="DIRECTORY", help="Create just a pool manager credential")
@@ -1044,6 +1060,11 @@ def cli():
         parser.error("--prefix requires --init-pool or --init-manager")
     if args.once and os.environ.get("SPK_WORKER_POOL_MODE") == "managed":
         parser.error("--once is limited to fixed pools")
+    if args.verify_projects:
+        if args.once:
+            parser.error("--once is limited to fixed pools")
+        from sspks.build.sspks_delivery import verify_projects
+        return verify_projects(*args.verify_projects)
     if args.init_pool:
         init_pool(args.init_pool, 2 if args.count is None else args.count,
                   "worker" if args.prefix is None else args.prefix)

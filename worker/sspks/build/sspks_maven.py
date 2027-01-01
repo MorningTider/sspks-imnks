@@ -90,7 +90,8 @@ class Model:
 
 
 class MavenResolver:
-    def __init__(self, verified_file, *, jdk=None):
+    def __init__(self, verified_file, *, jdk=None, schedule=None):
+        self.schedule = schedule
         self.file = verified_file
         self.jdk = jdk
         self.models = {}
@@ -170,7 +171,14 @@ class MavenResolver:
                 model.scopes.update(resolved.scopes)
                 original = inherited
             model.bom_expressions.append((expression, original))
-        for item in root.findall("dependencyManagement/dependencies/dependency"):
+        managed = root.findall("dependencyManagement/dependencies/dependency")
+        if self.schedule:
+            for item in managed:
+                if item.findtext("scope") == "import" and item.findtext("type") == "pom":
+                    identity = tuple(literal(item.findtext(tag, ""), props)
+                                     for tag in ("groupId", "artifactId", "version"))
+                    self.schedule(location(identity, "pom"))
+        for item in managed:
             group = literal(item.findtext("groupId", ""), props)
             name = literal(item.findtext("artifactId", ""), props)
             version = literal(item.findtext("version", ""), props)
@@ -258,6 +266,20 @@ class MavenResolver:
         return defaults
 
     def dependency(self, item, model, overrides, excludes, depth, direct_plugin=False):
+        self.dependencies([item], model, overrides, excludes, depth, direct_plugin)
+
+    def dependencies(self, items, model, overrides, excludes, depth, direct_plugin=False):
+        selected = []
+        for item in items:
+            args = self.select(item, model, overrides, excludes, depth, direct_plugin)
+            if args:
+                selected.append(args)
+                if self.schedule:
+                    self.schedule(location(args[0], "pom"))
+        for args in selected:
+            self.artifact(*args)
+
+    def select(self, item, model, overrides, excludes, depth, direct_plugin):
         props = model.properties
         group = literal(item.findtext("groupId", ""), props)
         name = literal(item.findtext("artifactId", ""), props)
@@ -275,9 +297,9 @@ class MavenResolver:
         kind = literal(item.findtext("type", "jar"), props)
         classifier = literal(item.findtext("classifier", "tests" if kind == "test-jar" else ""), props)
         blocked = {(e.findtext("groupId"), e.findtext("artifactId")) for e in item.findall("exclusions/exclusion")}
-        self.artifact(coordinate(group, name, selected), kind, classifier, overrides, excludes | blocked, depth + 1)
         if selected != version:
             self.range_versions.setdefault((group, name), set()).add(selected)
+        return coordinate(group, name, selected), kind, classifier, overrides, excludes | blocked, depth + 1
 
     def local_indexes(self):
         # Maven resolves ranges through metadata even offline. Never import an origin's mutable
@@ -296,7 +318,8 @@ class MavenResolver:
         if kind == "pom":
             return
         require(kind in ("jar", "maven-plugin", "test-jar", "bundle", "aar"), "Unsupported Maven artifact type.")
-        self.file(location(gav, "aar" if kind == "aar" else "jar", classifier))
+        # The binary is not needed to parse the rest of the graph. Await every file before staging.
+        (self.schedule or self.file)(location(gav, "aar" if kind == "aar" else "jar", classifier))
         # Each plugin resolves its transitive classpath with its own dependency management.
         # Model dictionaries live in the resolver for the full traversal.
         plugin_root = kind == "maven-plugin" and depth == 1
@@ -307,16 +330,14 @@ class MavenResolver:
             return
         require(len(self.resolved) < 4096, "Too many Maven dependencies.")
         self.resolved.add(key)
-        for item in model.dependencies:
-            self.dependency(item, model, overrides, excludes, depth, direct_plugin=plugin_root)
+        self.dependencies(model.dependencies, model, overrides, excludes, depth, direct_plugin=plugin_root)
 
     def project(self, text, maven):
         root = xml(text)
         require(root.find("modules") is None and root.find("build/extensions") is None,
                 "Multi-module builds and build extensions require explicit dependencies.")
         model = self.model(root)
-        for item in model.dependencies:
-            self.dependency(item, model, model.versions, set(), 0)
+        self.dependencies(model.dependencies, model, model.versions, set(), 0)
         engines = {gav[2] for gav, *_ in self.resolved if gav[:2] == ("org.junit.platform", "junit-platform-engine")}
         plugins = self.defaults(root.findtext("packaging", "jar"), maven)
         for key in plugins:

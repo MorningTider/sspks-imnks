@@ -87,12 +87,12 @@ class AutoDependenciesTest(unittest.TestCase):
         self.assertLessEqual(len(content), limit)
         write(content)
 
-    def stage(self, tool, **options):
+    def stage(self, tool, *, composer_tree=None, **options):
         self.index += 1
         step = {"workDirectory": "src", "autoToolchain": tool, **options}
         return auto.stage_auto_dependencies(self.workspace, self.index, step, "0" * 40,
                                             {**self.env, "SPK_WORKER_VERIFIED_TREE": self.tree},
-                                            time.monotonic() + 20, self.workspace / "log")
+                                            time.monotonic() + 20, self.workspace / "log", composer_tree=composer_tree)
 
     def npm(self, url=None, digest=None, mode="100644"):
         spec = {"version": "1.0.0", "resolved": url or "https://" + auto.NPM + self.resource,
@@ -306,6 +306,28 @@ class AutoDependenciesTest(unittest.TestCase):
             self.content[source] = self.zip_archive({"root/"+path:text},commit)
             with self.assertRaises(DependencyArchiveError):
                 self.stage("composer", toolchainLock=lock)
+
+    def test_pinned_composer_tree_verification_without_api_or_implicit_fallback(self):
+        from unittest.mock import Mock
+        for repo in ("example/demo", "other/upstream-library"):
+            commit = "8"*40
+            package = {"name":"vendor/lib", "source":{"reference":commit},
+                       "dist":{"type":"zip", "reference":commit,
+                               "url":f"https://api.github.com/repos/{repo}/zipball/{commit}"}}
+            self.add("composer.lock", json.dumps({"packages":[package]}))
+            body = b'{"name":"vendor/lib"}'
+            checksum = hashlib.sha1(f"blob {len(body)}\0".encode() + body, usedforsecurity=False).hexdigest()
+            self.content[(auto.CODELOAD, f"/{repo}/zip/{commit}")] = self.zip_archive({"pkg/composer.json":body}, commit)
+            self.content[(auto.COMPOSER,"/download/2.9.0/composer.phar")] = b"test phar"
+            lock = "linux/amd64;composer=2.9.0;php=8.3.7;sha256=" + sha(b"test phar")
+            resolver = Mock(return_value={"composer.json":checksum})
+            root = self.stage("composer", toolchainLock=lock, composer_tree=resolver)
+            resolver.assert_called_once_with(repo, commit)
+            self.assertEqual((root/"composer/vendor/lib/composer.json").read_bytes(), body)
+            for invalid in ({}, {"composer.json":"a"*40}, None):
+                with self.assertRaises(DependencyArchiveError):
+                    self.stage("composer", toolchainLock=lock, composer_tree=Mock(return_value=invalid))
+            self.assertFalse(any(host == auto.GITHUB for host, _ in self.requests))
 
     def test_cmake_compiler_wheel_and_hashed_fetchcontent(self):
         name = "cmake-3.31.5-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"

@@ -82,6 +82,10 @@ public class BuildFailureDiagnosis {
                 stage,
                 completedAt,
                 "准备工具链失败，请核对已锁定的版本、目标架构和可信目录");
+            case "prepare-dependencies" -> fromLog(id,
+                stage,
+                completedAt,
+                "自动准备依赖失败，请核对项目声明、依赖源顺序和下载日志");
             case "build-spk" -> fromLog(id,
                 stage,
                 completedAt,
@@ -91,7 +95,10 @@ public class BuildFailureDiagnosis {
                 completedAt,
                 "检查构建镜像失败，请核对镜像及架构");
             case "assemble-spk" -> "组装 SPK 失败，请检查 INFO 和套件脚本";
-            case "validate-spk" -> "静态校验 SPK 失败，请查看校验日志";
+            case "validate-spk" -> fromLog(id,
+                stage,
+                completedAt,
+                "SPK 校验失败，请查看校验日志及包内运行记录");
             case "read-recipe-digest" -> "读取构建配方摘要失败";
             case "archive-application" -> "生成应用归档失败，请核对输出目录";
             case "upload-archive" -> "回传应用归档失败，请查看回传记录";

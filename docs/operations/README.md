@@ -14,6 +14,8 @@
 | --- | --- |
 | 两个标签需要不同工具版本 | [从 Python 3.12 升到 3.13，核对目录和镜像拉取出口](project-adaptation.md) |
 | 查看服务器与进程用量 | [平台、Worker、群晖监控与页面刷新](monitoring.md) |
+| 为公开仓库启用正式队列验证 | [创建自动验证流水线与配置 Worker](../projects/automatic-verification.md) |
+| 从零验证一批公开 GitHub 仓库 | [独立 Worker 选入口、构建、组包和运行检查](cold-delivery.md) |
 | 注册第一台执行机 | [Worker 运行方式](worker.md)说明凭证、镜像与租约。先核对预检，再试跑一个任务 |
 | 同一主机开多个实例 | [接入受管实例池](resources.md#接入受管实例池)后在「构建配置 → Worker 与队列」设固定数或常驻数、最大数。核对进程号与回收记录 |
 | 主机资源足够却不扩容 | 查看[调度条件](resources.md#按资源调度)、[架构匹配](worker-architecture.md)以及实际排队任务 |

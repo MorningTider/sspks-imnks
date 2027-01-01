@@ -650,6 +650,7 @@ export interface AdaptationScope {
     revision: string;
     strategy:
         | "FIXED"
+        | "AUTO_VERIFY"
         | "UNAVAILABLE"
         | "MATRIX"
         | "UNBOUND"
@@ -908,6 +909,23 @@ export function deleteWorkflowRun(projectId: string, runId: string) {
 export function startWorkflow(projectId: string, entryId?: string) {
     const query = entryId ? "?entryId=" + encodeURIComponent(entryId) : "";
     return request<WorkflowRun>(workflowPath(projectId) + "/runs" + query, {
+        method: "POST",
+    });
+}
+
+export function createProjectVerification(repository: string) {
+    return request<{ projectId: string; run: WorkflowRun }>(
+        "/api/admin/upstream/projects/auto-verify",
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ repository }),
+        },
+    );
+}
+
+export function startAutoVerification(projectId: string) {
+    return request<WorkflowRun>(workflowPath(projectId) + "/auto-verify", {
         method: "POST",
     });
 }

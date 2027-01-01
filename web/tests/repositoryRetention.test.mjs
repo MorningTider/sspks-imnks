@@ -548,6 +548,21 @@ test("已撤回版本仍被引用时，保留列表并显示服务端拒绝删�
     assert.match(await render(), /验收源正在使用此版本.*1\.8-1.*删除版本/s);
 });
 
+test("自动验证包只允许查看与删除，不显示签名、供源、发布和实机验收", async (t) => {
+    const verified = { ...artifact, state: "VERIFICATION_ONLY" };
+    t.mock.method(globalThis, "fetch", async (url) =>
+        Response.json({ data: url.includes("/versions?") ? [verified] : null }),
+    );
+    const { state, render } = await packageForm(
+        "/src/components/PackageVersionDialog.vue",
+        { artifact: verified },
+    );
+    await state.showHistory(verified);
+    const html = await render();
+    assert.match(html, /仅验证.*隔离运行验证.*删除版本/s);
+    assert.doesNotMatch(html, /审核通过|发布此版本|查看旧版未绑定设备|设备验收与供源回退|恢复自动发布|保存网页分类/);
+});
+
 test("详情切换到另一历史版本后删除确认收到当前版本的完整包信息", async (t) => {
     const latest = {
         ...artifact,

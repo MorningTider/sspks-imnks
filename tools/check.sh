@@ -28,6 +28,7 @@ check_module() {
         worker)
             python3 -IB worker/sspks_acceptance.py --help >/dev/null
             python3 -IB worker/build-worker.py --help >/dev/null
+            python3 -IB tools/test_verify_workflows.py
             python3 -B -m unittest discover -s worker
             ;;
         deploy)

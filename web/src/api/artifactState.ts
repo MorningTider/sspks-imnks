@@ -3,6 +3,7 @@ export function stateLabel(state: string) {
         (
             {
                 DRAFT: "草稿",
+                VERIFICATION_ONLY: "仅验证",
                 APPROVED: "已审核",
                 PUBLISHED: "已发布",
                 UNLISTED: "已下架",

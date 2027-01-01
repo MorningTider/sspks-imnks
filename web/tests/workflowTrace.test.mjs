@@ -57,6 +57,20 @@ test("流程完成不代表应用已启动，按校验节点标识展示本次�
     assert.equal(summaries[2].message, "未满足必测条件");
 });
 
+test("自动验证仅显示本次绑定修订的服务端结论，普通组包不推断运行成功", () => {
+    const run = makeRun();
+    run.steps[0] = { id: "app", kind: "BUILD_SPK", value: "generated" };
+    const revisions = new Set(["generated"]);
+    const message = "本次独立验证通过";
+    run.nodes[0].message = message;
+    assert.deepEqual(verificationSummaries(run, new Set(["other"])), []);
+    assert.deepEqual(verificationSummaries(run, revisions), [{ id: "app", message }]);
+    run.nodes[0].message = null;
+    assert.match(verificationSummaries(run, revisions)[0].message, /无法确认/);
+    run.nodes[0].state = "WAITING";
+    assert.deepEqual(verificationSummaries(run, revisions), []);
+});
+
 test("组包失败提示优先使用当前构建的静态校验阶段，兼容只有消息的旧记录", () => {
     const node = { state: "FAILED", buildId: "current", message: "组包失败" };
     const task = {

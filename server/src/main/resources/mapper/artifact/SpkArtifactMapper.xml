@@ -154,7 +154,7 @@
           WHEN a.state = 'PUBLISHED' THEN 'PUBLISHED'
           WHEN NOT (
               a.state IN ('UNLISTED', 'WITHDRAWN')
-              OR (a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED') AND NOT EXISTS (
+              OR (a.state IN ('DRAFT', 'APPROVED', 'ARCHIVED', 'VERIFICATION_ONLY') AND NOT EXISTS (
                   SELECT 1 FROM spk_publication_events e WHERE e.artifact_id = a.id
                   AND (e.previous_state = 'PUBLISHED' OR e.new_state = 'PUBLISHED')
               ))

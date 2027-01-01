@@ -27,7 +27,9 @@
 
 ## 通用构建验证
 
-[24 个 Git 仓库的构建结果](git-build-matrix.md) · [套件、上游项目与设备的硬编码审计](project-coupling.md)
+[正式流水线的自动验证协议与复验](workflow-auto-verify.md) · [24 个仓库的正式流水线验证记录](git-workflow-verification.md) · [创建自动验证流水线](../projects/automatic-verification.md)
+
+[24 个公开仓库从零自动验证](git-cold-delivery.md) · [历史固定提交的构建结果](git-build-matrix.md) · [套件、上游项目与设备的硬编码审计](project-coupling.md)
 
 ## 技术设计
 

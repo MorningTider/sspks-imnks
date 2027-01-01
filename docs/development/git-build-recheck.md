@@ -1,6 +1,6 @@
 # 同一批 24 个 Git 仓库的交付复验
 
-[开发与验证](README.md) · [原始提交表与历史结果](git-build-matrix.md) · [交付指标](continuous-delivery.md)
+[开发与验证](README.md) · [从空目录自动复验](git-cold-delivery.md) · [原始提交表与历史结果](git-build-matrix.md) · [交付指标](continuous-delivery.md)
 
 本轮基线为 `3af16d9`，使用开发工作树以及历史表中的固定提交和 jq 子模块。前一轮在 `a338e6e` 的开发工作树上识别到 23 个仓库的构建候选，完成 18 个隔离测试包和 6 个服务重启检查。本轮 24 个仓库均有构建候选，24 个测试包通过结构检查，并从每个包提取产物执行对应的功能检查。
 

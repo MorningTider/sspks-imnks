@@ -56,6 +56,9 @@ class WorkflowLaunch {
     private WorkflowDefinitions flowDefinitions;
 
     @Resource
+    private WorkflowVerificationServiceImpl verification;
+
+    @Resource
     private WorkflowQueries flowQueries;
 
     @Resource
@@ -128,8 +131,10 @@ class WorkflowLaunch {
         boolean scriptsOnly = steps
             .stream()
             .allMatch(step -> step.kind().generic() || step.detectsSource());
+        boolean verify = flowDefinitions.verification(projectId, steps);
         String executionId =
             fixedRunId ||
+            verify ||
             scriptsOnly ||
             UpstreamCandidateDto.WORKSPACE.equals(flowSnapshots.project(projectId).source())
                 ? flowSnapshots.runId(projectId, event)
@@ -140,6 +145,7 @@ class WorkflowLaunch {
                 return flowQueries.toRun(previous);
             }
         }
+        if (verify) return verification.restart(workflow, executionId, trigger);
         UpstreamCheckDto check = projects.check(projectId);
         if (check.candidate().commitSha() == null) {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_NO_CANDIDATE);

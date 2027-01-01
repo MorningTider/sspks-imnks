@@ -4,7 +4,11 @@ import { computed, ref } from "vue";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import RecipeReplay from "./RecipeReplay.vue";
 import TraceCode from "./TraceCode.vue";
-import { buildStates, phaseLabel } from "../utils/buildDisplay";
+import {
+    buildStates,
+    phaseLabel,
+    isVerificationBuild,
+} from "../utils/buildDisplay";
 import { formatElapsedTime } from "../utils/dateTime";
 import {
     buildLogArchiveUrl,
@@ -100,7 +104,8 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                 {{ task.spkRevision }}
             </dd>
             <dt>配置镜像</dt>
-            <dd>
+            <dd v-if="isVerificationBuild(task)">从已授权镜像目录自动选择</dd>
+            <dd v-else>
                 <code>{{ task.image }}</code>
             </dd>
             <dt>实际镜像 ID</dt>
@@ -142,8 +147,13 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                     {{ formatElapsedTime(attempt.stages[0].queueMillis) }}
                 </p>
                 <p>
-                    项目测试 · {{ projectTestResult(attempt.stages) }} ／ SPK
-                    静态校验 ·
+                    项目测试 · {{ projectTestResult(attempt.stages) }} ／
+                    {{
+                        isVerificationBuild(task)
+                            ? "包内运行验证"
+                            : "SPK 静态校验"
+                    }}
+                    ·
                     {{ staticCheckResult(attempt.stages) }}
                 </p>
                 <div class="config-table">
@@ -171,7 +181,7 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                                         </span>
                                         {{
                                             phase.name ??
-                                            phaseLabel(phase.stage)
+                                            phaseLabel(phase.stage, task)
                                         }}
                                         <details
                                             v-if="
@@ -235,7 +245,10 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
                                             :aria-label="
                                                 '日志 · ' +
                                                 (phase.name ??
-                                                    phaseLabel(phase.stage))
+                                                    phaseLabel(
+                                                        phase.stage,
+                                                        task,
+                                                    ))
                                             "
                                             @click="togglePhaseLog(phase)"
                                         >
@@ -289,6 +302,7 @@ function togglePhaseLog(phase: BuildAttemptPhase) {
             v-if="
                 repairHistory.length ||
                 (task.state === 'FAILED' &&
+                    !isVerificationBuild(task) &&
                     !task.replay &&
                     (task.pipelineRevisionId || task.scriptRepairable))
             "
