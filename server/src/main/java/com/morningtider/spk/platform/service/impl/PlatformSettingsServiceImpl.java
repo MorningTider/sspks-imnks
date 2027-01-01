@@ -186,15 +186,15 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
     @Transactional
     public void saveAutomation(AutomationSettings settings, String operator) {
         AutomationSettings previous = automation();
-        proxies.validate(settings.services());
         AutomationSettings updated = settings.atRevision(settings.revision() + 1,
             previous);
+        proxies.validate(updated.services());
         if (!updated
                 .operations()
                 .permitted(operationLimits(), previous.operations())) {
             throw new BuildException(BuildErrorCode.BUILD_OPERATIONS_LIMIT);
         }
-        String credential = settings.services().githubCredentialId();
+        String credential = updated.services().githubCredentialId();
         if (credential != null) {
             gitCredentials.resolveGithubApi(credential);
         }
@@ -205,7 +205,7 @@ public class PlatformSettingsServiceImpl implements PlatformSettingsService {
             }
             automationSettings.author(settings.revision() + 1, operator);
             automationSettings.save(snapshot);
-            events.publishEvent(settings.services());
+            events.publishEvent(updated.services());
         } catch (JsonProcessingException error) {
             throw new IllegalStateException("无法保存自动化配置", error);
         }

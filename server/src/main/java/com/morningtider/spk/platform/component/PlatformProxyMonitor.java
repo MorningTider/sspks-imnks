@@ -126,6 +126,8 @@ public class PlatformProxyMonitor {
             ServicePolicy policy = settings.automation().services();
             add(targets, Kind.git, policy.gitProxy(), null);
             add(targets, Kind.github, policy.githubProxy(), null);
+            for (String proxy : policy.githubFallbackProxies())
+                add(targets, Kind.github, proxy, null);
             add(targets, Kind.external, policy.externalProxy(), null);
             boolean tools = Boolean.TRUE.equals(settings.operations().toolchainPublicEnabled());
             if (tools) add(targets,

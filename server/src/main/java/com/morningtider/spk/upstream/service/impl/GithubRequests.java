@@ -4,16 +4,23 @@ import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
 import com.morningtider.spk.upstream.exception.UpstreamTransientException;
 import java.io.EOFException;
+import java.io.IOException;
+import java.net.Proxy;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.net.http.HttpTimeoutException;
+import java.nio.channels.ClosedChannelException;
+import java.security.cert.CertificateException;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
 import org.springframework.http.HttpHeaders;
@@ -25,7 +32,7 @@ import org.springframework.web.client.ResourceAccessException;
 final class GithubRequests {
 
     static final int MAX_BYTES = 8 * 1024 * 1024;
-    private final Map<URI, Cached> cache = new LinkedHashMap<>();
+    private final Map<Key, Cached> cache = new LinkedHashMap<>(16, 0.75f, true);
     private int bytes;
     private Instant retryAt = Instant.EPOCH;
     // 调度已有持久化补查额度。只在当前同步调用链内关闭请求层的额外重发。
@@ -41,32 +48,38 @@ final class GithubRequests {
         }
     }
 
-    record Cached(String etag, byte[] json) {}
+    record Key(Proxy route, URI uri) {}
 
-    // 仅重发当前只读请求，保持同一凭证、出口及 ETag，不重跑整个上游检查。
-    <T> T read(Supplier<T> request) {
+    record Cached(String etag, GithubBody body, boolean more) {}
+
+    // 多出口每个最多一次。只有单一出口的手动检查可原地重发一次，定时检查另有持久化补查队列。
+    <T> T read(List<Proxy> routes, Function<Proxy, T> request) {
+        if (routes.isEmpty()) throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
+        int attempts =
+            routes.size() == 1 && SCHEDULED.get() == null ? 2 : routes.size();
         for (int attempt = 0; ; attempt++) {
             check();
             if (Thread.currentThread().isInterrupted()) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
             }
             try {
-                return request.get();
+                return request.apply(routes.get(routes.size() == 1 ? 0 : attempt));
             } catch (UpstreamTransientException failure) {
-                if (SCHEDULED.get() != null ||
-                    attempt > 0 ||
+                if (attempt + 1 >= attempts ||
                     failure.getRetryAfter() != null ||
                     !UpstreamErrorCode.GITHUB_TEMPORARY.getCode().equals(failure.getErrorCode())) throw failure;
             } catch (ResourceAccessException failure) {
-                if (!temporary(failure)) {
+                if (!temporary(failure, false)) {
                     throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
                         failure);
                 }
-                if (SCHEDULED.get() != null || attempt > 0) {
+                if (attempt + 1 >= attempts) {
                     throw new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
-                        null);
+                        null,
+                        failure);
                 }
             }
+            if (routes.size() > 1) continue;
             try {
                 Thread.sleep(ThreadLocalRandom.current().nextLong(250, 501));
             } catch (InterruptedException cancelled) {
@@ -77,12 +90,25 @@ final class GithubRequests {
         }
     }
 
-    private static boolean temporary(ResourceAccessException error) {
-        boolean network = false;
+    // JDK 在已收到 HTTP 头后取消超时请求可能仅留下响应流的 IOException("closed")。
+    static UpstreamException bodyFailure(IOException failure) {
+        return temporary(failure, true)
+            ? new UpstreamTransientException(UpstreamErrorCode.GITHUB_TEMPORARY,
+                  null,
+                  failure)
+            : new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE,
+                  failure);
+    }
+
+    private static boolean temporary(Throwable error, boolean network) {
+        if (Thread.currentThread().isInterrupted()) return false;
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof SSLException ||
+                cause instanceof CertificateException ||
                 cause instanceof InterruptedException) return false;
             if (cause instanceof HttpTimeoutException ||
+                cause instanceof TimeoutException ||
+                cause instanceof ClosedChannelException ||
                 cause instanceof SocketTimeoutException ||
                 cause instanceof SocketException ||
                 cause instanceof UnknownHostException ||
@@ -91,22 +117,25 @@ final class GithubRequests {
         return network;
     }
 
-    synchronized Cached cached(URI uri) {
-        return cache.get(uri);
+    synchronized Cached cached(Key key) {
+        return cache.get(key);
     }
 
-    synchronized void save(URI uri, String etag, byte[] json) {
-        Cached old = cache.remove(uri);
-        if (old != null) bytes -= old.json().length;
-        if (etag == null || etag.isBlank() || json.length > MAX_BYTES) return;
-        while (cache.size() >= 128 || bytes + json.length > MAX_BYTES) {
+    synchronized void save(Key key, Cached value) {
+        Cached old = cache.remove(key);
+        if (old != null) bytes -= old.body().wire().length;
+        if (value == null || value.etag() == null || value.etag().isBlank()) return;
+        int size = value.body().wire().length;
+        if (size > MAX_BYTES) return;
+        while (cache.size() >= 128 || bytes + size > MAX_BYTES) {
             bytes -= cache
                 .remove(cache.keySet().iterator().next())
-                .json()
+                .body()
+                .wire()
                 .length;
         }
-        cache.put(uri, new Cached(etag, json));
-        bytes += json.length;
+        cache.put(key, value);
+        bytes += size;
     }
 
     synchronized void check() {

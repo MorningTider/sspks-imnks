@@ -23,7 +23,20 @@ public class UpstreamTransientException extends UpstreamException {
      */
     public UpstreamTransientException(UpstreamErrorCode code,
         Instant retryAfter) {
-        super(code);
+        this(code, retryAfter, null);
+    }
+
+    /**
+     * 在原始请求中断时保留诊断原因，调度记录只显示安全错误码和阶段名。
+     *
+     * @param code 安全错误码
+     * @param retryAfter 最早允许访问时间
+     * @param cause 传输或解析异常
+     */
+    public UpstreamTransientException(UpstreamErrorCode code,
+        Instant retryAfter,
+        Throwable cause) {
+        super(code, cause);
         this.retryAfter = retryAfter;
     }
 }

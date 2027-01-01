@@ -4,6 +4,7 @@ import com.morningtider.spk.build.component.PublicMirrorSockets;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.build.toolchain.MirrorCatalog;
+import com.morningtider.spk.platform.dto.ServicePolicy;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
 import jakarta.annotation.Resource;
 import jakarta.validation.constraints.NotNull;
@@ -11,6 +12,7 @@ import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
+import java.net.ProxySelector;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -126,6 +128,35 @@ public class NetworkRoutes {
     public Proxy github() {
         return proxies.resolve(settings.automation().services().githubProxy(),
             null);
+    }
+
+    /**
+     * 每次查询按已保存的顺序解析 GitHub API 主备出口。未指定主出口时遵循 JVM 的部署设置。
+     *
+     * @return 主出口及已授权备用代理，显式直连用 Proxy.NO_PROXY 表示
+     */
+    public List<Proxy> githubRoutes() {
+        ServicePolicy policy = settings.automation().services();
+        Proxy primary = Proxy.NO_PROXY;
+        if (policy.githubProxy() == null) {
+            ProxySelector selector = ProxySelector.getDefault();
+            if (selector != null) {
+                List<Proxy> defaults = selector.select(URI.create("https://api.github.com"));
+                if (defaults.isEmpty()) throw new BuildException(BuildErrorCode.NETWORK_ROUTE_INVALID);
+                primary = defaults.getFirst();
+                if (primary.type() == Proxy.Type.SOCKS) throw new BuildException(BuildErrorCode.NETWORK_ROUTE_INVALID);
+            }
+        }
+        return proxies.githubRoutes(policy, primary);
+    }
+
+    /**
+     * 管理台保存后，后续 GitHub 查询立即使用新时限。
+     *
+     * @return 单次查询的超时秒数
+     */
+    public int githubTimeoutSeconds() {
+        return settings.automation().services().githubTimeoutSeconds();
     }
 
     /** 启动以来各通道最近一次手动检测，按业务顺序返回。 */

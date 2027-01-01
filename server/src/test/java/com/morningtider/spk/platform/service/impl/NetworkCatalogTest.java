@@ -12,14 +12,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.build.exception.BuildErrorCode;
 import com.morningtider.spk.build.exception.BuildException;
 import com.morningtider.spk.platform.component.DeploymentProxies;
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.dto.NetworkCatalog;
 import com.morningtider.spk.platform.dto.NetworkCatalog.Gateway;
 import com.morningtider.spk.platform.dto.NetworkCatalog.Mirror;
 import com.morningtider.spk.platform.service.NetworkCatalogService;
 import jakarta.annotation.Resource;
+import java.net.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -109,6 +112,9 @@ class NetworkCatalogTest {
 
     @Resource
     private DeploymentProxies deployed;
+
+    @Resource
+    private NetworkRoutes routes;
 
     @Resource
     private MockMvc mvc;
@@ -232,6 +238,155 @@ class NetworkCatalogTest {
             BuildErrorCode.NETWORK_CATALOG_IN_USE);
         jdbc.update("INSERT INTO spk_toolchain_mirrors VALUES('three','old.example.org',NULL,1,'test',1)");
         expect(REQUEST, BuildErrorCode.NETWORK_CATALOG_IN_USE);
+    }
+
+    private static final String SETTINGS =
+        "/api/admin/platform/settings/automation";
+
+    private ObjectNode currentAutomation() throws Exception {
+        byte[] body = mvc
+            .perform(get(SETTINGS))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsByteArray();
+        return (ObjectNode) json.readTree(body).path("data");
+    }
+
+    @Test
+    @Transactional
+    @WithMockUser(roles = "ADMIN")
+    void githubSettingsKeepOldClientsAndReserveEverySelectedGateway() throws Exception {
+        ObjectNode draft = currentAutomation();
+        ObjectNode policy = (ObjectNode) draft.path("services");
+        assertEquals(45, policy.path("githubTimeoutSeconds").asInt());
+        assertEquals(45, routes.githubTimeoutSeconds());
+        assertTrue(policy.path("githubFallbackProxies").isArray());
+        assertTrue(policy.path("githubFallbackProxies").isEmpty());
+        policy.put("githubTimeoutSeconds", 90);
+        policy.putArray("githubFallbackProxies").add("edge");
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(draft))).andExpect(status().isOk());
+        ObjectNode legacy = currentAutomation();
+        ObjectNode oldPolicy = (ObjectNode) legacy.path("services");
+        oldPolicy.remove(List.of("githubTimeoutSeconds", "githubFallbackProxies"));
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(legacy))).andExpect(status().isOk());
+        mvc.perform(get(SETTINGS))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.services.githubTimeoutSeconds").value(90))
+            .andExpect(jsonPath("$.data.services.githubFallbackProxies[0]").value("edge"));
+        expect(new NetworkCatalog(0, true, REGISTRIES, MIRRORS, List.of()),
+            BuildErrorCode.NETWORK_CATALOG_IN_USE);
+        expect(new NetworkCatalog(0,
+                true,
+                REGISTRIES,
+                MIRRORS,
+                List.of(new Gateway("edge", "http://localhost:8200"))),
+            BuildErrorCode.NETWORK_CATALOG_IN_USE);
+        ObjectNode clear = currentAutomation();
+        ((ObjectNode) clear.path("services")).putArray("githubFallbackProxies");
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(clear))).andExpect(status().isOk());
+        assertTrue(service
+                .save(new NetworkCatalog(0, true, REGISTRIES, MIRRORS, List.of()),
+                    "admin")
+                .proxies()
+                .isEmpty());
+    }
+
+    @Test
+    @Transactional
+    @WithMockUser(roles = "ADMIN")
+    void githubRuntimeUsesOnlyApprovedAddressesInCurrentOrder() throws Exception {
+        service.save(new NetworkCatalog(0,
+                true,
+                REGISTRIES,
+                MIRRORS,
+                List.of(PROXIES.getFirst(),
+                    new Gateway("secondary", "http://localhost:8102"),
+                    new Gateway("last", "http://localhost:8103"),
+                    new Gateway("alias", "http://localhost:8123"))),
+            "admin");
+        ObjectNode draft = currentAutomation();
+        ObjectNode policy = (ObjectNode) draft.path("services");
+        policy.put("githubProxy", "edge");
+        policy.put("githubTimeoutSeconds", 180);
+        policy.putArray("githubFallbackProxies").add("alias");
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(draft))).andExpect(status().isBadRequest());
+        policy.putArray("githubFallbackProxies").add("last").add("secondary");
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(draft))).andExpect(status().isOk());
+        assertEquals(180, routes.githubTimeoutSeconds());
+        assertEquals(List.of(routes.github(),
+                deployed.resolve("last", null),
+                deployed.resolve("secondary", null)),
+            routes.githubRoutes());
+        ObjectNode next = currentAutomation();
+        ObjectNode changed = (ObjectNode) next.path("services");
+        changed.put("githubTimeoutSeconds", 5);
+        changed.put("githubProxy", "@direct");
+        changed.putArray("githubFallbackProxies").add("edge");
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(next))).andExpect(status().isOk());
+        assertEquals(5, routes.githubTimeoutSeconds());
+        assertEquals(List.of(Proxy.NO_PROXY, deployed.resolve("edge", null)),
+            routes.githubRoutes());
+    }
+
+    @Test
+    @Transactional
+    @WithMockUser(roles = "ADMIN")
+    void githubLimitsAndAuthorizationRejectTheWholeDraft() throws Exception {
+        ObjectNode current = currentAutomation();
+        ObjectNode draft = current.deepCopy();
+        ObjectNode policy = (ObjectNode) draft.path("services");
+        for (String raw : List.of("4", "181", "30.5", "\"60\"")) {
+            policy.set("githubTimeoutSeconds", json.readTree(raw));
+            mvc.perform(put(SETTINGS)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsBytes(draft))).andExpect(status().isBadRequest());
+        }
+        policy.put("githubTimeoutSeconds", 5);
+        for (List<String> ids : List.of(List.of("@direct"),
+            List.of("missing"),
+            List.of("http://localhost:8123"),
+            List.of("edge", "edge"),
+            List.of("edge", "two", "three", "four", "five", "six"))) {
+            policy.set("githubFallbackProxies", json.valueToTree(ids));
+            mvc.perform(put(SETTINGS)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsBytes(draft))).andExpect(status().isBadRequest());
+        }
+        for (String raw : List.of("[false]", "[null]", "[123]")) {
+            policy.set("githubFallbackProxies", json.readTree(raw));
+            mvc.perform(put(SETTINGS)
+                    .with(csrf())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsBytes(draft))).andExpect(status().isBadRequest());
+        }
+        policy.put("githubProxy", "edge");
+        policy.putArray("githubFallbackProxies").add("edge");
+        mvc.perform(put(SETTINGS)
+                .with(csrf())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsBytes(draft))).andExpect(status().isBadRequest());
+        assertEquals(current, currentAutomation());
     }
 
     @Test

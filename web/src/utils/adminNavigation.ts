@@ -128,7 +128,7 @@ export const configurationGroups: MenuGroup[] = [
                 id: "network",
                 label: "服务连接与代理",
                 keywords:
-                    "HTTP 网络出口 Docker 镜像拉取 镜像站 管理仓库与代理 GitHub",
+                    "HTTP 网络出口 Docker 镜像拉取 镜像站 管理仓库与代理 GitHub API 备用代理 读取超时",
             },
             {
                 id: "dependencySources",

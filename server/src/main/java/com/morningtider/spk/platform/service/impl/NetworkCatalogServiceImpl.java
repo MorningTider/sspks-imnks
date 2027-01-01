@@ -160,6 +160,7 @@ public class NetworkCatalogServiceImpl implements NetworkCatalogService {
         Set<String> used = new HashSet<>();
         used.add(services.gitProxy());
         used.add(services.githubProxy());
+        used.addAll(services.githubFallbackProxies());
         used.add(services.toolchainProxy());
         used.add(services.dependencyProxy());
         used.add(services.externalProxy());

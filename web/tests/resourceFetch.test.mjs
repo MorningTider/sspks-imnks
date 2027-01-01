@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import { h } from "vue";
+import { h, reactive } from "vue";
 import { renderToString } from "vue/server-renderer";
 import {
     activeStrategies,
@@ -270,6 +270,8 @@ test("从历史载入某个菜单不会撤销其他菜单的配置", () => {
             maxDeliveries: 5,
             gitProxy: "@direct",
             githubProxy: "approved",
+            githubTimeoutSeconds: 75,
+            githubFallbackProxies: ["east", "west"],
             toolchainProxy: "approved",
             imageMirror: "mirror",
             httpSeconds: 60,
@@ -278,6 +280,11 @@ test("从历史载入某个菜单不会撤销其他菜单的配置", () => {
     const routes = mergeSection(automation, changed, "network").services;
     assert.equal(routes.gitProxy, "@direct");
     assert.equal(routes.githubProxy, "approved");
+    assert.equal(routes.githubTimeoutSeconds, 75);
+    assert.deepEqual(routes.githubFallbackProxies, ["east", "west"]);
+    const preserved = mergeSection(changed, automation, "discovery").services;
+    assert.equal(preserved.githubTimeoutSeconds, 75);
+    assert.deepEqual(preserved.githubFallbackProxies, ["east", "west"]);
     assert.equal(routes.toolchainProxy, "approved");
     assert.equal(routes.imageMirror, "mirror");
     const workers = mergeSection(automation, changed, "workers");
@@ -441,6 +448,93 @@ test("网络目录只读时拒绝保存，关闭后清理代理草稿", async (t
     assert.deepEqual(calls, [catalogUrl]);
     state.close();
     assert.equal(state.draft.value, undefined);
+});
+
+test("网络设置读取旧修订时提供 GitHub 默认时限，旧配置不增加备用代理", async () => {
+    const { state, render } = await mount("AutomationSettingsPanel", {
+        section: "network",
+    });
+    state.apply(structuredClone(automation));
+    assert.equal(state.policy.value.services.githubTimeoutSeconds, 45);
+    assert.deepEqual(state.policy.value.services.githubFallbackProxies, []);
+    assert.match(await render(), /GitHub API 读取超时（秒）/);
+});
+
+test("GitHub 备用代理仅使用已登记出口，拒绝主备重复、同址别名、失效代理与越界时限", async () => {
+    const services = reactive({
+        ...structuredClone(automation.services),
+        githubTimeoutSeconds: 45,
+        githubProxy: "approved",
+        githubFallbackProxies: [],
+    });
+    const { state, render } = await mount("ServicePolicyFields", {
+        section: "network",
+        modelValue: services,
+    });
+    state.info.value = {
+        proxies: [
+            "approved",
+            "east",
+            "same",
+            "west",
+            "north",
+            "south",
+            "central",
+            "extra",
+        ],
+        connections: [],
+    };
+    state.catalog.value = {
+        ...catalog,
+        proxies: [
+            ...catalog.proxies,
+            { id: "same", url: catalog.proxies[0].url },
+        ],
+    };
+    assert.equal(state.githubProblem.value, "");
+    state.addGithubFallback();
+    assert.deepEqual(services.githubFallbackProxies, [""]);
+    assert.match(await render(), /请选择.*备用代理/);
+    for (const id of [
+        "@direct",
+        "removed",
+        "http://unknown.example:8123",
+        "approved",
+        "same",
+    ]) {
+        services.githubFallbackProxies = [id];
+        assert.ok(state.githubProblem.value, id);
+    }
+    services.githubFallbackProxies = ["east", "east"];
+    assert.match(state.githubProblem.value, /重复/);
+    services.githubFallbackProxies = [
+        "east",
+        "west",
+        "north",
+        "south",
+        "central",
+    ];
+    assert.equal(state.githubProblem.value, "");
+    state.addGithubFallback();
+    assert.equal(services.githubFallbackProxies.length, 5);
+    services.githubFallbackProxies.push("extra");
+    assert.match(state.githubProblem.value, /5/);
+    services.githubFallbackProxies = ["east", "west"];
+    state.moveGithubFallback(0, 1);
+    assert.deepEqual(services.githubFallbackProxies, ["west", "east"]);
+    state.info.value.proxies = ["east", "approved"];
+    assert.match(await render(), /备用代理 1.*不可用/s);
+    services.githubFallbackProxies = ["east"];
+    services.githubProxy = "@direct";
+    assert.equal(state.githubProblem.value, "");
+    for (const value of [4, 181, 18.7, ""]) {
+        services.githubTimeoutSeconds = value;
+        assert.match(state.githubProblem.value, /5.*180/);
+    }
+    for (const value of [5, 180]) {
+        services.githubTimeoutSeconds = value;
+        assert.equal(state.githubProblem.value, "");
+    }
 });
 
 test("六类出口按部署标识检测，变更选项不会显示旧结果", async (t) => {

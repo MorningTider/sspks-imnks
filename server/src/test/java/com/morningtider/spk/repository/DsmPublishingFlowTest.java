@@ -71,9 +71,11 @@ import com.morningtider.spk.build.support.WorkerLease;
 import com.morningtider.spk.build.vo.BuildClaimVo;
 import com.morningtider.spk.build.vo.BuildPipelineRequest;
 import com.morningtider.spk.common.component.ServiceException;
+import com.morningtider.spk.platform.component.NetworkRoutes;
 import com.morningtider.spk.platform.component.PlatformWarningMonitor;
 import com.morningtider.spk.platform.dto.AutomationSettings;
 import com.morningtider.spk.platform.dto.OperationalWarning;
+import com.morningtider.spk.platform.dto.ServicePolicy;
 import com.morningtider.spk.platform.mapper.PlatformEventMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.platform.service.PlatformSettingsService;
@@ -125,6 +127,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.Proxy;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -161,6 +164,8 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream;
 import org.apache.ibatis.session.SqlSession;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -319,6 +324,32 @@ class DsmPublishingFlowTest {
 
     @Resource
     private GithubUpstreamVersionService github;
+
+    private Object originalGithubRoutes;
+    private Object originalGithubClient;
+
+    // 发布夹具只允许访问每个测试绑定的模拟响应，不能按宿主机代理创建新的真实客户端。
+    @BeforeEach
+    void isolateGithubTransport() {
+        originalGithubRoutes = ReflectionTestUtils.getField(github,
+            "networkRoutes");
+        originalGithubClient = ReflectionTestUtils.getField(github, "client");
+        NetworkRoutes routes = Mockito.mock(NetworkRoutes.class);
+        Mockito.when(routes.githubRoutes()).thenReturn(List.of(Proxy.NO_PROXY));
+        Mockito.when(routes.githubTimeoutSeconds()).thenReturn(ServicePolicy.DEFAULT_GITHUB_TIMEOUT);
+        RestClient.Builder blocked = RestClient.builder().baseUrl("https://api.github.com");
+        MockRestServiceServer.bindTo(blocked).build();
+        ReflectionTestUtils.setField(github, "networkRoutes", routes);
+        ReflectionTestUtils.setField(github, "client", blocked.build());
+    }
+
+    @AfterEach
+    void restoreGithubTransport() {
+        ReflectionTestUtils.setField(github, "client", originalGithubClient);
+        ReflectionTestUtils.setField(github,
+            "networkRoutes",
+            originalGithubRoutes);
+    }
 
     @Resource
     private UpstreamAssetImportServiceImpl assetImports;

@@ -423,6 +423,9 @@ async function exercise(page, touch) {
                 network: false,
                 services: {
                     httpSeconds: 20,
+                    githubTimeoutSeconds: 45,
+                    githubProxy: null,
+                    githubFallbackProxies: [],
                     mcpSeconds: 20,
                     catalogSeconds: 20,
                     packageSeconds: 20,
@@ -757,6 +760,14 @@ async function exercise(page, touch) {
     );
     const timeout = page.getByRole("spinbutton", { name: "流水线 HTTP" });
     await timeout.fill("65");
+    const githubTimeout = page.getByRole("spinbutton", {
+        name: "GitHub API 读取超时",
+    });
+    assert.equal(await githubTimeout.inputValue(), "45");
+    await githubTimeout.fill("181");
+    await page.getByRole("alert").filter({ hasText: "5 至 180" }).waitFor();
+    await githubTimeout.fill("80");
+    assert.ok(await button("添加备用代理").isDisabled());
     const mirror = page.getByRole("combobox", { name: "Docker 镜像拉取" });
     await mirror.selectOption("third");
     await click(manage);
@@ -780,6 +791,11 @@ async function exercise(page, touch) {
     await click(button("添加代理"));
     await proxyId.fill("office");
     await proxyUrl.fill("http://proxy.example:8080");
+    for (const id of ["east", "west"]) {
+        await click(button("添加代理"));
+        await proxyId.last().fill(id);
+        await proxyUrl.last().fill("http://" + id + ".example:8080");
+    }
     await fits();
     await click(button("保存仓库与代理"));
     await editor.waitFor({ state: "hidden" });
@@ -787,6 +803,59 @@ async function exercise(page, touch) {
         .getByRole("combobox", { name: "Git 源码" })
         .selectOption("office");
     assert.equal(await timeout.inputValue(), "65");
+    assert.equal(await githubTimeout.inputValue(), "80");
+    const github = page.getByRole("combobox", {
+        name: "GitHub API 与发行附件",
+    });
+    await github.selectOption("office");
+    await click(button("添加备用代理"));
+    const backup = (i) => page.getByRole("combobox", { name: "备用代理 " + i });
+    assert.ok(
+        await backup(1)
+            .locator('option[value="office"]')
+            .evaluate((o) => o.disabled),
+    );
+    assert.equal(await backup(1).locator('option[value="@direct"]').count(), 0);
+    await click(backup(1));
+    if (touch) {
+        await click(
+            page
+                .locator("#platform-select-menu")
+                .getByRole("option", { name: /east/ }),
+        );
+    } else {
+        await backup(1).press("Home");
+        await backup(1).press("Enter");
+    }
+    assert.equal(await backup(1).inputValue(), "east");
+    await click(button("添加备用代理"));
+    assert.ok(
+        await backup(2)
+            .locator('option[value="east"]')
+            .evaluate((o) => o.disabled),
+    );
+    await backup(2).selectOption("west");
+    await click(button("上移备用代理 2"));
+    assert.equal(await backup(1).inputValue(), "west");
+    assert.equal(await backup(2).inputValue(), "east");
+    await fits();
+    await github.selectOption("west");
+    await page.getByRole("alert").filter({ hasText: "重复" }).waitFor();
+    await click(button("移除备用代理 1"));
+    assert.equal(await backup(1).inputValue(), "east");
+    assert.deepEqual(
+        await page.evaluate(
+            () => window.screenApp.services.githubFallbackProxies,
+        ),
+        ["east"],
+    );
+    await click(button("移除备用代理 1"));
+    assert.deepEqual(
+        await page.evaluate(
+            () => window.screenApp.services.githubFallbackProxies,
+        ),
+        [],
+    );
     assert.equal(await mirror.inputValue(), "third");
     assert.equal(
         await page.getByRole("button", { name: /测试连接 ·/ }).count(),
@@ -794,7 +863,7 @@ async function exercise(page, touch) {
     );
     await page.evaluate(() => {
         window.catalog.managed = false;
-        window.catalog.proxies[0].url = "";
+        for (const proxy of window.catalog.proxies) proxy.url = "";
     });
     await click(manage);
     await editor.getByText(/配置只读/).waitFor();

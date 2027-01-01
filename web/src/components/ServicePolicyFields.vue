@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from "vue";
+import { computed, ref, onMounted } from "vue";
 import type {
     NetworkKind,
     NetworkCheck,
@@ -18,6 +18,7 @@ const props = defineProps<{
     section: "discovery" | "network" | "budgets" | "monitoring";
 }>();
 const model = defineModel<ServicePolicy>({ required: true });
+const emit = defineEmits<{ changed: [] }>();
 const info = ref<ServiceInfo>();
 const catalog = ref<NetworkCatalog>();
 const editor = ref<InstanceType<typeof NetworkCatalogDialog>>();
@@ -81,6 +82,64 @@ function unavailable(kind: NetworkKind, selection: string | null) {
         !routeOptions(kind).includes(selection)
     );
 }
+const githubFallbacks = computed(() => model.value.githubFallbackProxies ?? []);
+const githubFallbackLimit = 5;
+function proxyAddress(id: string) {
+    return catalog.value?.proxies.find((p) => p.id === id)?.url || id;
+}
+function duplicateGithubProxy(id: string, index: number) {
+    const address = proxyAddress(id);
+    const primary = model.value.githubProxy;
+    return (
+        (primary && proxyAddress(primary) === address) ||
+        githubFallbacks.value.some(
+            (value, i) => i !== index && proxyAddress(value) === address,
+        )
+    );
+}
+const githubProblem = computed(() => {
+    if (props.section !== "network") return "";
+    const seconds = model.value.githubTimeoutSeconds;
+    if (!Number.isInteger(seconds) || seconds < 5 || seconds > 180)
+        return "GitHub API 读取超时须为 5 至 180 秒的整数。";
+    if (githubFallbacks.value.length > githubFallbackLimit)
+        return "GitHub API 最多可设置 5 个备用代理。";
+    if (unavailable("github", model.value.githubProxy))
+        return "GitHub 主出口不可用，请重新选择。";
+    for (const [i, id] of githubFallbacks.value.entries()) {
+        const label = "备用代理 " + (i + 1);
+        if (!id) return "请选择 GitHub " + label + " 或移除此行。";
+        if (busy.value) return "正在核对 GitHub 备用代理…";
+        if (!routeOptions("github").includes(id))
+            return label + " 不可用，请核对代理目录后重新选择或移除。";
+        if (duplicateGithubProxy(id, i))
+            return label + " 与其他 GitHub 出口重复，请选择不同地址。";
+    }
+    return "";
+});
+defineExpose({ githubProblem });
+const canAddGithubFallback = computed(
+    () =>
+        githubFallbacks.value.length < githubFallbackLimit &&
+        !githubFallbacks.value.includes("") &&
+        routeOptions("github").some((id) => !duplicateGithubProxy(id, -1)),
+);
+function addGithubFallback() {
+    if (!canAddGithubFallback.value) return;
+    model.value.githubFallbackProxies = [...githubFallbacks.value, ""];
+    emit("changed");
+}
+function moveGithubFallback(index: number, by: number) {
+    const rows = githubFallbacks.value;
+    const next = index + by;
+    if (next < 0 || next >= rows.length) return;
+    rows.splice(next, 0, ...rows.splice(index, 1));
+    emit("changed");
+}
+function removeGithubFallback(index: number) {
+    githubFallbacks.value.splice(index, 1);
+    emit("changed");
+}
 function outcome(kind: NetworkKind, selection: string | null) {
     if (unavailable(kind, selection)) return "部署授权已撤销，请重新选择";
     if (testing.value === kind) return "正在检测…";
@@ -122,6 +181,10 @@ async function testRoute(kind: NetworkKind, selection: string | null) {
 async function refresh(updated?: NetworkCatalog) {
     busy.value = true;
     failure.value = "";
+    if (updated) {
+        info.value = undefined;
+        catalog.value = updated;
+    }
     try {
         info.value =
             (await request<ServiceInfo>(
@@ -316,57 +379,179 @@ if (props.section !== "monitoring") onMounted(refresh);
                 代理，请在宿主机配置。保存后到「构建资源 → 镜像缓存 →
                 手动预热镜像」验证实际下载。
             </p>
-            <div
-                class="network-row"
-                v-for="[kind, key, name] in routes"
-                :key="kind"
-            >
-                <label
-                    >{{ name }}
-                    <select v-model="model[key]" :disabled="busy || !!testing">
-                        <option :value="null">
-                            {{
-                                kind === "docker"
-                                    ? "沿用 Docker 引擎"
-                                    : "沿用部署出口"
-                            }}
-                        </option>
-                        <option v-if="kind !== 'docker'" value="@direct">
-                            直连
-                        </option>
-                        <option
-                            v-if="unavailable(kind, model[key])"
-                            disabled
-                            :value="model[key]"
+            <template v-for="[kind, key, name] in routes" :key="kind">
+                <div class="network-row">
+                    <label
+                        >{{ name }}
+                        <select
+                            v-model="model[key]"
+                            :disabled="busy || !!testing"
                         >
-                            当前出口不可用
-                        </option>
-                        <option
-                            v-for="id in routeOptions(kind)"
-                            :key="id"
-                            :value="id"
-                        >
-                            {{ routeName(kind, id) }}
-                        </option>
-                    </select>
-                </label>
-                <button
-                    type="button"
-                    :aria-label="'测试连接 · ' + name"
-                    :disabled="
-                        busy ||
-                        !!testing ||
-                        !info ||
-                        unavailable(kind, model[key])
-                    "
-                    @click="testRoute(kind, model[key])"
+                            <option :value="null">
+                                {{
+                                    kind === "docker"
+                                        ? "沿用 Docker 引擎"
+                                        : "沿用部署出口"
+                                }}
+                            </option>
+                            <option v-if="kind !== 'docker'" value="@direct">
+                                直连
+                            </option>
+                            <option
+                                v-if="unavailable(kind, model[key])"
+                                disabled
+                                :value="model[key]"
+                            >
+                                当前出口不可用
+                            </option>
+                            <option
+                                v-for="id in routeOptions(kind)"
+                                :key="id"
+                                :value="id"
+                            >
+                                {{ routeName(kind, id) }}
+                            </option>
+                        </select>
+                    </label>
+                    <button
+                        type="button"
+                        :aria-label="'测试连接 · ' + name"
+                        :disabled="
+                            busy ||
+                            !!testing ||
+                            !info ||
+                            unavailable(kind, model[key])
+                        "
+                        @click="testRoute(kind, model[key])"
+                    >
+                        测试连接
+                    </button>
+                    <small class="muted" role="status">{{
+                        outcome(kind, model[key])
+                    }}</small>
+                </div>
+                <section
+                    v-if="kind === 'github'"
+                    class="github-query"
+                    aria-label="GitHub API 上游查询"
                 >
-                    测试连接
-                </button>
-                <small class="muted" role="status">{{
-                    outcome(kind, model[key])
-                }}</small>
-            </div>
+                    <div class="row">
+                        <label
+                            >GitHub API 读取超时（秒）
+                            <input
+                                type="number"
+                                required
+                                min="5"
+                                max="180"
+                                step="1"
+                                v-model.number="model.githubTimeoutSeconds"
+                            />
+                        </label>
+                        <small class="muted"
+                            >单次 API 请求可设 5 至 180 秒，默认 45 秒。</small
+                        >
+                    </div>
+                    <div class="row">
+                        <strong
+                            >GitHub API 备用代理 ·
+                            {{ githubFallbacks.length }}/{{
+                                githubFallbackLimit
+                            }}</strong
+                        >
+                        <button
+                            type="button"
+                            :disabled="
+                                busy || !!testing || !canAddGithubFallback
+                            "
+                            @click="addGithubFallback"
+                        >
+                            添加备用代理
+                        </button>
+                    </div>
+                    <p v-if="!busy && !githubFallbacks.length" class="muted">
+                        当前只使用上方主出口。{{
+                            canAddGithubFallback
+                                ? "可添加已登记的 HTTP 代理作为备用。"
+                                : "请在「管理仓库与代理」登记与主出口不同的 HTTP 代理。"
+                        }}
+                    </p>
+                    <div
+                        v-for="(id, i) in githubFallbacks"
+                        :key="i"
+                        class="fallback-row"
+                    >
+                        <label
+                            >备用代理 {{ i + 1 }}
+                            <select
+                                v-model="githubFallbacks[i]"
+                                required
+                                :disabled="busy || !!testing"
+                            >
+                                <option value="" disabled>
+                                    请选择已登记的代理
+                                </option>
+                                <option
+                                    v-if="
+                                        id &&
+                                        !routeOptions('github').includes(id)
+                                    "
+                                    :value="id"
+                                    disabled
+                                >
+                                    {{ id }} · 不可用
+                                </option>
+                                <option
+                                    v-for="candidate in routeOptions('github')"
+                                    :key="candidate"
+                                    :value="candidate"
+                                    :disabled="
+                                        !!duplicateGithubProxy(candidate, i)
+                                    "
+                                >
+                                    {{ routeName("github", candidate) }}
+                                </option>
+                            </select>
+                        </label>
+                        <div class="row">
+                            <button
+                                type="button"
+                                :aria-label="'上移备用代理 ' + (i + 1)"
+                                :disabled="busy || !i"
+                                @click="moveGithubFallback(i, -1)"
+                            >
+                                上移
+                            </button>
+                            <button
+                                type="button"
+                                :aria-label="'下移备用代理 ' + (i + 1)"
+                                :disabled="
+                                    busy || i === githubFallbacks.length - 1
+                                "
+                                @click="moveGithubFallback(i, 1)"
+                            >
+                                下移
+                            </button>
+                            <button
+                                type="button"
+                                :aria-label="'移除备用代理 ' + (i + 1)"
+                                :disabled="busy"
+                                @click="removeGithubFallback(i)"
+                            >
+                                移除
+                            </button>
+                        </div>
+                    </div>
+                    <p v-if="githubProblem && !busy" role="alert" class="error">
+                        {{ githubProblem }}
+                    </p>
+                    <small class="muted">
+                        查询上游版本时先用主出口，遇到超时、网络中断或服务暂时不可用时按顺序尝试备用代理。不会额外尝试直连。认证、证书或响应内容错误时停止，遇到限流按上游要求等待。
+                        定时检查仍遇到临时故障时，按「Worker
+                        与队列」中的补试设置自动补查。备用代理和读取超时仅用于
+                        GitHub API 查询，不改变 Git 拉取和 Worker 下载。
+                    </small>
+                </section>
+            </template>
             <p class="muted">
                 按当前选择测试平台到代表站点的 HTTPS
                 连接。瞬时失败重试一次，保留本次启动以来最近结果。实际拉取还取决于
@@ -529,7 +714,43 @@ if (props.section !== "monitoring") onMounted(refresh);
 .network-row small {
     line-height: 1.6;
 }
+.github-query {
+    border-left: 3px solid #b9d7d3;
+    padding: 0 0 0 14px;
+    margin-bottom: 24px;
+}
+.github-query .row {
+    align-items: end;
+    margin-bottom: 10px;
+}
+.github-query small {
+    display: block;
+    line-height: 1.65;
+}
+.github-query label {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+.github-query input,
+.github-query select {
+    width: 100%;
+    min-width: 0;
+}
+.fallback-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    align-items: end;
+    margin: 10px 0;
+}
+.fallback-row .row {
+    margin: 0;
+}
 @media (max-width: 760px) {
+    .fallback-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
     .network-row {
         grid-template-columns: minmax(0, 1fr) auto;
     }

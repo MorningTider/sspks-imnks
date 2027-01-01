@@ -68,6 +68,22 @@ class NetworkRoutesTest {
         return proxies;
     }
 
+    @Test
+    void githubInheritedProxyIsUsedOnceAndRevokedGatewaysAlwaysBlock() {
+        DeploymentProxies proxies = registered("");
+        Proxy inherited = proxies.resolve("gateway", null);
+        ServicePolicy policy = mock(ServicePolicy.class);
+        when(policy.githubFallbackProxies()).thenReturn(List.of("gateway"));
+        assertEquals(List.of(inherited),
+            proxies.githubRoutes(policy, inherited));
+        when(policy.githubFallbackProxies()).thenReturn(List.of("gateway", "revoked"));
+        assertThrows(BuildException.class, () ->
+            proxies.githubRoutes(policy, inherited));
+        when(policy.githubFallbackProxies()).thenReturn(List.of("@direct"));
+        assertThrows(BuildException.class, () ->
+            proxies.githubRoutes(policy, inherited));
+    }
+
     private MirrorCatalog.Endpoint endpoint(String host, boolean managed) {
         return new MirrorCatalog.Endpoint(host, null, managed ? 1 : 0);
     }

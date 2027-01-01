@@ -14,6 +14,7 @@ import java.net.Proxy;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -254,17 +255,39 @@ public class DeploymentProxies {
     public Proxy resolve(String name, Proxy fallback) {
         if (name == null) return fallback;
         if ("@direct".equals(name)) return Proxy.NO_PROXY;
-        NetworkCatalog current = active();
+        return gateway(active(), name);
+    }
+
+    private Proxy gateway(NetworkCatalog current, String name) {
         if (current == initial && initialProxies.containsKey(name)) return initialProxies.get(name);
         for (Gateway row : current.proxies())
             if (row.id().equals(name)) return address(row.url());
         throw invalid();
     }
 
+    /** 从同一份授权目录解析主备顺序。失效标识与相同地址的别名均不允许参与切换。 */
+    List<Proxy> githubRoutes(ServicePolicy policy, Proxy inherited) {
+        String primary = policy.githubProxy();
+        boolean named = primary != null && !"@direct".equals(primary);
+        Proxy fallback = primary == null ? inherited : Proxy.NO_PROXY;
+        List<String> backups = policy.githubFallbackProxies();
+        if (!named && backups.isEmpty()) return List.of(fallback);
+        if (backups.size() > 5) throw invalid();
+        NetworkCatalog current = active();
+        LinkedHashSet<Proxy> order = new LinkedHashSet<>();
+        if (named) order.add(gateway(current, primary));
+        for (String name : backups) {
+            if (name == null || !order.add(gateway(current, name))) throw invalid();
+        }
+        // 部署出口可能在保存后切换到某个备用代理，仍然优先使用且只访问一次。
+        if (!named) order.addFirst(fallback);
+        return List.copyOf(order);
+    }
+
     /** 在服务策略的保存事务中再检查所有引用，防止并发删除。 */
     public void validate(ServicePolicy policy) {
         resolve(policy.gitProxy(), null);
-        resolve(policy.githubProxy(), null);
+        githubRoutes(policy, Proxy.NO_PROXY);
         resolve(policy.toolchainProxy(), null);
         resolve(policy.dependencyProxy(), null);
         resolve(policy.externalProxy(), null);

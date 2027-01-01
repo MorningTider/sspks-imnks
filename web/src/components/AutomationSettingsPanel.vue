@@ -39,6 +39,7 @@ const needsLimits = computed(
         hasOperations.value,
 );
 const environmentPanel = ref<HTMLDetailsElement>();
+const serviceFields = ref<InstanceType<typeof ServicePolicyFields>>();
 const environmentError = ref("");
 const toolLists = ref<string[]>([]);
 const policy = ref<Automation | null>(null);
@@ -123,6 +124,10 @@ function restoredOperations() {
 }
 function apply(value: Automation) {
     environmentError.value = "";
+    if (scope.value === "network") {
+        value.services.githubTimeoutSeconds ??= 45;
+        value.services.githubFallbackProxies ??= [];
+    }
     if (scope.value === "workers") {
         value.resourceScheduling ??= false;
         value.maxBuildsPerHost ??= 2;
@@ -245,6 +250,7 @@ function addRoute() {
 }
 async function save() {
     if (!policy.value || busy.value) return;
+    if (serviceFields.value?.githubProblem) return;
     const old = JSON.parse(baseline.value) as Automation;
     const data = mergeSection(old, policy.value, scope.value);
     environmentError.value = error.value = message.value = "";
@@ -662,7 +668,9 @@ onMounted(load);
                     "
                     :section="scope"
                     :key="policy.revision"
+                    ref="serviceFields"
                     v-model="policy.services"
+                    @changed="clearMessage"
                 />
                 <details v-if="!presetsOnly && revisions.length">
                     <summary>策略变更记录</summary>
@@ -681,7 +689,11 @@ onMounted(load);
                     </p>
                 </details>
                 <footer>
-                    <button class="primary" type="submit">
+                    <button
+                        class="primary"
+                        type="submit"
+                        :disabled="!!serviceFields?.githubProblem"
+                    >
                         {{ presetsOnly ? "保存预设" : "保存策略" }}
                     </button>
                     <div v-if="policy.revision > 1" class="revision-picker">

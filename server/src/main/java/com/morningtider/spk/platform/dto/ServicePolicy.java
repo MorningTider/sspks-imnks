@@ -1,6 +1,11 @@
 package com.morningtider.spk.platform.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.fasterxml.jackson.databind.DeserializationContext;
+import com.fasterxml.jackson.databind.JsonDeserializer;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.Max;
@@ -9,6 +14,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.ZoneId;
@@ -44,7 +50,89 @@ public record ServicePolicy(@Min(1) @Max(30) int smtpConnect,
     @Size(max = 64) String externalProxy,
     @Size(max = 200) List<@NotNull @Valid Rate> rates,
     @Size(max = 500) List<@NotNull @Valid Budget> budgets,
-    @Pattern(regexp = "[a-f0-9-]{36}") String githubCredentialId) {
+    @Pattern(regexp = "[a-f0-9-]{36}") String githubCredentialId,
+    @Min(5)
+    @Max(180)
+    @JsonDeserialize(using = TimeoutSeconds.class)
+    Integer githubTimeoutSeconds,
+    @Size(max = 5)
+    @JsonDeserialize(contentUsing = GatewayId.class)
+    List<@NotNull @Pattern(regexp = "[a-zA-Z0-9_-]{1,64}") String> githubFallbackProxies) {
+    /** GitHub API 旧配置和独立客户端的默认查询秒数。 */
+    public static final int DEFAULT_GITHUB_TIMEOUT = 45;
+
+    /** 旧部署读取时补齐默认值，保存时保留之前的设置。 */
+    public Integer githubTimeoutSeconds() {
+        return githubTimeoutSeconds == null
+            ? DEFAULT_GITHUB_TIMEOUT
+            : githubTimeoutSeconds;
+    }
+
+    /** 只有明确选择的代理可以作为备用，空列表表示关闭自动切换。 */
+    public List<String> githubFallbackProxies() {
+        return githubFallbackProxies == null
+            ? List.of()
+            : githubFallbackProxies;
+    }
+
+    /** 兼容旧工作台省略字段。显式提交空列表会撤销旧的备用出口。 */
+    ServicePolicy inheritGithub(ServicePolicy previous) {
+        if (githubTimeoutSeconds != null && githubFallbackProxies != null) return this;
+        return new ServicePolicy(smtpConnect,
+            smtpIo,
+            webhookSeconds,
+            maxDeliveries,
+            firstDelay,
+            laterDelay,
+            httpSeconds,
+            mcpSeconds,
+            catalogSeconds,
+            packageSeconds,
+            upstreamCron,
+            catalogCron,
+            zone,
+            disabledHttp,
+            gitProxy,
+            githubProxy,
+            toolchainProxy,
+            imageMirror,
+            dependencyProxy,
+            externalProxy,
+            rates,
+            budgets,
+            githubCredentialId,
+            githubTimeoutSeconds == null
+                ? previous.githubTimeoutSeconds()
+                : githubTimeoutSeconds,
+            githubFallbackProxies == null
+                ? previous.githubFallbackProxies()
+                : githubFallbackProxies);
+    }
+
+    /** 超时只收整数秒，禁止自动截断小数。 */
+    public static final class TimeoutSeconds extends JsonDeserializer<Integer> {
+
+        @Override
+        public Integer deserialize(JsonParser parser,
+            DeserializationContext context) throws IOException {
+            if (!parser.hasToken(JsonToken.VALUE_NUMBER_INT)) return context.reportInputMismatch(Integer.class,
+                "GitHub 查询超时必须为整数秒");
+            return parser.getIntValue();
+        }
+    }
+
+    /** 只接受已登记代理的字符串标识，防止布尔值、数字被自动转换成同名代理。 */
+    public static final class GatewayId extends JsonDeserializer<String> {
+
+        @Override
+        public String deserialize(JsonParser parser,
+            DeserializationContext context) throws IOException {
+            if (!parser.hasToken(JsonToken.VALUE_STRING)) return context.reportInputMismatch(String.class,
+                "GitHub 备用出口必须使用代理标识");
+            return parser.getText();
+        }
+    }
+
     /** 与原部署中各客户端的缺省值一致。 */
     public static ServicePolicy defaults() {
         return new ServicePolicy(3,
@@ -69,7 +157,9 @@ public record ServicePolicy(@Min(1) @Max(30) int smtpConnect,
             null,
             null,
             null,
-            null);
+            null,
+            DEFAULT_GITHUB_TIMEOUT,
+            List.of());
     }
 
     /** 公共依赖镜像的直连限制与代理选择共用此判断。 */

@@ -135,6 +135,8 @@ export function mergeSection(
                     "disabledHttp",
                     "gitProxy",
                     "githubProxy",
+                    "githubTimeoutSeconds",
+                    "githubFallbackProxies",
                     "toolchainProxy",
                     "imageMirror",
                     "dependencyProxy",

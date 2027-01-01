@@ -118,6 +118,13 @@ class PlatformProxyMonitorTest {
         assertTrue(monitor.recent().isEmpty());
         monitor.poll();
         assertEquals(2, seen.size());
+        when(policy.githubFallbackProxies()).thenReturn(List.of("approved"));
+        monitor.poll();
+        assertEquals(URI.create("https://api.github.com/rate_limit"),
+            seen.getLast());
+        assertEquals("approved", monitor.recent().getFirst().selection());
+        when(policy.githubFallbackProxies()).thenReturn(List.of());
+        assertTrue(monitor.recent().isEmpty());
         monitor.stop();
     }
 }

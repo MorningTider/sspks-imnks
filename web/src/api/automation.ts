@@ -127,6 +127,8 @@ export interface ServicePolicy {
     disabledHttp: string[];
     gitProxy: string | null;
     githubProxy: string | null;
+    githubTimeoutSeconds: number;
+    githubFallbackProxies: string[];
     toolchainProxy: string | null;
     imageMirror: string | null;
     dependencyProxy: string | null;
