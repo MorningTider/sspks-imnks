@@ -9,7 +9,9 @@
     <delete id="clear">DELETE FROM upstream_release_status WHERE project_id=#{project}</delete>
     <select id="missing" resultType="string">
         SELECT id FROM upstream_projects WHERE source IN ('RELEASE','LATEST_TAG','TAG')
-        AND NOT EXISTS (SELECT 1 FROM upstream_release_status WHERE project_id=upstream_projects.id)
+        AND (NOT EXISTS (SELECT 1 FROM upstream_release_status WHERE project_id=upstream_projects.id)
+            OR (EXISTS (SELECT 1 FROM upstream_release_status WHERE project_id=upstream_projects.id AND status='REISSUED')
+                AND NOT EXISTS (SELECT 1 FROM upstream_release_runs WHERE project_id=upstream_projects.id)))
     </select>
     <select id="successful" resultType="string">
         SELECT json_extract(candidate_json,'$.candidate') FROM upstream_workflow_runs
@@ -33,7 +35,7 @@
     </insert>
     <select id="matched" resultType="string">
         SELECT r.id FROM upstream_release_runs b JOIN upstream_workflow_runs r ON r.id=b.run_id
-        WHERE b.project_id=#{s.projectId} AND b.generation=#{s.generation} AND b.identity_key=#{s.identityKey}
+        WHERE b.project_id=#{s.projectId} AND b.generation=#{s.generation}
         AND r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED')
         AND json_extract(r.candidate_json,'$.entry.id') IS #{entry}
         <if test="resources != null">AND json_extract(r.candidate_json,'$.entry.resourceInputs')=json(#{resources})</if>
@@ -57,7 +59,7 @@
           LEFT JOIN upstream_release_runs b ON b.run_id=r.id
           WHERE x.parent IS NULL AND (
               s.status='WITHDRAWN'
-              OR (b.run_id IS NOT NULL AND (b.generation!=s.generation OR b.identity_key IS NOT s.identity_key))
+              OR (b.run_id IS NOT NULL AND b.generation!=s.generation)
               OR (b.run_id IS NULL AND (s.is_reissue=1 OR (s.current_ref IS NOT NULL
                   AND json_extract(r.candidate_json,'$.candidate.ref') IS NOT s.current_ref)))
           ))

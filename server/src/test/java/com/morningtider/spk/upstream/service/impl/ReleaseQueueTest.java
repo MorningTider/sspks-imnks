@@ -5,8 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.platform.mapper.DeliveryHealthMapper;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -74,6 +77,9 @@ class ReleaseQueueTest {
 
     @Resource
     private DeliveryHealthMapper delivery;
+
+    @MockitoBean
+    private BuildPipelineMapper recipes;
 
     @MockitoBean
     private GithubUpstreamVersionService versions;
@@ -204,6 +210,89 @@ class ReleaseQueueTest {
         tracking.initialize();
         existing(second, check(TAG, B));
         assertEquals(2, count());
+    }
+
+    private void sourceBuild(String command) {
+        db.update("UPDATE upstream_workflows SET steps_json=replace(steps_json,'BUILD_SPK','BUILD_APPLICATION') WHERE project_id='p'");
+        BuildPipelineStageDto stage = mock(BuildPipelineStageDto.class);
+        when(stage.command()).thenReturn(command);
+        when(recipes.findStages("recipe")).thenReturn(List.of(stage));
+    }
+
+    private UpstreamAssetDto extra() {
+        return new UpstreamAssetDto("second.zip",
+            4,
+            "sha256:" + "c".repeat(64),
+            REPOSITORY + "/second.zip",
+            "2");
+    }
+
+    @Test
+    void unrelatedNewFilesDoNotReplayASourceBuildOrChangeItsApproval() {
+        sourceBuild("make");
+        UpstreamAssetDto file = asset("a", "1");
+        String first = start(check(TAG, A, file));
+        finish(first, "SUCCEEDED");
+        existing(first, check(TAG, A, file, extra()));
+        assertFalse(delivery.held("p"));
+        assertFalse(releases.stale(first));
+        assertEquals("CURRENT", releases.find("p").status());
+        String second = start(check(TAG, A, asset("b", "2"), extra()));
+        assertTrue(releases.reissued(second));
+    }
+
+    @Test
+    void newFilesAfterAnActualReissueKeepThatBatchAndItsEvidence() {
+        sourceBuild("make");
+        String first = start(check(TAG, A, asset("a", "1")));
+        finish(first, "SUCCEEDED");
+        String second = start(check(TAG, B, asset("a", "1")));
+        finish(second, "SUCCEEDED");
+        existing(second, check(TAG, B, asset("a", "1"), extra()));
+        assertTrue(releases.reissued(second));
+        assertFalse(releases.stale(second));
+        assertTrue(releases.stale(first));
+        assertEquals(2, count());
+    }
+
+    @Test
+    void attachmentsSeenDuringWithdrawalCannotStandInForTheOriginalRelease() {
+        sourceBuild("make");
+        String first = start(check(TAG, A));
+        finish(first, "SUCCEEDED");
+        String second = start(check(TAG, B));
+        finish(second, "SUCCEEDED");
+        check(null, null);
+        String third = start(check(TAG, B, extra()));
+        assertFalse(queue.withdrawn("p"));
+        assertTrue(releases.reissued(third));
+    }
+
+    @Test
+    void explicitlyUsedAssetListsStillReactToAdditions() {
+        sourceBuild("# sspks-release=archive");
+        UpstreamAssetDto file = asset("a", "1");
+        String first = start(check(TAG, A, file));
+        finish(first, "SUCCEEDED");
+        String second = start(check(TAG, A, file, extra()));
+        assertTrue(releases.reissued(second));
+    }
+
+    @Test
+    void upgradeReconcilesOnlyUnclaimedHistoricalAdditions() throws Exception {
+        sourceBuild("make");
+        UpstreamAssetDto file = asset("a", "1");
+        String first = start(check(TAG, A, file));
+        finish(first, "SUCCEEDED");
+        check(TAG, A, file, extra());
+        db.update("DELETE FROM upstream_release_runs WHERE project_id='p'");
+        db.update("UPDATE upstream_release_status SET status='REISSUED',is_reissue=1 WHERE project_id='p'");
+        sql.clearCache();
+        tracking.initialize();
+        assertFalse(releases.find("p").reissue());
+        assertEquals("CURRENT", releases.find("p").status());
+        existing(first, check(TAG, A, file, extra()));
+        assertEquals(1, count());
     }
 
     private UpstreamAssetDto asset(String digest, String revision) {

@@ -222,8 +222,6 @@ class WorkflowQueueing {
             "reissue:" +
             state.generation() +
             "\n" +
-            state.identityKey() +
-            "\n" +
             (resourceInputs == null ? "" : resourceInputs);
         String id =
             executionId == null

@@ -116,7 +116,7 @@
                 row_number() OVER(PARTITION BY r.project_id ORDER BY r.created_at DESC,r.rowid DESC) rn
             FROM upstream_release_status s
             JOIN upstream_release_runs b ON b.project_id=s.project_id AND b.generation=s.generation
-                AND b.identity_key=s.identity_key AND b.is_reissue=1
+                AND b.is_reissue=1
             JOIN upstream_workflow_runs r ON r.id=b.run_id AND r.project_id=b.project_id
             WHERE s.is_reissue=1 AND s.status='REISSUED'
                 AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id=r.id)

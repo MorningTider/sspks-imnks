@@ -3,6 +3,9 @@ package com.morningtider.spk.upstream.service.impl;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.morningtider.spk.build.dto.BuildPipelineStageDto;
+import com.morningtider.spk.build.dto.BuildReleaseAssetDto;
+import com.morningtider.spk.build.mapper.BuildPipelineMapper;
 import com.morningtider.spk.platform.service.PlatformEventService;
 import com.morningtider.spk.upstream.dto.UpstreamAssetDto;
 import com.morningtider.spk.upstream.dto.UpstreamCandidateDto;
@@ -53,6 +56,9 @@ public class ReleaseTracking {
     private UpstreamWorkflowMapper workflows;
 
     @Resource
+    private BuildPipelineMapper recipes;
+
+    @Resource
     private ObjectMapper json;
 
     @Resource
@@ -72,7 +78,9 @@ public class ReleaseTracking {
         for (String id : records.missing()) {
             UpstreamProjectDo project = projects.selectById(id);
             if (project == null) continue;
+            ReleaseStatusDo pending = records.find(id);
             ReleaseStatusDo best = null;
+            List<UpstreamAssetDto> priorFiles = List.of();
             String prefix = prefix(project);
             for (String text : records.successful(id,
                 project.getRepository())) {
@@ -91,7 +99,10 @@ public class ReleaseTracking {
                     !Boolean.TRUE.equals(projects.includePrereleases(id)) &&
                     GitVersions.versionTag(c.ref(), prefix) == null) continue;
                 ReleaseStatusDo candidate = advance(id, prefix, best, c, null);
-                if (!"WITHDRAWN".equals(candidate.status())) best = candidate;
+                if (!"WITHDRAWN".equals(candidate.status())) {
+                    best = candidate;
+                    priorFiles = c.assets();
+                }
             }
             ReleaseStatusDo seed = empty(id);
             if (best != null) seed = new ReleaseStatusDo(id,
@@ -123,12 +134,20 @@ public class ReleaseTracking {
                     last.getRefName().isBlank() ? null : last.getRefName(),
                     last.getCommitSha().isBlank() ? null : last.getCommitSha(),
                     assets);
-                seed = advance(id,
+                ReleaseStatusDo observed = advance(id,
                     prefix,
                     seed,
                     current,
                     Instant.parse(last.getCheckedAt()).toEpochMilli());
-            }
+                // 只更正尚无关联任务的旧版回填，绝不重置进行中的重发批次。
+                if (unrelatedAddition(seed, observed, current, priorFiles)) {
+                    if (pending != null &&
+                        !Objects.equals(pending.identityKey(),
+                            observed.identityKey())) continue;
+                    seed = addedFiles(seed, observed);
+                } else if (pending != null) continue;
+                else seed = observed;
+            } else if (pending != null) continue;
             records.save(seed);
         }
     }
@@ -165,6 +184,27 @@ public class ReleaseTracking {
             before,
             candidate,
             System.currentTimeMillis());
+        if (before != null &&
+            !"WITHDRAWN".equals(before.status()) &&
+            !before.generation().equals(next.generation()) &&
+            next.reissue() &&
+            "REISSUED".equals(next.status())) {
+            String raw = observations.assetSnapshot(id);
+            try {
+                if (raw != null &&
+                    unrelatedAddition(before,
+                        next,
+                        candidate,
+                        json.readValue(raw,
+                            new TypeReference<List<UpstreamAssetDto>>() {}))) {
+                    records.save(addedFiles(before, next));
+                    return true;
+                }
+            } catch (JsonProcessingException invalid) {
+                throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID,
+                    invalid);
+            }
+        }
         records.save(next);
         boolean changed =
             before == null ||
@@ -189,6 +229,77 @@ public class ReleaseTracking {
             throw new UpstreamException(UpstreamErrorCode.WORKFLOW_REVISION_INVALID,
                 invalid);
         }
+    }
+
+    private static ReleaseStatusDo addedFiles(ReleaseStatusDo before,
+        ReleaseStatusDo observed) {
+        return new ReleaseStatusDo(observed.projectId(),
+            observed.currentRef(),
+            observed.highestRef(),
+            observed.identityKey(),
+            observed.highestKey(),
+            before.generation(),
+            before.reissue(),
+            before.reissue() ? before.status() : "CURRENT",
+            "仅新增了源码构建未使用的发行附件，保留原运行。",
+            observed.checkedAt());
+    }
+
+    // 必须能证明提交、原有附件逐一不变，且所有应用配方都不读取附件。未知步骤按正常重发处理。
+    private boolean unrelatedAddition(ReleaseStatusDo before,
+        ReleaseStatusDo observed,
+        UpstreamCandidateDto current,
+        List<UpstreamAssetDto> previous) throws JsonProcessingException {
+        if (!"REISSUED".equals(observed.status()) ||
+            !"RELEASE".equals(current.source()) ||
+            previous == null ||
+            current.assets() == null ||
+            current.assets().size() <= previous.size() ||
+            !identity(new UpstreamCandidateDto(current.source(),
+                    current.ref(),
+                    current.commitSha(),
+                    previous)).equals(before.highestKey()) ||
+            !assetIdentity(current.assets()).containsAll(assetIdentity(previous)) ||
+            !workflows.tagOnly(observed.projectId())) return false;
+        UpstreamWorkflowDo workflow = workflows.selectById(observed.projectId());
+        if (workflow == null || !workflow.isScheduled()) return false;
+        List<Step> steps = json.readValue(workflow.getStepsJson(),
+            new TypeReference<List<Step>>() {});
+        boolean git = false;
+        boolean application = false;
+        for (Step step : steps) {
+            switch (step.kind()) {
+                case RESOURCE -> {
+                    if (!"GIT".equals(step.value())) return false;
+                    git = true;
+                }
+                case BUILD_APPLICATION -> {
+                    if (step.settings() != null &&
+                        (!step.settings().variants().isEmpty() ||
+                            step.settings().fallbackRevision() != null)) return false;
+                    List<BuildPipelineStageDto> stages = recipes.findStages(step.value());
+                    if (stages.isEmpty() ||
+                        stages
+                            .stream()
+                            .anyMatch(stage ->
+                                BuildReleaseAssetDto.needsSnapshot(stage.command()))) return false;
+                    application = true;
+                }
+                case
+                    SCRIPT,
+                    PACKAGE_SPK,
+                    VERIFY_SPK,
+                    DEVICE_ACCEPTANCE,
+                    APPROVAL,
+                    PUBLISH,
+                    NOTIFY -> {
+                }
+                default -> {
+                    return false;
+                }
+            }
+        }
+        return git && application;
     }
 
     static boolean verifiedBuild(List<Step> steps) {

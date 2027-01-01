@@ -14,7 +14,7 @@ public interface ReleaseTrackingMapper {
     /** 切换到非标签来源时清除旧状态。 */
     void clear(@Param("project") String project);
 
-    /** 首次升级时只回填尚无记录的项目。 */
+    /** 回填缺失项目，并复查没有关联过运行的历史重发提示。 */
     List<String> missing();
 
     /** 取同一仓库的历史成功根运行，只返回候选字段。 */
