@@ -908,7 +908,7 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
                     .etag()
                     .equals(request.getHeaders().getFirst(HttpHeaders.IF_NONE_MATCH)) ||
                 (headers.getETag() != null &&
-                    !cached.etag().equals(headers.getETag()))) {
+                    !sameValidator(cached.etag(), headers.getETag()))) {
                 throw new UpstreamException(UpstreamErrorCode.UPSTREAM_UNAVAILABLE);
             }
             if ("0".equals(headers.getFirst("X-RateLimit-Remaining"))) scope.pause(headers);
@@ -930,6 +930,16 @@ public class GithubUpstreamVersionService implements UpstreamVersionService {
         scope.save(key,
             new GithubRequests.Cached(headers.getETag(), body, more));
         return new Page(payload, more);
+    }
+
+    // If-None-Match 使用弱比较。压缩响应和 304 可能仅在 W/ 前缀上不同。
+    private static boolean sameValidator(String sent, String received) {
+        if (sent.equals(received)) return true;
+        String strong = sent.startsWith("W/") ? received : sent;
+        String weak = sent.startsWith("W/") ? sent : received;
+        return (strong.startsWith("\"") &&
+            strong.endsWith("\"") &&
+            weak.equals("W/" + strong));
     }
 
     // Link 用于识别整页结尾，不跟随上游提供的地址。未给出分页信息时仍按条数继续扫描。

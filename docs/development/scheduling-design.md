@@ -95,7 +95,7 @@ flowchart TD
 
 GitHub 只读请求按[网络出口设置](../operations/network.md#github-api-查询超时与备用出口)解析主出口、备用代理和读取时限。连接或响应体传输中断、超时、408、500、502、503、504 可以依次尝试已授权出口。每个出口最多使用一次。只有手动检查且无备用时才允许原地重发一次。定时检查用完出口后保留临时异常类型，交给持久化补查队列。限流和带 `Retry-After` 的响应沿用身份退避，认证、证书、错误响应格式和主动中断不会触发换线。
 
-请求接受 gzip 和未压缩响应。传输和解压都限制大小，校验完成后才写入 ETag 缓存。按身份、出口和包含页码的 URI 分开缓存，仅在服务端确认匹配的 304 后复用。发行列表仍比较各页符合前缀和预发布规则的版本。根据分页关系判断是否还有下一页，未提供分页信息时按条数继续，不跟随第三方地址。参见 [GitHub 请求回归](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/GithubRouteTest.java) 和 [版本选择回归](../../server/src/test/java/com/morningtider/spk/upstream/GithubUpstreamVersionServiceTest.java)。
+请求接受 gzip 和未压缩响应。传输和解压都限制大小，校验完成后才写入 ETag 缓存。按身份、出口和包含页码的 URI 分开缓存，仅在服务端确认匹配的 304 后复用。发出的条件必须对应当前缓存。响应中的 ETag 按弱比较核对，允许同一标识增减 W/ 前缀，标识值不同则拒绝复用。发行列表仍比较各页符合前缀和预发布规则的版本。根据分页关系判断是否还有下一页，未提供分页信息时按条数继续，不跟随第三方地址。参见 [GitHub 请求回归](../../server/src/test/java/com/morningtider/spk/upstream/service/impl/GithubRouteTest.java) 和 [版本选择回归](../../server/src/test/java/com/morningtider/spk/upstream/GithubUpstreamVersionServiceTest.java)。
 
 还要同时检查原运行未请求取消、修订相同、触发方式为手动或定时、无父运行和额外参数，入口及根节点、仓库、凭证标识和固定候选均相同。版本回退、分支改写或已有更新运行时不恢复旧批次。必须只有一个失败节点，属于构建、脚本或组包类，具备构建记录且其下游尚未尝试。首次定时运行、手动首跑和节点内部重试不占调度补试次数。关闭补试、预算耗尽或距离上次失败不足策略间隔时，在检查历史写明原因。
 
