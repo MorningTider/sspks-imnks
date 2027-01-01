@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Declarative PostgreSQL migration gate. Run on the trusted worker host, never inside a source build."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -36,6 +36,10 @@ class Refused(Exception):
 
 class RestartRefused(Refused):
     """The target was stopped, but its next startup or persistent data could not be verified."""
+
+
+class BackupRefused(Refused):
+    """Restart succeeded, but restoring the application and database was not proven."""
 
 
 def require(condition, message):
@@ -384,17 +388,72 @@ def verify_interruption(pg):
                DROP FUNCTION public.interrupt_upgrade(); DROP SEQUENCE public.acceptance_fault;""")
 
 
-def run_pair(args, previous_root, previous, target, *, hooks=None, restart=False):
-    require(not restart or hooks, "restart requires lifecycle hooks")
-    credentials = {key: secrets.token_hex(32) for key in ("db", *PROFILE["secrets"])}
-    credentials["password"] = "Verify9!" + secrets.token_hex(16)
-    credentials.update(profile=PROFILE, package=PACKAGE)
-    with container("--network", "none", "--user", "postgres", "--tmpfs",
+def database_container(args):
+    return container("--network", "none", "--user", "postgres", "--tmpfs",
                    "/var/lib/postgresql:rw,nosuid,nodev,size=1800m,mode=1777", "--tmpfs",
                    "/var/run/postgresql:rw,nosuid,nodev,size=16m,mode=1777",
                    "-e", "POSTGRES_PASSWORD", "-e", "PGDATA=/var/lib/postgresql/probe",
                    "--entrypoint", "timeout", args.pg_image, "2100", "docker-entrypoint.sh", "postgres",
-                   env={"POSTGRES_PASSWORD": secrets.token_hex(32)}) as pg:
+                   env={"POSTGRES_PASSWORD": secrets.token_hex(32)})
+
+
+def application_container(args, pg, mounts):
+    return container("--network", "container:" + pg, "--platform", PLATFORM,
+                   "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
+                   "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(1800)")
+
+
+def transfer_snapshot(container_id, command, stream, *, restore=False):
+    """Send binary backup data on anonymous files, outside both application containers."""
+    argv = ["docker", "--host", local_docker_host(), "exec", "-i", container_id, *command]
+    env = {key: os.environ[key] for key in ("PATH", "HOME") if key in os.environ}
+    stream.seek(0)
+    result = subprocess.run(argv, env=env, stdin=stream if restore else subprocess.DEVNULL,
+                            stdout=subprocess.PIPE if restore else stream, stderr=subprocess.DEVNULL, timeout=150)
+    require(result.returncode == 0 and os.fstat(stream.fileno()).st_size > 0, "backup transfer failed")
+    stream.seek(0)
+    if restore:
+        return result.stdout.strip()
+    return hashlib.file_digest(stream, "sha256").hexdigest().encode()
+
+
+def recover_pair(args, credentials, old_pg, old_app, archives, hashes, target, mounts):
+    database, state = archives
+    with database_container(args) as pg:
+        require(pg != old_pg, "original database reused")
+        initialize(pg, credentials["db"])
+        for archive, digest in zip(archives, hashes):
+            archive.seek(0)
+            require(hashlib.file_digest(archive, "sha256").hexdigest().encode() == digest, "backup digest mismatch")
+        transfer_snapshot(pg, ["pg_restore", "--exit-on-error", "--single-transaction",
+                               "-U", "postgres", "-d", DB], database, restore=True)
+        ledger(pg, target["ledger"])
+        with application_container(args, pg, mounts) as app:
+            require(app != old_app, "original application reused")
+            restored = transfer_snapshot(app, ["python3", "-IBS", "/probe.py", "restore", "target"],
+                                         state, restore=True)
+            require(restored == hashes[1], "restored state mismatch")
+            evidence = docker("exec", "-i", app, "python3", "-IBS", "/probe.py", "restart", "target",
+                              data=json.dumps(credentials), timeout=660)
+            require(evidence in ("rosetta-supervise", "native-start"), "missing restore readback")
+        ledger(pg, target["ledger"])
+    print("Fresh application and database restore, ledger and sample readback passed", file=sys.stderr, flush=True)
+    return True
+
+
+def run_pair(args, previous_root, previous, target, *, hooks=None, restart=False, restore=False):
+    require(not restore or restart, "restore requires a successful restart")
+    with ExitStack() as files:
+        archives = [files.enter_context(tempfile.TemporaryFile()) for _ in range(2)] if restore else None
+        return _exercise_pair(args, previous_root, previous, target, hooks, restart, archives)
+
+
+def _exercise_pair(args, previous_root, previous, target, hooks, restart, archives):
+    require(not restart or hooks, "restart requires lifecycle hooks")
+    credentials = {key: secrets.token_hex(32) for key in ("db", *PROFILE["secrets"])}
+    credentials["password"] = "Verify9!" + secrets.token_hex(16)
+    credentials.update(profile=PROFILE, package=PACKAGE)
+    with database_container(args) as pg:
         major = initialize(pg, credentials["db"])
         mounts = []
         for root, dest in ((args.stage, "target"), (previous_root, "previous"), (PROBE, "probe.py"),
@@ -412,9 +471,7 @@ def run_pair(args, previous_root, previous, target, *, hooks=None, restart=False
             if args.protection_scripts:
                 mounts += ["--mount", f"type=bind,src={args.protection_scripts},dst=/protection,readonly"]
                 credentials["protectionVersion"] = target["meta"]["packageVersion"]
-        with container("--network", "container:" + pg, "--platform", PLATFORM,
-                       "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
-                       "--entrypoint", "python3", args.runner_image, "-IBS", "-c", "import time; time.sleep(1800)") as app:
+        with application_container(args, pg, mounts) as app:
             def execute(action, root, status=0):
                 print(f"{PACKAGE} {previous['meta']['packageVersion']} {action} {root} expected={status}",
                       file=sys.stderr, flush=True)
@@ -448,24 +505,40 @@ def run_pair(args, previous_root, previous, target, *, hooks=None, restart=False
                         raise RestartRefused(str(error)) from error
                 if args.protection_scripts:
                     print(f"{PACKAGE} upgrade protection and backup cleanup passed", file=sys.stderr, flush=True)
-                return
-            before = execute("http", "previous")
-            interrupted = len(previous["ledger"]) < len(target["ledger"])
-            if interrupted:
-                interrupt(pg, target["ledger"][-1].split("|")[0])
-                execute("migrate", "target", 41)
-                verify_interruption(pg)
-                ledger(pg, previous["ledger"])
-            for _ in range(2):
-                execute("migrate", "target")
-                ledger(pg, target["ledger"])
-            after = execute("http", "target")
-            verified = ledger(pg, target["ledger"])
-            return {"postgresMajor": major, "http": {"previous": before, "target": after},
-                    "previousVersion": previous["meta"]["packageVersion"],
-                    "previousMigrationSha256": previous["fingerprint"], "previousSourceCommit": previous["meta"]["sourceCommit"],
-                    "previousFilesSha256": previous["filesSha256"], "previousCount": len(previous["ledger"]),
-                    "targetCount": verified, "interruptedRetry": interrupted}
+                if not archives:
+                    return
+                try:
+                    hashes = (transfer_snapshot(pg, ["pg_dump", "-Fc", "-U", "postgres", "-d", DB], archives[0]),
+                              transfer_snapshot(app, ["python3", "-IBS", "/probe.py", "snapshot", "target"], archives[1]))
+                except (Refused, OSError, subprocess.SubprocessError) as exc:
+                    raise BackupRefused("backup capture failed") from exc
+            else:
+                return _migration_only(execute, previous, target, pg, major)
+    # Both original containers and their writable volumes have been destroyed.
+    try:
+        return recover_pair(args, credentials, pg, app, archives, hashes, target, mounts)
+    except (Refused, OSError, subprocess.SubprocessError) as exc:
+        raise BackupRefused("backup restore failed") from exc
+
+
+def _migration_only(execute, previous, target, pg, major):
+    before = execute("http", "previous")
+    interrupted = len(previous["ledger"]) < len(target["ledger"])
+    if interrupted:
+        interrupt(pg, target["ledger"][-1].split("|")[0])
+        execute("migrate", "target", 41)
+        verify_interruption(pg)
+        ledger(pg, previous["ledger"])
+    for _ in range(2):
+        execute("migrate", "target")
+        ledger(pg, target["ledger"])
+    after = execute("http", "target")
+    verified = ledger(pg, target["ledger"])
+    return {"postgresMajor": major, "http": {"previous": before, "target": after},
+            "previousVersion": previous["meta"]["packageVersion"],
+            "previousMigrationSha256": previous["fingerprint"], "previousSourceCommit": previous["meta"]["sourceCommit"],
+            "previousFilesSha256": previous["filesSha256"], "previousCount": len(previous["ledger"]),
+            "targetCount": verified, "interruptedRetry": interrupted}
 
 
 def confirmed_checks(sources, target, runs):

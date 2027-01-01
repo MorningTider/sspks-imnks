@@ -266,6 +266,14 @@ public class UpstreamWorkflowController {
                           false)));
     }
 
+    /** 运行指定修订的构建和验收节点，不执行审批及发布。 */
+    @PostMapping("/runs/verify-only")
+    public Result<Run> startVerification(@PathVariable String projectId,
+        @RequestParam String revision,
+        @RequestParam UUID requestId) {
+        return ResultUtils.success(Run.from(workflow.startVerification(projectId, revision, requestId)));
+    }
+
     /** 上传本地应用归档，完成摘要检查后提交打包流水线。 */
     @PostMapping(value = "/runs/application", consumes = "application/gzip")
     public Result<Run> startApplication(@PathVariable String projectId,

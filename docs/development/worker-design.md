@@ -221,6 +221,12 @@ flowchart TD
 
 对应实现包括[实例健康状态](../../server/src/main/java/com/morningtider/spk/build/component/WorkerPoolHealth.java)、[本机进程管理](../../worker/sspks/runtime/sspks_pool.py)、[租约通信](../../worker/sspks/runtime/sspks_transport.py)和[资源回收](../../worker/sspks/runtime/sspks_reclamation.py)。
 
+## 原生迁移验收的还原边界
+
+`verify_schema_upgrade.run_pair` 仅在最终验收时启用还原。独立文件保存 PostgreSQL 自定义归档和应用状态流，临时文件由 Worker 持有，任务结束即关闭。应用无权访问宿主文件。先停应用并退出原有两层容器上下文，再使用新数据库和新应用容器。禁止复用容器标识。恢复前核对两份摘要，数据库按单事务导入。状态流只接收相对路径的普通文件和目录，禁止链接、特殊文件和路径穿越。恢复后重新生成确定性归档比对摘要，再执行同版本启动、健康检查、样本读回和迁移记录检查。
+
+仅验收入口复用正式队列和审批过的配方，使用独立的入口与运行修订，避免命中正式定时任务的去重和版本预约。服务端核对保存的修订和依赖图，在查询候选后再次检查修订。运行快照只保留允许的构建节点和唯一校验节点。生产调度、原配置和历史证据保持原样。回归入口为 `WorkflowAutoVerifyTest`、`test_verify_schema_upgrade` 和 `test_acceptance`。
+
 ## 如何验证一次变更
 
 - [进程采样测试](../../worker/tests/test_worker_monitor.py)覆盖 RSS、CPU 时间差、缺测与旧协议重试。[节点监控测试](../../server/src/test/java/com/morningtider/spk/build/component/BuildEnvironmentMonitorTest.java)核对同机不同身份、时间戳和容量上限。[本机交换测试](../../server/src/test/java/com/morningtider/spk/build/scheduling/PythonResourceSampleTest.java)验证读数只消费一次。

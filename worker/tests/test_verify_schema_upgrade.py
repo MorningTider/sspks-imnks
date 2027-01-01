@@ -273,6 +273,63 @@ class SchemaUpgradeTest(ProfileTest):
             with self.assertRaisesRegex(gate.RestartRefused, "missing application start evidence"):
                 gate.run_pair(self.arguments, self.previous, previous, target, hooks=hooks, restart=True)
 
+    def test_restore_requires_fresh_containers_verified_state_and_readback(self):
+        previous, target = gate.package(self.previous), gate.package(self.target, True)
+        homes = []
+        from contextlib import contextmanager
+
+        @contextmanager
+        def sandbox(*args, **kwargs):
+            name = "pg" if "postgres" in args else "app"
+            if not homes:
+                name += "-new" if instances else "-old"
+            else:
+                name += homes[0][2:]
+            self.assertNotIn(name, homes)
+            homes.append(name)
+            instances.append(name)
+            try:
+                yield name
+            finally:
+                homes.pop()
+
+        import hashlib
+        def transfer(source, command, stream, *, restore=False):
+            self.assertIn(source, homes)
+            content = b"database" if source.startswith("pg") else b"state"
+            if not restore:
+                stream.write(content)
+            else:
+                self.assertTrue(source.endswith("-new"))
+                stream.seek(0)
+                self.assertEqual(stream.read(), content)
+                if failure == "state":
+                    return b"wrong"
+            return hashlib.sha256(content).hexdigest().encode()
+
+        for failure in ("", "state", "readback", "database"):
+            instances = []
+            with self.subTest(failure=failure), patch.object(gate, "initialize"), \
+                    patch.object(gate, "container", side_effect=sandbox), \
+                    patch.object(gate, "transfer_snapshot", side_effect=transfer), \
+                    patch.object(gate, "ledger") as ledger, patch.object(gate, "docker") as command:
+                command.side_effect = ["", "native-start", "", "native-start", "native-start",
+                                       "" if failure == "readback" else "native-start"]
+                if failure == "database":
+                    ledger.side_effect = [None] * 5 + [gate.Refused("ledger mismatch")]
+                def run():
+                    return gate.run_pair(self.arguments, self.previous, previous, target,
+                                         hooks=self.root / "hooks", restart=True, restore=True)
+                if failure:
+                    with self.assertRaises(gate.BackupRefused):
+                        run()
+                else:
+                    self.assertIs(run(), True)
+                    self.assertEqual(instances, ["pg-old", "app-old", "pg-new", "app-new"])
+                    self.assertEqual(ledger.call_args_list[-2:], [call("pg-new", target["ledger"])] * 2)
+                    self.assertEqual(command.call_args.args[2], "app-new")
+                self.assertFalse(homes)
+
     def stage(self, folder, count):
         def put(name, value):
             path = folder / name
@@ -469,6 +526,51 @@ class NativeLifecycleTest(ProfileTest):
         path.write_bytes(data)
         path.chmod(0o600)
 
+    def test_fresh_state_archive_preserves_nested_files_modes_and_empty_directories(self):
+        for name in ("nested/library/doc.bin", "alternate/app-data/sample"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
+                state = Path(root) / "original"
+                target = Path(root) / "restored"
+                state.mkdir(mode=0o700)
+                data = state / name
+                data.parent.mkdir(parents=True)
+                data.write_bytes(bytes(range(256)))
+                data.chmod(0o640)
+                (state / "empty").mkdir()
+                (state / "sample.json").write_text("{}")
+                (state / "sample.json").chmod(0o600)
+                archive = io.BytesIO()
+                with patch.object(probe, "STATE", state):
+                    probe.state_archive(archive)
+                with patch.object(probe, "STATE", target):
+                    probe.restore_state(io.BytesIO(archive.getvalue()))
+                    reread = io.BytesIO()
+                    probe.state_archive(reread)
+                    self.assertEqual(archive.getvalue(), reread.getvalue())
+                    with self.assertRaises(FileExistsError):
+                        probe.restore_state(io.BytesIO(archive.getvalue()))
+                self.assertEqual((target / name).read_bytes(), data.read_bytes())
+                self.assertTrue((target / "empty").is_dir())
+
+    def test_restore_refuses_escape_links_and_missing_sample(self):
+        for name, kind in (("../outside", tarfile.REGTYPE), ("/outside", tarfile.REGTYPE),
+                           ("link", tarfile.SYMTYPE), ("data", tarfile.REGTYPE)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder, \
+                    patch.object(probe, "STATE", Path(folder) / "destination"):
+                raw = io.BytesIO()
+                with tarfile.open(fileobj=raw, mode="w") as archive:
+                    member = tarfile.TarInfo(name)
+                    member.type = kind
+                    member.linkname = "../outside" if member.issym() else ""
+                    archive.addfile(member)
+                raw.seek(0)
+                with self.assertRaises((probe.Failure, FileNotFoundError)):
+                    probe.restore_state(raw)
+                self.assertFalse((Path(folder) / "outside").exists())
+        (self.state / "symlink").symlink_to("missing")
+        with self.assertRaises(probe.Failure):
+            probe.state_archive(io.BytesIO())
+
     def test_multiple_configured_backup_files_require_seed_data(self):
         protection = {**gate.PROFILE["protection"], "requiredEntries": ["state.ini", "settings.json"],
                       "configEntry": "settings.json", "protocolVersion": 1, "portField": "listen",
@@ -650,13 +752,16 @@ else:
                              (gate.PROBE.with_name("sspks_upgrade_protocol.py"), "tools/sspks_upgrade_protocol.py"),
                              (gate.WORKER / "sspks_probe_http.py", "tools/sspks_probe_http.py")):
             mounts.extend(["--mount", f"type=bind,src={source},dst=/{path},readonly"])
-        with gate.container("--network", "none", "--init", "--platform", "linux/amd64",
-                            "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
-                            "--entrypoint", "python3", image, "-IB", "-c", "import time; time.sleep(120)") as app:
+        options = ["--network", "none", "--init", "--platform", "linux/amd64",
+                   "--user", f"{os.getuid() or 1000}:{os.getgid() or 1000}", *mounts,
+                   "--entrypoint", "python3", image, "-IB", "-c", "import time; time.sleep(120)"]
+        backup = self.enterContext(tempfile.TemporaryFile())
+        with gate.container(*options) as app:
             command = ["exec", "-i", app, "python3", "-IBS"]
             gate.docker(*command, "-c", """
-import json, sys
+import json, os, sys
 from pathlib import Path
+os.umask(0o077)
 sys.path.insert(0, "/tools")
 import native_probe as probe
 c = json.load(sys.stdin)
@@ -670,9 +775,17 @@ with probe.native_service(Path("/target")):
 """, data=config)
             restart = [*command, "/tools/native_probe.py", "restart", "target"]
             self.assertEqual(gate.docker(*restart, data=config), "native-start")
+            tool = ["python3", "-IBS", "/tools/native_probe.py"]
+            digest = gate.transfer_snapshot(app, [*tool, "snapshot", "target"], backup)
             gate.docker(*command, "-c", "import os; os.unlink('/tmp/acceptance/catalog.db')")
             with self.assertRaisesRegex(gate.Refused, "http-content"):
                 gate.docker(*restart, data=config)
+        with gate.container(*options) as fresh:
+            self.assertNotEqual(fresh, app)
+            restored = gate.transfer_snapshot(fresh, [*tool, "restore", "target"], backup, restore=True)
+            self.assertEqual(restored, digest)
+            evidence = gate.docker("exec", "-i", fresh, *tool, "restart", "target", data=config)
+            self.assertEqual(evidence, "native-start")
 
 
 if __name__ == "__main__":

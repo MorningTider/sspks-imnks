@@ -349,13 +349,15 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     try:
         with gate.cancel_on_term():
             if dedicated:
-                store.exercise_delivery(gate, target, previous, version, report["previousVersion"], work, present)
+                restored = store.exercise_delivery(gate, target, previous, version, report["previousVersion"], work, present)
+                if restored is not True:
+                    raise gate.BackupRefused("missing restore evidence")
                 check(report, "extension", "PASSED", "已核对交付清单，隔离数据库、生命周期脚本及应用读写检查通过。")
                 if not runnable:
                     check(report, "process", "PASSED", "迁移前后应用已启动并通过健康检查。")
                     check(report, "upgrade", "PASSED", "已执行升级前后脚本并核对迁移结果和备份内容。")
                     check(report, "restart", "PASSED", "重新启动后已复核应用数据。")
-                    check(report, "backup", "UNCOVERED", "已检查备份内容，未从该备份重建完整环境。")
+                    check(report, "backup", "PASSED", "已销毁原隔离环境，在全新数据库和应用容器中恢复数据库及状态目录，核对文件、迁移记录与业务样本。")
             elif extra:
                 run_supplement(gate, report, previous, target, work, not runnable)
             if runnable:
@@ -365,6 +367,8 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         return failure(report, "runner", f"无法核验 linux/{platform} 通用验收镜像。请核对受信目录 acceptance-runners.json 中的清单摘要、本地镜像 ID 和架构。")
     except subprocess.TimeoutExpired:
         return failure(report, "timeout", HINTS["timeout"])
+    except gate.BackupRefused:
+        return failure(report, "backup", "独立环境备份还原失败。请检查数据库导出与恢复、应用状态目录、迁移记录和样本读回。")
     except gate.RestartRefused:
         return failure(report, "restart", "目标应用重启验收失败。请检查二次启动、旧样本读回和数据库迁移记录。")
     except gate.Refused as exc:

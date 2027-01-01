@@ -265,7 +265,7 @@ def exercise_delivery(gate, target, previous, version, old_version, work, receip
     gate.verify_image(profile["runnerImage"], platform=gate.PLATFORM)
     args = SimpleNamespace(stage=root, pg_image=profile["databaseImage"],
                            runner_image=profile["runnerImage"], protection_scripts=protected)
-    gate.run_pair(args, previous / "payload", prior, current, hooks=hooks, restart=True)
+    return gate.run_pair(args, previous / "payload", prior, current, hooks=hooks, restart=True, restore=True)
 
 
 def matches_arch(arch, platform):

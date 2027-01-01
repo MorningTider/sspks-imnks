@@ -19,6 +19,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowSetupDto;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.MonitorFilter;
 import java.io.InputStream;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * 保存项目编排，固定版本输入，并驱动每个更新节点。
@@ -138,6 +139,9 @@ public interface UpstreamWorkflowService {
 
     /** 立即检测，并运行已保存的流程。 */
     Run start(String projectId);
+
+    /** 固定配置修订，只运行构建至校验的依赖链，同一请求重复提交返回原运行。 */
+    Run startVerification(String projectId, String revision, UUID requestId);
 
     /** 使用已认证调用方的去重标识启动默认流程。 */
     Run startIntegration(String projectId, String event);

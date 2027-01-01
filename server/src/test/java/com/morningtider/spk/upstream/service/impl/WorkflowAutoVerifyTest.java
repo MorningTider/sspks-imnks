@@ -34,6 +34,7 @@ import com.morningtider.spk.upstream.service.WorkflowVerificationService;
 import com.morningtider.spk.upstream.service.WorkflowVerificationService.Started;
 import jakarta.annotation.Resource;
 import java.util.List;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -96,6 +97,81 @@ class WorkflowAutoVerifyTest {
 
     @Resource
     private UpstreamWorkflowMapper workflowRows;
+
+    @MockitoBean
+    private GithubUpstreamVersionService versions;
+
+    @Resource
+    private WorkflowSnapshots snapshots;
+
+    @Test
+    void manualVerificationFreezesOnlyTheBuildAndCheck() throws Exception {
+        when(git.defaultBranch(ADDRESS, null)).thenReturn(HEAD);
+        when(versions.preview(ADDRESS, "BRANCH", "trunk", "")).thenReturn(HEAD);
+        String project = verification.create(ADDRESS, "admin").projectId();
+        UpstreamWorkflowDo row = workflowRows.selectById(project);
+        String recipe = snapshots
+            .readSteps(row.getStepsJson())
+            .getLast()
+            .value();
+        row.setStepsJson(snapshots.write(List.of(new Step(Kind.RESOURCE, "GIT"),
+                    new Step(Kind.BUILD_SPK, recipe),
+                    new Step(Kind.VERIFY_SPK, "7.0-40000"),
+                    new Step(Kind.APPROVAL, "auto"),
+                    new Step(Kind.PUBLISH, "stable"))));
+        workflowRows.updateById(row);
+        UUID key = UUID.randomUUID();
+        String url =
+            "/api/admin/upstream/projects/{id}/workflow/runs/verify-only";
+        mvc.perform(post(url, project)
+                .param("revision", row.getRevision())
+                .param("requestId", key.toString())
+                .with(user("admin").roles("ADMIN"))
+                .with(csrf()))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.state").value("QUEUED"));
+        Run run = workflows.startVerification(project, row.getRevision(), key);
+        assertEquals(snapshots.runId(project,
+                "verify-only:" + row.getRevision() + ":" + key),
+            run.id());
+        assertEquals(List.of(Kind.RESOURCE, Kind.BUILD_SPK, Kind.VERIFY_SPK),
+            snapshots
+                .readSteps(sql.queryForObject("SELECT steps_json FROM upstream_workflow_runs WHERE id=?",
+                        String.class,
+                        run.id()))
+                .stream()
+                .map(Step::kind)
+                .toList());
+        assertEquals(row, workflowRows.selectById(project));
+        assertThrows(UpstreamException.class, () ->
+            workflows.startVerification(project, "stale", UUID.randomUUID()));
+    }
+
+    @Test
+    void separateAssemblyIsSupportedButSideEffectsAndMissingChecksAreRejected() {
+        String graph = """
+        [
+          {"id":"build","kind":"BUILD_APPLICATION","value":"recipe","after":[]},
+          {"id":"alert","kind":"GATE","after":["build"]},
+          {"id":"pack","kind":"PACKAGE_SPK","value":"assembly","after":["build"],
+           "values":{"inputs":[{"name":"application","type":"ARCHIVE","binding":{"stepId":"build","output":"archive"}}]}},
+          {"id":"check","kind":"VERIFY_SPK","value":"7.1-42000","after":["pack"]}
+        ]
+        """;
+        List<Step> steps = snapshots.readSteps(graph);
+        Step check = new Step(Kind.VERIFY_SPK, "7.1-42000");
+        assertEquals(List.of("build", "pack", "check"),
+            WorkflowLaunch.verificationSteps(steps)
+                .stream()
+                .map(Step::id)
+                .toList());
+        assertThrows(UpstreamException.class, () ->
+            WorkflowLaunch.verificationSteps(steps.subList(0, 3)));
+        assertThrows(UpstreamException.class, () ->
+            WorkflowLaunch.verificationSteps(snapshots.readSteps(graph.replace("[\"pack\"]", "[\"pack\",\"alert\"]"))));
+        assertThrows(UpstreamException.class, () ->
+            WorkflowLaunch.verificationSteps(List.of(new Step(Kind.USE_SPK, "existing"), check)));
+    }
 
     @Test
     void repeatedRunsKeepAnApprovedRevisionOutsideRecentHistory() {

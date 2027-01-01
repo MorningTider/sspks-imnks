@@ -1,14 +1,17 @@
 """Private profile interpreter for the disposable, network-isolated migration container."""
 from contextlib import contextmanager
+import hashlib
 import http.client
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import time
 
 
@@ -194,6 +197,72 @@ def private(path, directory=False):
     require(info.st_uid == os.geteuid() and not info.st_mode & 0o077, "backup-permissions")
 
 
+def state_archive(output):
+    """Archive only regular state entries. A canonical stream also proves the restored tree."""
+    private(STATE, directory=True)
+    with tarfile.open(mode="w|", fileobj=output) as archive:
+        for path in sorted(STATE.rglob("*")):
+            info = path.lstat()
+            require(info.st_uid == os.geteuid() and not info.st_mode & 0o7000, "backup-file")
+            member = tarfile.TarInfo(path.relative_to(STATE).as_posix())
+            member.mode = stat.S_IMODE(info.st_mode)
+            member.mtime = int(info.st_mtime)
+            if stat.S_ISDIR(info.st_mode):
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+            else:
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "backup-file")
+                with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+                    require(os.path.samestat(info, os.fstat(stream.fileno())), "backup-file")
+                    member.size = info.st_size
+                    archive.addfile(member, stream)
+
+
+def restore_state(source):
+    """Read the private snapshot only in a fresh application tmpfs, never on the host."""
+    STATE.mkdir(mode=0o700)
+    directories = []
+    with tarfile.open(mode="r|", fileobj=source) as archive:
+        for member in archive:
+            require(member.name and all(p not in ("", ".", "..") for p in member.name.split("/"))
+                    and 0 <= member.mode <= 0o777, "backup-contents")
+            path = STATE / member.name
+            if member.isdir():
+                path.mkdir(mode=0o700)
+                directories.append((path, member))
+                continue
+            require(member.type == tarfile.REGTYPE and member.size >= 0, "backup-file")
+            with archive.extractfile(member) as src, path.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            require(path.stat().st_size == member.size, "backup-contents")
+            path.chmod(member.mode)
+            os.utime(path, (member.mtime, member.mtime))
+    for path, member in reversed(directories):
+        path.chmod(member.mode)
+        os.utime(path, (member.mtime, member.mtime))
+    private(STATE / "sample.json")
+
+
+class StateDigest:
+    def __init__(self):
+        self.digest = hashlib.sha256()
+
+    def write(self, block):
+        self.digest.update(block)
+        return len(block)
+
+
+def state_action(action):
+    if action == "snapshot":
+        state_archive(sys.stdout.buffer)
+        return
+    if action == "restore":
+        restore_state(sys.stdin.buffer)
+    digest = StateDigest()
+    state_archive(digest)
+    print(digest.digest.hexdigest())
+
+
 def check_backup(files, previous):
     private(STATE / GUARD)
     guard = json.loads((STATE / GUARD).read_bytes())
@@ -325,6 +394,10 @@ if __name__ == "__main__":
         require(os.geteuid() != 0 and Path("/.dockerenv").exists() and live == {"lo"}, "not-isolated")
         os.umask(0o077)
         action, source = sys.argv[1:]
+        if action in ("snapshot", "restore"):
+            require(source == "target", "arguments")
+            state_action(action)
+            raise SystemExit(0)
         config = json.load(sys.stdin)
         configure(config["profile"], config["package"])
         require(source in ("previous", "target"), "arguments")

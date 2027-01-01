@@ -24,6 +24,7 @@ import com.morningtider.spk.upstream.service.UpstreamWorkflowService;
 import jakarta.annotation.Resource;
 import java.io.InputStream;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -189,6 +190,13 @@ public class UpstreamWorkflowServiceImpl implements UpstreamWorkflowService {
     @Override
     public Run start(String projectId) {
         return flowLaunch.start(projectId);
+    }
+
+    @Override
+    public Run startVerification(String projectId,
+        String revision,
+        UUID requestId) {
+        return flowLaunch.startVerification(projectId, revision, requestId);
     }
 
     @Override

@@ -145,6 +145,7 @@ echo "$SPK_DATA_DIR/catalog.db"
                 {"unknown-example": {"verifier": "drizzle-postgres"}}, script)), patch.object(runner.store, "load_verifier", return_value=gate), \
                 patch.object(runner, "delivery_evidence", return_value=False), \
                 patch.object(runner.store, "exercise_delivery") as exercise:
+            exercise.return_value = True
             for fail in (True, False):
                 with tempfile.TemporaryDirectory() as directory:
                     exercise.side_effect = gate.Refused(
@@ -157,6 +158,14 @@ echo "$SPK_DATA_DIR/catalog.db"
                         self.assertIn("protection-capture", result["diagnostics"][-1])
                     else:
                         self.assertIn("restart", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
+                        self.assertIn("backup", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
+            for problem in (None, gate.BackupRefused("no restore")):
+                with tempfile.TemporaryDirectory() as directory:
+                    exercise.side_effect = problem
+                    exercise.return_value = None
+                    result = runner.inspect(self.artifact, self.digest, {}, Path(directory))
+                    self.assertEqual("FAILED", result["status"])
+                    self.assertEqual("FAILED", {c["id"]: c["status"] for c in result["checks"]}["backup"])
             with tempfile.TemporaryDirectory() as directory:
                 exercise.side_effect = gate.RestartRefused("missing application start evidence")
                 result = runner.inspect(self.artifact, self.digest, {}, Path(directory))
@@ -180,6 +189,7 @@ echo "$SPK_DATA_DIR/catalog.db"
             runner.store.exercise_delivery(tool, target, target, "2-1", None, Path(directory), False)
         tool.run_pair.assert_called_once()
         self.assertIs(tool.run_pair.call_args.kwargs["restart"], True)
+        self.assertIs(tool.run_pair.call_args.kwargs["restore"], True)
         (target / "scripts/preupgrade").write_text("changed")
         with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "脚本"):
             runner.store.exercise_delivery(tool, target, target, "2-1", None, Path(directory), False)
