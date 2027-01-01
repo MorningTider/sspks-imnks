@@ -85,6 +85,48 @@ class VerificationToolTest {
     }
 
     @Test
+    void separateToolsCanOnlyRunWhenConfiguredForAReissue() throws IOException {
+        Files.writeString(script,
+            WRITER +
+                """
+                assert os.environ['PATH'].split(os.pathsep)[0] == str(Path(__file__).parent)
+                assert os.environ['DOCKER_HOST'] == 'unix:///test/docker.sock'
+                """);
+        ReflectionTestUtils.setField(upgrade,
+            "toolsDirectory",
+            root.resolve("external-only"));
+        assertTrue(upgrade.externalOnly());
+        assertThrows(VerificationException.class, () ->
+            upgrade.run(mapper.createObjectNode(), verified, false, true));
+        ReflectionTestUtils.setField(upgrade, "reissueTools", root.toString());
+        ReflectionTestUtils.setField(upgrade,
+            "reissueDockerBin",
+            root.toString());
+        ReflectionTestUtils.setField(upgrade, "reissuePython", "python3");
+        ReflectionTestUtils.setField(upgrade,
+            "reissueDockerHost",
+            "tcp://invalid:123");
+        assertThrows(VerificationException.class, () ->
+            upgrade.run(mapper.createObjectNode(), verified, false, true));
+        ReflectionTestUtils.setField(upgrade,
+            "reissueDockerHost",
+            "unix:///test/docker.sock");
+        ReflectionTestUtils.setField(upgrade, "python", "disabled");
+        assertThrows(VerificationException.class, () ->
+            upgrade.run(mapper.createObjectNode(), verified, false));
+        assertEquals("PASSED",
+            upgrade
+                .run(mapper.createObjectNode().put("mode", "REQUIRED"),
+                    verified,
+                    false,
+                    true)
+                .report()
+                .status());
+        assertTrue(upgrade.externalOnly());
+        assertCleaned();
+    }
+
+    @Test
     void passesOnlyVerifiedArgumentsAndPrivateWorkspace() throws IOException {
         Files.writeString(script,
             WRITER +

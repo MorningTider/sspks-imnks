@@ -12,6 +12,7 @@ import type { ContainerInsight } from "../utils/containerRecipes";
 import PlatformDateTime from "./PlatformDateTime.vue";
 import { confirmAdmin } from "../utils/adminConfirmation";
 import { formatDateTime } from "../utils/dateTime";
+import { upstreamVersionChanges } from "../utils/upstreamChanges";
 import { computed, onMounted, ref, watch } from "vue";
 import { request } from "../api/request";
 import {
@@ -364,6 +365,7 @@ const failures = ref<CheckFailure[]>([]);
 const failureHistoryError = ref("");
 
 const changeLabels: Record<string, string> = {
+    ...upstreamVersionChanges,
     FIRST_SEEN: "首次发现",
     UNCHANGED: "提交未变",
     REFERENCE_CHANGED: "来源或引用已变",

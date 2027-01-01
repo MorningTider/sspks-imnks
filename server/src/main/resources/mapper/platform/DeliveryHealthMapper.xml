@@ -110,6 +110,44 @@
     <select id="pools" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Pool">
         SELECT pool name,last_seen lastSeen,mode,cast(NULL AS TEXT) revision,cast(NULL AS TEXT) manifest FROM spk_worker_pools ORDER BY pool
     </select>
+    <select id="versions" resultType="com.morningtider.spk.platform.entity.DeliveryVersionDo">
+        WITH reissues AS (
+            SELECT r.project_id,r.state,
+                row_number() OVER(PARTITION BY r.project_id ORDER BY r.created_at DESC,r.rowid DESC) rn
+            FROM upstream_release_status s
+            JOIN upstream_release_runs b ON b.project_id=s.project_id AND b.generation=s.generation
+                AND b.identity_key=s.identity_key AND b.is_reissue=1
+            JOIN upstream_workflow_runs r ON r.id=b.run_id AND r.project_id=b.project_id
+            WHERE s.is_reissue=1 AND s.status='REISSUED'
+                AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id=r.id)
+        )
+        SELECT p.id project,p.name,s.current_ref currentRef,s.highest_ref highestRef,s.status,s.reason,
+            s.checked_at checkedAt,h.project_id IS NOT NULL held,r.state runState
+        FROM upstream_projects p
+        LEFT JOIN upstream_release_status s ON s.project_id=p.id
+        LEFT JOIN upstream_candidate_holds h ON h.project_id=p.id
+        LEFT JOIN reissues r ON r.project_id=p.id AND r.rn=1
+        WHERE p.source IN ('RELEASE','LATEST_TAG','TAG')
+        ORDER BY p.name,p.id
+    </select>
+    <select id="publications" resultType="com.morningtider.spk.platform.entity.DeliveryVersionDo$Publication">
+        WITH outputs AS (
+            SELECT run_id,artifact_id,sha256 FROM upstream_publication_receipts
+            UNION ALL
+            SELECT r.id,r.artifact_id,NULL FROM upstream_workflow_runs r
+            WHERE r.artifact_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM upstream_publication_receipts t WHERE t.run_id=r.id AND t.artifact_id=r.artifact_id
+            )
+        )
+        SELECT r.project_id project,a.version
+        FROM outputs o
+        JOIN spk_artifacts a ON a.id=o.artifact_id AND a.state='PUBLISHED'
+            AND (o.sha256 IS NULL OR a.sha256=o.sha256 COLLATE NOCASE)
+        JOIN upstream_workflow_runs r ON r.id=o.run_id
+        JOIN upstream_projects p ON p.id=r.project_id AND p.source IN ('RELEASE','LATEST_TAG','TAG')
+        WHERE json_valid(r.candidate_json) AND json_extract(r.candidate_json,'$.repository')=p.repository
+        GROUP BY r.project_id,a.version ORDER BY max(a.created_at) DESC,a.version
+    </select>
     <select id="holds" resultType="com.morningtider.spk.platform.dto.DeliveryHealth$Hold">
         SELECT h.project_id project,p.name,h.token,h.reason,h.previous_ref previousRef,h.previous_sha previousSha,
             h.current_ref currentRef,h.current_sha currentSha,h.observed_at observedAt

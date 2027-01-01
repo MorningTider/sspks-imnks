@@ -13,6 +13,8 @@ import {
 } from "../utils/adminConfirmation";
 import { formatDateTime as date } from "../utils/dateTime";
 import { frontendRevision, frontendSource } from "../utils/revision";
+import { upstreamVersionChanges } from "../utils/upstreamChanges";
+import DeliveryVersions from "./DeliveryVersions.vue";
 
 const data = ref<DeliveryHealth>();
 const busy = ref(false);
@@ -36,6 +38,7 @@ const states: Record<string, string> = {
     SKIPPED: "未触发",
     RETRYING: "等待补查",
     PUBLISHED: "已发布",
+    WITHDRAWN: "套件已撤回",
     SUCCEEDED: "成功",
     RUNNING: "执行中",
     PENDING: "等待中",
@@ -51,6 +54,10 @@ const states: Record<string, string> = {
 function label(value?: string) {
     return value ? (states[value] ?? value) : "暂无记录";
 }
+const holdReasons: Record<string, string> = {
+    ...upstreamVersionChanges,
+    COMMIT_CHANGED: "同一引用指向新提交，请核对是否发生标签移动或分支改写",
+};
 function revision(value?: string) {
     return value?.slice(0, 10) || "未上报";
 }
@@ -130,7 +137,9 @@ defineExpose({ refresh });
             <div class="hold" v-for="h in data.holds" :key="h.token">
                 <strong
                     >{{ h.name }} ·
-                    {{ label(h.reason) }}，已暂停新任务和发布</strong
+                    {{
+                        holdReasons[h.reason] ?? label(h.reason)
+                    }}，已暂停新任务和发布</strong
                 >
                 <p>
                     变更前 {{ h.previousRef }} <code>{{ h.previousSha }}</code>
@@ -169,6 +178,7 @@ defineExpose({ refresh });
                     <a href="?section=schedules#admin">核对来源和入口后补查</a>
                 </p>
             </details>
+            <DeliveryVersions v-if="data.versions" :versions="data.versions" />
             <p class="hint">
                 每轮检查只计一次，补查合并到原记录。运行包含手动任务，发布数按当前已发布的制品去重。
             </p>

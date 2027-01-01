@@ -11,7 +11,20 @@ public record DeliveryHealth(long since,
     List<Pool> pools,
     List<Hold> holds,
     List<Incident> incidents,
-    List<Alert> alerts) {
+    List<Alert> alerts,
+    List<Version> versions) {
+    /**
+     * 当前上游版本、历史最高引用与已发布套件版本各自独立，缺少证据时保留空值。
+     */
+    public record Version(String project,
+        String name,
+        String currentRef,
+        String highestRef,
+        String publishedVersion,
+        String status,
+        String reason,
+        Long checkedAt) {}
+
     /** 调度检查和运行分别计数，避免跳过或补试被误解为构建失败。 */
     public record Project(String id,
         String name,

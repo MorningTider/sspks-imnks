@@ -1,7 +1,10 @@
 package com.morningtider.spk.platform.service.impl;
 
+import com.morningtider.spk.artifact.support.SpkVersion;
 import com.morningtider.spk.platform.dto.DeliveryHealth;
 import com.morningtider.spk.platform.dto.DeliveryHealth.Pool;
+import com.morningtider.spk.platform.dto.DeliveryHealth.Version;
+import com.morningtider.spk.platform.entity.DeliveryVersionDo;
 import com.morningtider.spk.platform.mapper.DeliveryHealthMapper;
 import com.morningtider.spk.platform.service.DeliveryHealthService;
 import com.morningtider.spk.platform.service.PlatformEventService;
@@ -17,7 +20,9 @@ import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.boot.system.ApplicationHome;
@@ -100,7 +105,55 @@ public class DeliveryHealthServiceImpl implements DeliveryHealthService {
             mapper.pools().stream().map(this::versioned).toList(),
             mapper.holds(),
             mapper.incidents(since, cutoff),
-            mapper.alerts(since, cutoff));
+            mapper.alerts(since, cutoff),
+            versions());
+    }
+
+    private List<Version> versions() {
+        List<DeliveryVersionDo> rows = mapper.versions();
+        if (rows.isEmpty()) return List.of();
+        Map<String, String> published = new HashMap<>();
+        for (DeliveryVersionDo.Publication item : mapper.publications()) {
+            published.merge(item.project(), item.version(), (left, right) ->
+                SpkVersion.newestFirst(left, right) <= 0 ? left : right);
+        }
+        return rows
+            .stream()
+            .map(row -> version(row, published.get(row.project())))
+            .toList();
+    }
+
+    private Version version(DeliveryVersionDo row, String published) {
+        String status = row.status();
+        String reason = row.reason();
+        if (row.held()) {
+            status = "REVIEW";
+            reason = "上游变更待复核，已暂停新任务和发布。";
+        } else if (status == null) {
+            status = "UNKNOWN";
+            reason = "暂无上游版本检查记录。";
+        } else if (row.runState() != null) {
+            status = switch (row.runState()) {
+                case "FAILED" -> "FAILED";
+                case "SUCCEEDED" -> "REISSUED";
+                default -> "VERIFYING";
+            };
+            reason = switch (row.runState()) {
+                case "FAILED" -> "同名版本的重发验证失败，请检查流水线运行记录。";
+                case "SUCCEEDED" -> "同名版本的重发流水线已完成。";
+                case "QUEUED" -> "同名版本的重发任务已排队。";
+                case "WAITING" -> "同名版本的重发任务正在等待后续步骤。";
+                default -> "正在验证同名版本的新内容。";
+            };
+        }
+        return new Version(row.project(),
+            row.name(),
+            row.currentRef(),
+            row.highestRef(),
+            published,
+            status,
+            reason,
+            row.checkedAt());
     }
 
     @Override

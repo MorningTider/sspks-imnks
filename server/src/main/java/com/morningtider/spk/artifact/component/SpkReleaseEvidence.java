@@ -85,6 +85,40 @@ public class SpkReleaseEvidence {
         }
     }
 
+    /**
+     * 同名重发只使用本次运行可用的真实验收报告。额外的选测项缺测不覆盖已通过的运行检查。
+     *
+     * @param artifact 本次拟发布的制品
+     * @param runId 发起发布的流水线运行
+     * @return 报告是否匹配制品且完成全部运行检查
+     */
+    public boolean runtimePassed(SpkArtifactDto artifact, String runId) {
+        if (runId == null || runId.isBlank()) return false;
+        VerificationReportDo row = reports.releaseReport(runId,
+            artifact.getId());
+        if (row == null ||
+            !("PASSED".equals(row.getStatus()) ||
+                "UNCOVERED".equals(row.getStatus()))) return false;
+        Findings report = report(artifact, runId, row);
+        return report != null && runtimePassed(report, passedChecks(report));
+    }
+
+    private Set<String> passedChecks(Findings report) {
+        Set<String> passed = new HashSet<>();
+        if (report != null) {
+            for (Check check : report.checks()) {
+                if ("PASSED".equals(check.status())) passed.add(check.id());
+            }
+        }
+        return passed;
+    }
+
+    private boolean runtimePassed(Findings report, Set<String> passed) {
+        return (("CROSS".equals(report.scope()) ||
+                "REPLAY".equals(report.scope())) &&
+            passed.containsAll(List.of("archive", "process", "upgrade", "restart")));
+    }
+
     private ReleaseRule rule(SpkArtifactDto artifact) {
         return policies
             .current()
@@ -107,12 +141,7 @@ public class SpkReleaseEvidence {
         VerificationReportDo row =
             run == null ? null : reports.releaseReport(run, artifact.getId());
         Findings report = report(artifact, run, row);
-        Set<String> passed = new HashSet<>();
-        if (report != null) {
-            for (Check check : report.checks()) {
-                if ("PASSED".equals(check.status())) passed.add(check.id());
-            }
-        }
+        Set<String> passed = passedChecks(report);
         String baseline = artifacts
             .activeVariants(artifact.getPackageId())
             .stream()
@@ -131,9 +160,7 @@ public class SpkReleaseEvidence {
         if (rule != null) {
             if (report == null) missing.add("report");
             else {
-                if (!passed.containsAll(List.of("archive", "process", "upgrade", "restart")) ||
-                    !("CROSS".equals(report.scope()) ||
-                        "REPLAY".equals(report.scope()))) missing.add("runtime");
+                if (!runtimePassed(report, passed)) missing.add("runtime");
                 if ("FIRST_OR_CROSS".equals(rule.mode()) &&
                     baseline == null &&
                     artifacts

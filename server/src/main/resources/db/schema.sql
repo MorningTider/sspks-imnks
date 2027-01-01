@@ -3496,3 +3496,67 @@ INSERT OR IGNORE INTO spk_schema_comments(table_name,column_name,description) VA
 ('upstream_workflow_discovery','lease_until','执行者租约到期毫秒时间'),
 ('upstream_workflow_discovery','commit_sha','识别成功的固定提交'),
 ('upstream_workflow_discovery','message','识别失败摘要');
+
+CREATE TABLE IF NOT EXISTS upstream_release_status (
+    project_id TEXT PRIMARY KEY REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    current_ref TEXT,
+    highest_ref TEXT,
+    identity_key TEXT,
+    highest_key TEXT,
+    generation TEXT NOT NULL,
+    is_reissue INTEGER NOT NULL CHECK (is_reissue IN (0,1)),
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    checked_at INTEGER
+);
+INSERT OR REPLACE INTO spk_schema_comments (table_name,column_name,description) VALUES
+('upstream_release_status','','项目上游最高版本及当前观测'),
+('upstream_release_status','project_id','项目标识'),
+('upstream_release_status','current_ref','当前上游标签'),
+('upstream_release_status','highest_ref','跟踪期间最高标签'),
+('upstream_release_status','identity_key','当前提交与附件的组合摘要'),
+('upstream_release_status','highest_key','最高标签最近一次有效内容的摘要'),
+('upstream_release_status','generation','内容变化批次'),
+('upstream_release_status','is_reissue','本批次是否同名重发'),
+('upstream_release_status','status','跟踪状态'),
+('upstream_release_status','reason','状态说明'),
+('upstream_release_status','checked_at','最近一次有效检查时间，毫秒');
+CREATE TABLE IF NOT EXISTS upstream_release_runs (
+    run_id TEXT PRIMARY KEY REFERENCES upstream_workflow_runs(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    is_reissue INTEGER NOT NULL CHECK (is_reissue IN (0,1)),
+    identity_key TEXT NOT NULL,
+    generation TEXT NOT NULL
+);
+INSERT OR REPLACE INTO spk_schema_comments (table_name,column_name,description) VALUES
+('upstream_release_runs','','发行内容与流水线运行的固定关联'),
+('upstream_release_runs','run_id','根运行标识'),
+('upstream_release_runs','project_id','项目标识'),
+('upstream_release_runs','is_reissue','同名重发标记'),
+('upstream_release_runs','identity_key','本次运行绑定的提交与附件摘要'),
+('upstream_release_runs','generation','入队时的内容批次');
+CREATE INDEX IF NOT EXISTS idx_upstream_release_generation ON upstream_release_runs(project_id,generation);
+
+-- 重发批次独立预约。删除运行历史仍保留修订序号，删除项目时与原有预留表一起回收。
+CREATE TABLE IF NOT EXISTS spk_reissue_versions (
+    package_id TEXT NOT NULL,
+    base TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    project_id TEXT NOT NULL REFERENCES upstream_projects(id) ON DELETE CASCADE,
+    workflow_revision TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    tag_revision INTEGER NOT NULL CHECK (tag_revision BETWEEN 0 AND 999999999),
+    release_run_id TEXT NOT NULL,
+    PRIMARY KEY (package_id, base, revision),
+    UNIQUE (project_id, workflow_revision, commit_sha, package_id, base, tag_revision, release_run_id)
+);
+INSERT OR IGNORE INTO spk_schema_comments (table_name,column_name,description) VALUES
+('spk_reissue_versions','','同名标签或发行附件改变后的 SPK 修订预约'),
+('spk_reissue_versions','package_id','套件标识'),
+('spk_reissue_versions','base','套件基础版本'),
+('spk_reissue_versions','revision','实际分配的套件修订号'),
+('spk_reissue_versions','project_id','所属上游项目'),
+('spk_reissue_versions','workflow_revision','冻结的流水线修订'),
+('spk_reissue_versions','commit_sha','本次固定的源码提交'),
+('spk_reissue_versions','tag_revision','上游标签中的数字修订号，普通标签取零'),
+('spk_reissue_versions','release_run_id','本次重发的根运行标识');

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.morningtider.spk.upstream.mapper.ReleaseTrackingMapper">
+    <select id="find" resultType="com.morningtider.spk.upstream.entity.ReleaseStatusDo">
+        SELECT project_id projectId,current_ref currentRef,highest_ref highestRef,identity_key identityKey,highest_key highestKey,
+               generation,is_reissue reissue,status,reason,checked_at checkedAt
+        FROM upstream_release_status WHERE project_id=#{project}
+    </select>
+    <delete id="clear">DELETE FROM upstream_release_status WHERE project_id=#{project}</delete>
+    <select id="missing" resultType="string">
+        SELECT id FROM upstream_projects WHERE source IN ('RELEASE','LATEST_TAG','TAG')
+        AND NOT EXISTS (SELECT 1 FROM upstream_release_status WHERE project_id=upstream_projects.id)
+    </select>
+    <select id="successful" resultType="string">
+        SELECT json_extract(candidate_json,'$.candidate') FROM upstream_workflow_runs
+        WHERE project_id=#{project} AND state='SUCCEEDED' AND json_valid(candidate_json)
+        AND json_extract(candidate_json,'$.repository')=#{repository}
+        AND json_extract(candidate_json,'$.parentRunId') IS NULL
+        AND json_extract(candidate_json,'$.candidate.source') IN ('RELEASE','TAG','LATEST_TAG')
+        AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id=upstream_workflow_runs.id)
+        ORDER BY created_at,rowid
+    </select>
+    <insert id="save">
+        INSERT INTO upstream_release_status(project_id,current_ref,highest_ref,identity_key,highest_key,generation,is_reissue,status,reason,checked_at)
+        VALUES (#{projectId},#{currentRef},#{highestRef},#{identityKey},#{highestKey},#{generation},#{reissue},#{status},#{reason},#{checkedAt})
+        ON CONFLICT(project_id) DO UPDATE SET current_ref=excluded.current_ref,highest_ref=excluded.highest_ref,
+        identity_key=excluded.identity_key,highest_key=excluded.highest_key,generation=excluded.generation,
+        is_reissue=excluded.is_reissue,status=excluded.status,reason=excluded.reason,checked_at=excluded.checked_at
+    </insert>
+    <insert id="bind">
+        INSERT INTO upstream_release_runs(run_id,project_id,is_reissue,identity_key,generation)
+        VALUES (#{run},#{s.projectId},#{s.reissue},#{s.identityKey},#{s.generation})
+    </insert>
+    <select id="matched" resultType="string">
+        SELECT r.id FROM upstream_release_runs b JOIN upstream_workflow_runs r ON r.id=b.run_id
+        WHERE b.project_id=#{s.projectId} AND b.generation=#{s.generation} AND b.identity_key=#{s.identityKey}
+        AND r.state IN ('QUEUED','RUNNING','WAITING','SUCCEEDED')
+        AND json_extract(r.candidate_json,'$.entry.id') IS #{entry}
+        <if test="resources != null">AND json_extract(r.candidate_json,'$.entry.resourceInputs')=json(#{resources})</if>
+        AND NOT EXISTS (SELECT 1 FROM upstream_workflow_cancellations c WHERE c.run_id=r.id)
+        ORDER BY r.created_at DESC LIMIT 1
+    </select>
+    <sql id="root">
+        WITH RECURSIVE relatives(id,parent) AS (
+            SELECT id,json_extract(candidate_json,'$.parentRunId') FROM upstream_workflow_runs WHERE id=#{run}
+            UNION SELECT r.id,json_extract(r.candidate_json,'$.parentRunId') FROM relatives x JOIN upstream_workflow_runs r ON r.id=x.parent
+        )
+    </sql>
+    <select id="reissued" resultType="boolean">
+        <include refid="root"/>
+        SELECT EXISTS (SELECT 1 FROM upstream_release_runs WHERE run_id IN (SELECT id FROM relatives) AND is_reissue=1)
+    </select>
+    <select id="stale" resultType="boolean">
+        <include refid="root"/>
+        SELECT EXISTS (SELECT 1 FROM relatives x JOIN upstream_workflow_runs r ON x.id=r.id
+          JOIN upstream_release_status s ON s.project_id=r.project_id
+          LEFT JOIN upstream_release_runs b ON b.run_id=r.id
+          WHERE x.parent IS NULL AND (
+              s.status='WITHDRAWN'
+              OR (b.run_id IS NOT NULL AND (b.generation!=s.generation OR b.identity_key IS NOT s.identity_key))
+              OR (b.run_id IS NULL AND (s.is_reissue=1 OR (s.current_ref IS NOT NULL
+                  AND json_extract(r.candidate_json,'$.candidate.ref') IS NOT s.current_ref)))
+          ))
+    </select>
+</mapper>

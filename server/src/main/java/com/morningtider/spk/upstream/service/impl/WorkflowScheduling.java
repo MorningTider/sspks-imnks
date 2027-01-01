@@ -494,6 +494,14 @@ class WorkflowScheduling {
                 null);
             return;
         }
+        if (flowQueueing.withdrawn(projectId)) {
+            scheduleChecks.finish(id,
+                "SKIPPED",
+                "上游已回退或暂无可用版本，保留原发布并等待后续检查。",
+                ref,
+                null);
+            return;
+        }
         if (check.candidate().commitSha() == null) {
             scheduleChecks.finish(id,
                 "SKIPPED",

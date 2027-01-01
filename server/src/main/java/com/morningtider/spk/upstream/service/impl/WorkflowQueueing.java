@@ -9,10 +9,12 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Kind;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Step;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ValueInput;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowEntryDto;
+import com.morningtider.spk.upstream.entity.ReleaseStatusDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowDo;
 import com.morningtider.spk.upstream.entity.UpstreamWorkflowRunDo;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.ReleaseTrackingMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.service.UpstreamResourceService;
@@ -39,6 +41,14 @@ class WorkflowQueueing {
 
     @Resource
     private DeliveryHealthMapper delivery;
+
+    @Resource
+    private ReleaseTrackingMapper tracking;
+
+    boolean withdrawn(String project) {
+        ReleaseStatusDo state = tracking.find(project);
+        return state != null && "WITHDRAWN".equals(state.status());
+    }
 
     @Resource
     private UpstreamWorkflowMapper workflows;
@@ -154,6 +164,26 @@ class WorkflowQueueing {
             UpstreamWorkflowRunDo prior = runs.selectById(executionId);
             if (prior != null) return new EnqueuedRun(prior, false, false);
         }
+        ReleaseStatusDo state = ReleaseTracking.tracks(candidate.source())
+            ? tracking.find(workflow.getProjectId())
+            : null;
+        if (state != null && state.checkedAt() == null) state = null;
+        if (state != null &&
+            (candidate.commitSha() == null ||
+                !ReleaseTracking.identity(candidate).equals(state.identityKey()) ||
+                "WITHDRAWN".equals(state.status()))) {
+            throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANDIDATE_HELD);
+        }
+        boolean reissue = state != null && state.reissue();
+        boolean rebuild = false;
+        if (reissue) {
+            List<Step> steps = flowSnapshots.readSteps(workflow.getStepsJson());
+            Set<String> reachable = reachable(steps, entry);
+            rebuild = ReleaseTracking.verifiedBuild(steps
+                    .stream()
+                    .filter(step -> reachable.contains(step.id()))
+                    .toList());
+        }
         Inputs inputs = resolveInputs(workflow, entry);
         String resourceInputs =
             inputs.parameters() == null
@@ -165,13 +195,17 @@ class WorkflowQueueing {
             candidate.ref() != null) {
             boolean tag = List.of("RELEASE", "TAG", "LATEST_TAG").contains(candidate.source());
             if (!tag || workflows.tagOnly(workflow.getProjectId())) {
-                String previous = runs.existingVersionRun(workflow.getProjectId(),
-                    entry == null ? null : entry.id(),
-                    checked.repository(),
-                    candidate.ref(),
-                    tag ? null : candidate.commitSha(),
-                    candidate.source(),
-                    resourceInputs);
+                String previous = rebuild
+                    ? tracking.matched(state,
+                          entry == null ? null : entry.id(),
+                          resourceInputs)
+                    : runs.existingVersionRun(workflow.getProjectId(),
+                          entry == null ? null : entry.id(),
+                          checked.repository(),
+                          candidate.ref(),
+                          tag ? null : candidate.commitSha(),
+                          candidate.source(),
+                          resourceInputs);
                 if (previous != null) return new EnqueuedRun(runs.selectById(previous),
                     false,
                     tag);
@@ -184,6 +218,13 @@ class WorkflowQueueing {
             resourceInputs == null
                 ? candidateJson
                 : candidateJson + "\n" + resourceInputs;
+        if (rebuild) identity =
+            "reissue:" +
+            state.generation() +
+            "\n" +
+            state.identityKey() +
+            "\n" +
+            (resourceInputs == null ? "" : resourceInputs);
         String id =
             executionId == null
                 ? candidateRunId(workflow.getProjectId(),
@@ -196,12 +237,14 @@ class WorkflowQueueing {
             UpstreamWorkflowRunDo current = runs.selectById(id);
             if (current != null) return new EnqueuedRun(current, false, false);
             // 指定入口和纯脚本手动首跑使用事件 ID。补试后仍要识别该运行，避免另建重复批次。
-            String manual = runs.matchingManualRun(workflow.getProjectId(),
-                workflow.getRevision(),
-                entry == null ? null : entry.id(),
-                checked.repository(),
-                candidateJson,
-                resourceInputs);
+            String manual = rebuild
+                ? null
+                : runs.matchingManualRun(workflow.getProjectId(),
+                      workflow.getRevision(),
+                      entry == null ? null : entry.id(),
+                      checked.repository(),
+                      candidateJson,
+                      resourceInputs);
             if (manual != null) return new EnqueuedRun(runs.selectById(manual),
                 false,
                 false);
@@ -265,6 +308,7 @@ class WorkflowQueueing {
         run.setCreatedAt(now);
         run.setAvailableAt(now);
         int inserted = runs.enqueue(run);
+        if (inserted == 1 && state != null) tracking.bind(id, state);
         return new EnqueuedRun(runs.selectById(id), inserted == 1, false);
     }
 

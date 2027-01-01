@@ -53,12 +53,24 @@ interface Incident {
     approvals: number;
 }
 
+export interface ProjectVersion {
+    project: string;
+    name: string;
+    currentRef: string | null;
+    highestRef: string | null;
+    publishedVersion: string | null;
+    status: string;
+    reason: string;
+    checkedAt: number | null;
+}
+
 export interface DeliveryHealth {
     since: number;
     capturedAt: number;
     revision?: string;
     jarSha256?: string;
     projects: Project[];
+    versions?: ProjectVersion[];
     holds: Hold[];
     incidents: Incident[];
     alerts: {

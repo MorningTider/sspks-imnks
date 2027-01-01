@@ -44,6 +44,10 @@ public interface UpstreamWorkflowRunMapper
         @Param("artifact") String artifact,
         @Param("sha256") String sha256);
 
+    /** 查询本次重发的根运行，构建矩阵下的所有架构共用该标识。 */
+    String reissueRoot(@Param("run") String runId,
+        @Param("project") String projectId);
+
     /**
      * 查询同一项目、流程修订、提交和上游修订对应的套件修订号。
      *
@@ -52,6 +56,7 @@ public interface UpstreamWorkflowRunMapper
      * @param packageId 套件标识
      * @param base 基础版本
      * @param tagRevision 上游标签的修订号，分支和普通标签取零
+     * @param reissueRoot 重发根运行标识，常规构建为空
      * @return 已预约的套件修订号
      */
     // prettier-ignore
@@ -59,7 +64,8 @@ public interface UpstreamWorkflowRunMapper
             , @Param("commit") String commit
             , @Param("packageId") String packageId
             , @Param("base") String base
-            , @Param("tagRevision") long tagRevision);
+            , @Param("tagRevision") long tagRevision
+            , @Param("reissueRoot") String reissueRoot);
 
     /**
      * 在构建入队事务内按套件已有版本和预约记录分配下一个修订号。
@@ -69,6 +75,7 @@ public interface UpstreamWorkflowRunMapper
      * @param packageId 套件标识
      * @param base 基础版本
      * @param tagRevision 上游标签的修订号，分支和普通标签取零
+     * @param reissueRoot 重发根运行标识，常规构建为空
      * @param floor 本次允许分配的最低套件修订号
      */
     // prettier-ignore
@@ -77,6 +84,7 @@ public interface UpstreamWorkflowRunMapper
             , @Param("packageId") String packageId
             , @Param("base") String base
             , @Param("tagRevision") long tagRevision
+            , @Param("reissueRoot") String reissueRoot
             , @Param("floor") long floor);
 
     /**

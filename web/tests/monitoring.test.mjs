@@ -112,6 +112,74 @@ async function panel(path, props) {
     return { state, render };
 }
 
+test("交付健康按项目分别展示上游、历史最高和发布版本，兼容旧快照及缺测", async () => {
+    const { state, render } = await panel("components/DeliveryHealthPanel", {});
+    state.data.value = {
+        projects: [],
+        holds: [],
+        incidents: [],
+        alerts: [],
+        pools: [],
+    };
+    assert.doesNotMatch(await render(), /项目版本对照/);
+    state.data.value.versions = [];
+    assert.match(await render(), /暂无版本对照记录/);
+    const statuses = {
+        CURRENT: "已跟踪",
+        WITHDRAWN: "上游撤版",
+        RESTORED: "原版本已恢复",
+        REISSUED: "同名版本重新发布",
+        VERIFYING: "验证中",
+        REVIEW: "待复核",
+        FAILED: "验证失败",
+        UNKNOWN: "暂无结论",
+    };
+    state.data.value.versions = Object.keys(statuses).map((status, i) => ({
+        project: "project-" + i,
+        name: "示例 " + i,
+        status,
+        currentRef: i === 0 ? "v4.2.1" : null,
+        highestRef: i === 0 ? "v4.3.0" : null,
+        publishedVersion: i === 0 ? "4.1.9-125" : null,
+        checkedAt: i === 0 ? 0 : null,
+        reason: i === 5 ? "同名标签移动，等待复核" : "<核查>",
+    }));
+    const html = await render();
+    assert.match(html, /项目版本对照/);
+    assert.match(
+        html,
+        /示例 0.*1970-01-01 08:00:00.*v4\.2\.1.*v4\.3\.0.*4\.1\.9-125/s,
+    );
+    assert.match(html, /示例 1.*未检查.*上游撤版/s);
+    assert.match(html, /同名标签移动，等待复核/);
+    assert.match(html, /&lt;核查&gt;/);
+    for (const label of Object.values(statuses))
+        assert.ok(html.includes(label), label);
+    assert.doesNotMatch(html, /undefined|>null</);
+});
+
+test("上游撤版、恢复和重新发布与套件撤回事件分开显示", async () => {
+    const { state, render } = await panel("components/PlatformEventsPanel", {});
+    state.items.value = [
+        "WITHDRAWN",
+        "RESTORED",
+        "REISSUED",
+        "RECOVERED",
+        "WITHDRAWN",
+    ].map((outcome, id) => ({
+        id: String(id),
+        category: id === 4 ? "PACKAGE" : "UPSTREAM",
+        outcome,
+        subject: "项目 " + id,
+        occurredAt: 1000,
+        read: true,
+    }));
+    assert.match(
+        await render(),
+        /上游撤版.*原版本已恢复.*同名版本重新发布.*新版已恢复跟踪.*已撤回/s,
+    );
+});
+
 test("进程用量按身份独立展示，多核读数、零值、过期、旧版和已回收实例分别处理", async () => {
     const now = Date.now();
     const workers = ["alpha", "beta", "older"].map((name, index) => ({

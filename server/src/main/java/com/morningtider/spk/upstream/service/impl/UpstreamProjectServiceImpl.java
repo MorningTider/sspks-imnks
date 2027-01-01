@@ -59,6 +59,9 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
     private DeliveryHealthMapper delivery;
 
     @Resource
+    private ReleaseTracking tracking;
+
+    @Resource
     private PlatformWebhookService webhook;
 
     @Resource
@@ -354,6 +357,12 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     !deploymentPolicy.equals(Objects.requireNonNullElse(previousPolicy,
                             "NATIVE_PREFERRED"))))) {
             buildRevocation.pause(id);
+            // 仅部署偏好变化无需重置历史版本。
+            if (!previous.getRepository().equals(repository) ||
+                !previous.getSource().equals(source) ||
+                !previous.getRefName().equals(project.getRefName()) ||
+                includePrereleases != previousPrereleases ||
+                !assetSuffix.equals(previousSuffix)) tracking.reset(project);
         }
         return toDto(project);
     }
@@ -587,7 +596,7 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
         if ("UNCHANGED".equals(change) &&
             "RELEASE".equals(candidate.source()) &&
             previousAssets != null &&
-            !assetIdentity(readAssets(previousAssets)).equals(assetIdentity(currentAssets))) {
+            !ReleaseTracking.assetIdentity(readAssets(previousAssets)).equals(ReleaseTracking.assetIdentity(currentAssets))) {
             change = "RELEASE_ASSETS_CHANGED";
         }
         if ("COMMIT_CHANGED".equals(change) &&
@@ -621,12 +630,13 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                     !previous.getCommitSha().isEmpty()) ||
                 ("COMMIT_CHANGED".equals(change) &&
                     !"BRANCH".equals(candidate.source())));
+        boolean managed = tracking.observe(project, candidate);
         if (anomalous) {
             buildRevocation.pause(project.getId());
         }
         if (candidate.commitSha() != null &&
             !"UNCHANGED".equals(change) &&
-            (anomalous || delivery.held(project.getId()))) {
+            ((anomalous && !managed) || delivery.held(project.getId()))) {
             delivery.hold(new DeliveryHealth.Hold(project.getId(),
                     project.getName(),
                     UUID.randomUUID().toString(),
@@ -686,18 +696,6 @@ public class UpstreamProjectServiceImpl implements UpstreamProjectService {
                         Comparator.nullsFirst(Comparator.naturalOrder()))
                     .thenComparingLong(UpstreamAssetDto::size)
                     .thenComparing(UpstreamAssetDto::revision))
-            .toList();
-    }
-
-    private List<UpstreamAssetDto> assetIdentity(List<UpstreamAssetDto> assets) {
-        return assets
-            .stream()
-            .map(asset ->
-                new UpstreamAssetDto(asset.name(),
-                    asset.size(),
-                    asset.digest(),
-                    asset.downloadUrl(),
-                    asset.revision()))
             .toList();
     }
 

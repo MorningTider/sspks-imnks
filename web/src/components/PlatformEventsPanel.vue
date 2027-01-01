@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { formatDateTime } from "../utils/dateTime";
+import { upstreamVersionChanges } from "../utils/upstreamChanges";
 import { computed, onMounted, ref } from "vue";
 import WebhookStatusPanel from "./WebhookStatusPanel.vue";
 import {
@@ -54,6 +55,7 @@ const outcomes: Record<string, string> = {
     VERSION_DECREASED: "上游候选版本退回",
     RELEASE_ASSETS_CHANGED: "发行附件已变更",
     FIRST_SEEN: "发现首个候选",
+    CANDIDATE_REVIEWED: "已确认上游变更",
     FIRST: "首次发现",
     CHANGED: "目录已变化",
     COMMIT_CHANGED: "提交已变化",
@@ -87,6 +89,14 @@ const outcomes: Record<string, string> = {
     PURGING: "清理中",
     PURGED: "已清理",
 };
+const upstreamOutcomes: Record<string, string> = {
+    ...outcomes,
+    ...upstreamVersionChanges,
+};
+function outcomeLabel(item: PlatformEvent) {
+    const labels = item.category === "UPSTREAM" ? upstreamOutcomes : outcomes;
+    return labels[item.outcome] ?? item.outcome;
+}
 const errorMessages: Record<string, string> = {
     "0030003": "GitHub 请求限流",
     "0060012": "目录认证失败",
@@ -176,7 +186,7 @@ onMounted(refresh);
                         </td>
                         <td>{{ categories[item.category] }}</td>
                         <td>
-                            {{ outcomes[item.outcome] ?? item.outcome }}
+                            {{ outcomeLabel(item) }}
                             <small v-if="item.errorCode">{{
                                 errorMessages[item.errorCode] ?? item.errorCode
                             }}</small>

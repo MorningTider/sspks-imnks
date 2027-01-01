@@ -112,7 +112,8 @@ export const workGroups: MenuGroup[] = [
             {
                 id: "platform-monitor",
                 label: "平台服务器监控",
-                keywords: "CPU 内存 磁盘 交付健康 上游变更 版本复核 补查 修订",
+                keywords:
+                    "CPU 内存 磁盘 交付健康 上游变更 版本复核 项目版本对照 历史最高 撤版 重新发布 标签移动 补查 修订",
             },
             { id: "events", label: "平台事件" },
         ],

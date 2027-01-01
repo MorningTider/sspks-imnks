@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.service.PackageStore;
+import com.morningtider.spk.upstream.mapper.ReleaseTrackingMapper;
 import com.morningtider.spk.verification.dto.VerificationDto.Artifact;
 import com.morningtider.spk.verification.dto.VerificationDto.Findings;
 import com.morningtider.spk.verification.dto.VerificationDto.Overview;
@@ -46,6 +47,9 @@ public class VerificationServiceImpl implements VerificationService {
 
     @Resource
     private VerificationMapper records;
+
+    @Resource
+    private ReleaseTrackingMapper releases;
 
     @Resource
     private VerificationTemplateService templates;
@@ -225,7 +229,10 @@ public class VerificationServiceImpl implements VerificationService {
         Policy config,
         Supplier<Target> target) {
         try {
-            if (row.getRunId() != null &&
+            boolean reissue =
+                row.getRunId() != null && releases.reissued(row.getRunId());
+            if (!reissue &&
+                row.getRunId() != null &&
                 config.revision() == 0 &&
                 tool.externalOnly()) {
                 row.setStatus("UNCOVERED");
@@ -244,9 +251,11 @@ public class VerificationServiceImpl implements VerificationService {
                         saved.path("aiProvider").asText(),
                         preview);
                 }
+                if (reissue) plan.put("mode", "REQUIRED");
                 VerificationTool.Execution execution = tool.run(plan,
                     verified,
-                    false);
+                    false,
+                    reissue);
                 Findings findings = execution.report();
                 if (execution.binding() != null) {
                     records.pinBinding(row.getId(),

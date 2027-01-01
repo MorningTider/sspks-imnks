@@ -54,6 +54,19 @@ class VerificationTool {
     @Value("${platform.local-build.tools-directory}")
     private Path toolsDirectory;
 
+    // 独立 Worker 部署可以单独授权同名重发的隔离验收。路径仅来自部署配置。
+    @Value("${SPK_REISSUE_VERIFY_TOOLS:}")
+    private String reissueTools = "";
+
+    @Value("${SPK_REISSUE_VERIFY_PYTHON:}")
+    private String reissuePython = "";
+
+    @Value("${SPK_REISSUE_DOCKER_BIN:}")
+    private String reissueDockerBin = "";
+
+    @Value("${SPK_REISSUE_DOCKER_HOST:}")
+    private String reissueDockerHost = "";
+
     @Value("${platform.local-build.state-directory}")
     private Path stateDirectory;
 
@@ -104,12 +117,30 @@ class VerificationTool {
     }
 
     Execution run(JsonNode policy, Target target, boolean preview) {
-        if (!available()) throw new VerificationException(VerificationErrorCode.TOOL);
+        return run(policy, target, preview, false);
+    }
+
+    Execution run(JsonNode policy,
+        Target target,
+        boolean preview,
+        boolean reissue) {
+        boolean isolated = reissue && externalOnly() && !reissueTools.isBlank();
+        Path directory = isolated
+            ? Path.of(reissueTools)
+            : toolsDirectory.toAbsolutePath();
+        if (!directory.isAbsolute() ||
+            !Files.isRegularFile(directory.resolve("sspks_acceptance.py"),
+                LinkOption.NOFOLLOW_LINKS)) throw new VerificationException(VerificationErrorCode.TOOL);
         try {
             Path state = Files.createDirectories(stateDirectory.toAbsolutePath());
             Path work = Files.createTempDirectory(state, "verification-");
             try {
-                return execute(work, policy, target, preview);
+                return execute(work,
+                    policy,
+                    target,
+                    preview,
+                    directory,
+                    isolated);
             } finally {
                 FileSystemUtils.deleteRecursively(work);
             }
@@ -126,13 +157,17 @@ class VerificationTool {
     private Execution execute(Path work,
         JsonNode policy,
         Target target,
-        boolean preview) throws IOException, InterruptedException {
+        boolean preview,
+        Path directory,
+        boolean isolated) throws IOException, InterruptedException {
         Path output = work.resolve("report.json");
         Path input = work.resolve("policy.json");
         mapper.writeValue(input.toFile(), policy);
-        ProcessBuilder command = new ProcessBuilder(python,
+        String interpreter =
+            isolated && !reissuePython.isBlank() ? reissuePython : python;
+        ProcessBuilder command = new ProcessBuilder(interpreter,
             "-B",
-            script().toString());
+            directory.resolve("sspks_acceptance.py").toString());
         if (target == null) {
             command
                 .command()
@@ -154,6 +189,18 @@ class VerificationTool {
         }
         Map<String, String> environment = command.environment();
         environment.keySet().retainAll(ENVIRONMENT);
+        if (isolated && !reissueDockerHost.isBlank()) {
+            if (!reissueDockerHost.startsWith("unix:///")) throw new VerificationException(VerificationErrorCode.TOOL);
+            environment.put("DOCKER_HOST", reissueDockerHost);
+        }
+        if (isolated && !reissueDockerBin.isBlank()) {
+            if (!Path.of(reissueDockerBin).isAbsolute() ||
+                reissueDockerBin.contains(java.io.File.pathSeparator)) throw new VerificationException(VerificationErrorCode.TOOL);
+            environment.put("PATH",
+                reissueDockerBin +
+                    java.io.File.pathSeparator +
+                    environment.getOrDefault("PATH", "/usr/bin:/bin"));
+        }
         BuildUpgradeEnvironment.configure(environment,
             storage,
             datasource,
@@ -161,7 +208,7 @@ class VerificationTool {
         ManagedAcceptance approved =
             target == null ? null : bindings.snapshot();
         if (approved != null) {
-            if (!Files.isRegularFile(toolsDirectory.resolve("sspks/config/managed.py"),
+            if (!Files.isRegularFile(directory.resolve("sspks/config/managed.py"),
                     LinkOption.NOFOLLOW_LINKS)) {
                 throw new VerificationException(VerificationErrorCode.TOOL);
             }

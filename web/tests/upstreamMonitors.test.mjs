@@ -1390,6 +1390,25 @@ test("快速接入可以打开对应项目的自动验收页，不触发流水�
 });
 
 const observed = { ...candidate, checkedAt: "2026-12-01T00:00:00Z" };
+test("上游项目检查区分撤版、原版本恢复、同名重新发布和跟踪新版", async () => {
+    const { state, render } = await form(Projects, {});
+    state.editorOpen.value = true;
+    for (const [change, label] of Object.entries({
+        WITHDRAWN: "上游撤版",
+        RESTORED: "原版本已恢复",
+        REISSUED: "同名版本重新发布",
+        RECOVERED: "新版已恢复跟踪",
+    })) {
+        state.candidate.value = {
+            ...observed,
+            assets: [],
+            commitSha: change === "WITHDRAWN" ? null : observed.commitSha,
+            change,
+        };
+        assert.ok((await render()).includes(label), change);
+    }
+});
+
 test("按已检测提交读取仓库建议，显式勾选后仅补充草稿中缺少的模块", async (t) => {
     const report = {
         ...analysis()[2],

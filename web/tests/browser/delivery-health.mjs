@@ -65,6 +65,28 @@ const snapshot = {
     revision: "1".repeat(40),
     jarSha256: "e".repeat(64),
     projects: [row],
+    versions: [
+        {
+            project,
+            name,
+            status: "WITHDRAWN",
+            currentRef: "release-v3",
+            highestRef: "release-v4",
+            publishedVersion: "4.0-10008",
+            checkedAt: observedAt,
+            reason: "上游最高版本已撤回，保留当前发布记录。",
+        },
+        {
+            project: "library-b",
+            name: "工具库",
+            status: "REVIEW",
+            currentRef: "release/" + "longtag".repeat(14),
+            highestRef: null,
+            publishedVersion: null,
+            checkedAt: null,
+            reason: "同一标签移动到其他提交，请复核。",
+        },
+    ],
     holds: [hold],
     alerts: [
         { ...problem, firstAt: observedAt, lastAt: observedAt, occurrences: 2 },
@@ -207,9 +229,52 @@ async function verify(browser, width) {
         assert.match(await panel.innerText(), /自动补查恢复\s*1 \/ 2（50%）/);
         assert.match(await panel.innerText(), /自首次异常已过 3 分钟/);
         assert.match(await panel.innerText(), /待处理的检查异常 · 1 组/);
-        const cells = panel.locator("tbody td");
-        assert.equal(await cells.nth(3).innerText(), "3 / 2 / 1\n自动补查恢复 1 / 2（50%）");
+        const cells = panel.locator(".table-wrap tbody td");
+        assert.equal(
+            await cells.nth(3).innerText(),
+            "3 / 2 / 1\n自动补查恢复 1 / 2（50%）",
+        );
         assert.equal(await cells.last().innerText(), "3 秒");
+        const versions = panel.getByRole("table", { name: "项目版本对照" });
+        const rows = versions.locator("tbody tr");
+        assert.equal(await rows.count(), 2);
+        assert.deepEqual(
+            await rows.first().locator("td[data-label]").allTextContents(),
+            ["release-v3", "release-v4", "4.0-10008"],
+        );
+        assert.match(
+            await rows.first().innerText(),
+            /上游撤版.*保留当前发布记录/s,
+        );
+        assert.match(
+            await rows.last().innerText(),
+            /未检查.*待复核.*同一标签移动/s,
+        );
+        assert.ok(
+            await versions.evaluate((table) => {
+                const wrap = table.parentElement;
+                return (
+                    wrap.scrollWidth <= wrap.clientWidth + 1 &&
+                    table.getBoundingClientRect().right <= innerWidth + 1
+                );
+            }),
+        );
+        if (mobile)
+            assert.equal(
+                await rows
+                    .first()
+                    .locator("td")
+                    .first()
+                    .evaluate((el) => getComputedStyle(el, "::before").content),
+                '"当前上游"',
+            );
+        const toggleVersions = panel
+            .locator("summary")
+            .filter({ hasText: "项目版本对照" });
+        await click(toggleVersions);
+        await versions.waitFor({ state: "hidden" });
+        await click(toggleVersions);
+        await versions.waitFor();
         await click(panel.locator("summary").filter({ hasText: "运行版本" }));
         await panel.getByText("检测到修订不一致").waitFor();
         await panel.getByText(snapshot.pools[0].manifest).waitFor();
@@ -258,6 +323,7 @@ async function verify(browser, width) {
         );
         await panel.getByText(/管理权限已撤销/).waitFor();
         await dialog.waitFor({ state: "hidden" });
+        assert.equal(await versions.count(), 0);
         assert.equal(await cells.count(), 0);
         assert.equal(reviews, 0);
         failure = 0;
@@ -288,6 +354,7 @@ async function verify(browser, width) {
         await refresh();
         await alert.getByText(/下方为上次读取结果/).waitFor();
         assert.equal(await cells.count(), 10);
+        assert.equal(await rows.count(), 2);
         failure = 0;
         await refresh();
         await alert.waitFor({ state: "hidden" });

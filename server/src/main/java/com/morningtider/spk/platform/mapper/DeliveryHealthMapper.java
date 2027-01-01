@@ -1,6 +1,7 @@
 package com.morningtider.spk.platform.mapper;
 
 import com.morningtider.spk.platform.dto.DeliveryHealth;
+import com.morningtider.spk.platform.entity.DeliveryVersionDo;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -22,6 +23,20 @@ public interface DeliveryHealthMapper {
 
     /** 受管主机最后一次联系时间。 */
     List<DeliveryHealth.Pool> pools();
+
+    /**
+     * 读取发行版与标签项目，不受交付统计窗口限制。
+     *
+     * @return 每个项目的最新观察及重发进度
+     */
+    List<DeliveryVersionDo> versions();
+
+    /**
+     * 读取流水线发布回执和旧版运行关联的有效制品。
+     *
+     * @return 当前仓库已公开的各套件版本
+     */
+    List<DeliveryVersionDo.Publication> publications();
 
     /** 当前所有等待复核的变更。 */
     List<DeliveryHealth.Hold> holds();

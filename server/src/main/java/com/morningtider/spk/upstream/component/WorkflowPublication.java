@@ -2,6 +2,7 @@ package com.morningtider.spk.upstream.component;
 
 import com.morningtider.spk.acceptance.service.AcceptanceService;
 import com.morningtider.spk.artifact.component.SpkReleaseDependencies;
+import com.morningtider.spk.artifact.component.SpkReleaseEvidence;
 import com.morningtider.spk.artifact.dto.SpkArtifactDto;
 import com.morningtider.spk.artifact.dto.SpkFileVerification;
 import com.morningtider.spk.artifact.service.PackageStore;
@@ -11,6 +12,7 @@ import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.Approval;
 import com.morningtider.spk.upstream.dto.UpstreamWorkflowDto.ApprovalDecision;
 import com.morningtider.spk.upstream.exception.UpstreamErrorCode;
 import com.morningtider.spk.upstream.exception.UpstreamException;
+import com.morningtider.spk.upstream.mapper.ReleaseTrackingMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper;
 import com.morningtider.spk.upstream.mapper.UpstreamWorkflowRunMapper.PublicationReceipt;
 import com.morningtider.spk.verification.service.VerificationService;
@@ -27,6 +29,12 @@ public class WorkflowPublication {
 
     @Resource
     private DeliveryHealthMapper delivery;
+
+    @Resource
+    private ReleaseTrackingMapper releases;
+
+    @Resource
+    private SpkReleaseEvidence evidence;
 
     @Resource
     private VerificationService verification;
@@ -126,7 +134,13 @@ public class WorkflowPublication {
             if (runs.cancellation(runId) != null) {
                 throw new UpstreamException(UpstreamErrorCode.WORKFLOW_CANCEL_CONFLICT);
             }
+            if (releases.stale(runId)) return "已撤版或上游内容已变更，原运行不能继续发布。";
             verification.requireEvidence(runId, ids);
+            if (releases.reissued(runId)) {
+                for (String id : ids) {
+                    if (!evidence.runtimePassed(packages.find(id, false), runId)) return "同名重发需要本次制品通过归档、启动、升级和重启验证，暂不发布。";
+                }
+            }
             matrix.authorize(runId, ids, true);
             requireEvidence(runId, gates);
             for (String id : ids) {

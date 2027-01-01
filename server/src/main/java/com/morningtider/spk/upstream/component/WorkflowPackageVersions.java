@@ -52,6 +52,7 @@ public class WorkflowPackageVersions {
             info.get("package"),
             parsed.group(1),
             0,
+            null,
             Long.parseLong(parsed.group(2)));
     }
 
@@ -61,7 +62,22 @@ public class WorkflowPackageVersions {
         String commit,
         String recipe,
         String tagVersion) {
+        return resolveTag(run, commit, recipe, tagVersion, true);
+    }
+
+    /**
+     * 普通标签按流程设置保留原版本或自动递增。已确认的重发总是独立预约，
+     * 以便同一提交的附件更新、移回旧提交和重试能区分不同发布批次。
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public String resolveTag(UpstreamWorkflowRunDo run,
+        String commit,
+        String recipe,
+        String tagVersion,
+        boolean increment) {
         if (tagVersion == null) throw invalid();
+        String reissueRoot = runs.reissueRoot(run.getId(), run.getProjectId());
+        if (!increment && reissueRoot == null) return tagVersion;
         Matcher parsed = VERSION.matcher(tagVersion);
         boolean hasRevision = parsed.matches();
         String base = hasRevision ? parsed.group(1) : tagVersion;
@@ -72,6 +88,7 @@ public class WorkflowPackageVersions {
             approvedInfo(run, recipe).get("package"),
             base,
             hasRevision ? floor : 0,
+            reissueRoot,
             floor);
     }
 
@@ -88,10 +105,11 @@ public class WorkflowPackageVersions {
             , String packageId
             , String base
             , long tagRevision
+            , String reissueRoot
             , long floor) {
         // 同一提交可打多个 -r 标签。分支和不带修订号的标签继续使用原来的预约范围。
-        runs.reserveRevision(run, commit, packageId, base, tagRevision, floor);
-        Long revision = runs.reservedRevision(run, commit, packageId, base, tagRevision);
+        runs.reserveRevision(run, commit, packageId, base, tagRevision, reissueRoot, floor);
+        Long revision = runs.reservedRevision(run, commit, packageId, base, tagRevision, reissueRoot);
         if (revision == null || revision > 999999999L) throw invalid();
         return base + "-" + revision;
     }

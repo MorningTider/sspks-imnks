@@ -430,19 +430,20 @@ class WorkflowBuilds {
     private String workflowPackageVersion(UpstreamWorkflowRunDo run,
         SourceSnapshot source,
         Step step) {
-        if (flowDefinitions.incrementsRevision(step)) {
-            if (Boolean.TRUE.equals(step.versionFromTag())) {
-                return packageVersions.reserveTag(run,
-                    source.candidate().commitSha(),
-                    step.value(),
-                    versionFromTag(source.candidate().ref()));
-            }
+        boolean increment = flowDefinitions.incrementsRevision(step);
+        if (Boolean.TRUE.equals(step.versionFromTag())) {
+            String tag = versionFromTag(source.candidate().ref());
+            if (step.kind() != Kind.BUILD_SPK && step.kind() != Kind.PACKAGE_SPK) return tag;
+            return packageVersions.resolveTag(run,
+                source.candidate().commitSha(),
+                iterationRecipe(run, step),
+                tag,
+                increment);
+        }
+        if (increment) {
             return packageVersions.reserve(run,
                 source.candidate().commitSha(),
                 step.value());
-        }
-        if (Boolean.TRUE.equals(step.versionFromTag())) {
-            return versionFromTag(source.candidate().ref());
         }
         if (step.kind() == Kind.PACKAGE_SPK && source.parameters() != null) {
             JsonNode version = source.parameters().get("localPackageVersion");

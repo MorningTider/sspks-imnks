@@ -11,8 +11,14 @@
         INSERT INTO upstream_publication_receipts(run_id,node_id,artifact_id,sha256)
         VALUES(#{runId},#{nodeId},#{artifact},#{sha256})
     </insert>
+    <select id="reissueRoot" resultType="string">
+        <include refid="com.morningtider.spk.upstream.mapper.ReleaseTrackingMapper.root"/>
+        SELECT x.id FROM relatives x JOIN upstream_release_runs s ON s.run_id = x.id
+        WHERE x.parent IS NULL AND s.project_id = #{project} AND s.is_reissue = 1
+    </select>
     <sql id="reservationTable">
         <choose>
+            <when test="reissueRoot != null">spk_reissue_versions</when>
             <when test="tagRevision > 0">spk_tag_versions</when>
             <otherwise>spk_branch_versions</otherwise>
         </choose>
@@ -21,24 +27,31 @@
         SELECT revision FROM <include refid="reservationTable"/>
         WHERE project_id = #{run.projectId} AND workflow_revision = #{run.revision}
           AND commit_sha = #{commit} AND package_id = #{packageId} AND base = #{base}
-          <if test="tagRevision > 0">AND tag_revision = #{tagRevision}</if>
+          <if test="tagRevision > 0 or reissueRoot != null">AND tag_revision = #{tagRevision}</if>
+          <if test="reissueRoot != null">AND release_run_id = #{reissueRoot}</if>
     </select>
     <sql id="reservationKey">
         project_id, workflow_revision, commit_sha, package_id, base
-        <if test="tagRevision > 0">, tag_revision</if>
+        <if test="tagRevision > 0 or reissueRoot != null">, tag_revision</if>
+        <if test="reissueRoot != null">, release_run_id</if>
     </sql>
     <insert id="reserveRevision">
         INSERT INTO <include refid="reservationTable"/> (<include refid="reservationKey"/>, revision)
         SELECT #{run.projectId}, #{run.revision}, #{commit}, #{packageId}, #{base},
-            <if test="tagRevision > 0">#{tagRevision},</if>
+            <if test="tagRevision > 0 or reissueRoot != null">#{tagRevision},</if>
+            <if test="reissueRoot != null">#{reissueRoot},</if>
             max(#{floor},
             coalesce((SELECT max(revision) + 1 FROM spk_branch_versions
                       WHERE package_id = #{packageId} AND base = #{base}), 1),
             coalesce((SELECT max(revision) + 1 FROM spk_tag_versions
                       WHERE package_id = #{packageId} AND base = #{base}), 1),
+            coalesce((SELECT max(revision) + 1 FROM spk_reissue_versions
+                      WHERE package_id = #{packageId} AND base = #{base}), 1),
             coalesce((SELECT max(CAST(substr(version, length(#{base}) + 2) AS INTEGER)) + 1
-                      FROM spk_artifacts
-                      WHERE package_id = #{packageId} AND version GLOB #{base} || '-[0-9]*'
+                      FROM (SELECT version FROM spk_artifacts WHERE package_id = #{packageId}
+                            UNION ALL
+                            SELECT version FROM spk_deleted_publication_highs WHERE package_id = #{packageId})
+                      WHERE version GLOB #{base} || '-[0-9]*'
                         AND substr(version, length(#{base}) + 2) NOT GLOB '*[^0-9]*'), 1))
         ON CONFLICT(<include refid="reservationKey"/>) DO NOTHING
     </insert>
