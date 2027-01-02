@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 from sspks.acceptance import sspks_app_probe
 from sspks.config import registry
+from sspks.upgrade.sspks_upgrade import install_script
 from sspks.config.registry import CONTRACTS, EXTENSIONS, architecture, load_config
 from sspks.runtime.sspks_core import INSTALL_DIR, record_build_output, require_active_attempt, run_build_command
 
@@ -42,6 +43,11 @@ INFO = re.compile(r"""(?m)^[ \t]*(package|version|arch|install_dep_packages)[ \t
 
 class UpgradeError(ValueError):
     """Only fixed descriptions are shown to operators."""
+
+
+class MissingMigrationBaseline(UpgradeError):
+    def __init__(self, previous, current):
+        super().__init__(f"缺少同架构历史实包或迁移摘要不符。请保留 {previous} → {current} 条迁移的起点。")
 
 
 def require(ok, message):
@@ -255,6 +261,7 @@ def exercise_delivery(gate, target, previous, version, old_version, work, receip
         delivered = original if original.exists() else scripts / name
         require(delivered.is_file() and not delivered.is_symlink()
                 and gate.sha(delivered) == gate.sha(hooks / name), "随包脚本与源码不一致")
+    check_install_scripts(scripts, hooks, gate, version=version)
     protected = None
     helper = scripts / "sspks-upgrade"
     if helper.is_file() and b"\n# SSPKS-ACCEPTANCE-V1 CLEANUP\n" in helper.read_bytes():
@@ -264,7 +271,7 @@ def exercise_delivery(gate, target, previous, version, old_version, work, receip
     gate.verify_image(profile["databaseImage"])
     gate.verify_image(profile["runnerImage"], platform=gate.PLATFORM)
     args = SimpleNamespace(stage=root, pg_image=profile["databaseImage"],
-                           runner_image=profile["runnerImage"], protection_scripts=protected)
+                           runner_image=profile["runnerImage"], protection_scripts=protected, delivery_scripts=scripts)
     return gate.run_pair(args, previous / "payload", prior, current, hooks=hooks, restart=True, restore=True)
 
 
@@ -327,6 +334,7 @@ def prepare_finished_upgrade(artifact, environment, lock_fd):
             report(f"应用升级验收 · {package} · {scope}，目标 SHA256 {digest}")
             command = [sys.executable, "-IB", str(INSTALL_DIR / "sspks/acceptance/sspks_app_probe.py"),
                        "--package", package, "--version", version, "--cleanup", cleanup,
+                       "--previous-version", latest.version if latest else version,
                        "--previous", str(previous / "payload"), "--previous-scripts", str(previous / "scripts"),
                        "--target", str(target / "payload"), "--target-scripts", str(target / "scripts")]
             run_build_command(command, verification_environment(environment), lock_fd, stage_log, timeout=940)
@@ -371,13 +379,15 @@ def bind_payload(payload, contract, gate, version, commit):
     return meta
 
 
-def verify(payload, contract, script, meta, roots, workspace, environment, lock_fd, *, check_delivery=False, protection_scripts=None):
+def verify(payload, contract, script, meta, roots, workspace, environment, lock_fd, *, check_delivery=False, protection_scripts=None, delivery_scripts=None):
     output = workspace / "report.json"
     profile = _migrations()[contract["verifier"]]
     command = [sys.executable, "-IB", str(script), "--stage", str(payload), "--package", contract["package"],
                "--package-version", meta["packageVersion"], "--source-commit", meta["sourceCommit"],
                "--pg-image", profile["databaseImage"], "--runner-image", profile["runnerImage"]]
     command.extend(["--check-delivery"] if check_delivery else ["--output", str(output)])
+    if check_delivery and delivery_scripts is not None:
+        command.extend(["--delivery-scripts", str(delivery_scripts)])
     if check_delivery and protection_scripts is not None:
         command.extend(["--protection-scripts", str(protection_scripts)])
     for root in roots.values():
@@ -412,13 +422,38 @@ def verify(payload, contract, script, meta, roots, workspace, environment, lock_
 
 def check_hooks(payload, metadata, gate):
     # Compare the application's own scripts before install_hooks wraps them.
-    with tarfile.open(payload / gate.PROFILE["sourceArchive"], "r:") as source:
+    with tempfile.TemporaryDirectory() as folder:
+        hooks = Path(folder) / "hooks"
+        hooks.mkdir()
+        gate.stage_hooks(payload, hooks)
         for hook in ("preupgrade", "postupgrade"):
             path = metadata / "scripts" / hook
-            member = source.getmember(gate.PROFILE["sourceHooks"] + "/" + hook)
-            require(member.isreg() and member.size <= 1024 * 1024 and not path.is_symlink()
-                    and gate.sha(path) == hashlib.sha256(source.extractfile(member).read()).hexdigest(),
+            require(path.is_file() and not path.is_symlink() and gate.sha(path) == gate.sha(hooks / hook),
                     "随包升级脚本与源码提交不一致")
+        check_install_scripts(metadata / "scripts", hooks, gate)
+
+
+def check_install_scripts(scripts, hooks, gate, *, version=None):
+    for name in ("preinst", "postinst"):
+        actual, source = scripts / name, hooks / name
+        original = scripts / ("sspks-original-" + name)
+        has_original = os.path.lexists(original)
+        if not any(os.path.lexists(path) for path in (actual, source, original)):
+            continue
+        require(actual.is_file() and not actual.is_symlink() and actual.stat().st_mode & 0o100
+                and 0 < actual.stat().st_size <= 1024 * 1024, "缺少可执行的随包安装脚本 " + name)
+        if has_original or not source.exists():
+            # Only an actual platform wrapper can introduce an extra hook or redirect to an original.
+            helper = scripts / "sspks-upgrade"
+            require(version and helper.is_file() and not helper.is_symlink() and helper.stat().st_mode & 0o100
+                    and has_original == source.exists(), "随包安装脚本来源不明 " + name)
+            body = actual.read_bytes()
+            require(any(body == install_script(gate.PACKAGE, version, cleanup, name, has_original).encode()
+                        for cleanup in (True, False)), "随包安装脚本包装不一致 " + name)
+        if source.exists():
+            candidate = original if has_original else actual
+            require(candidate.is_file() and not candidate.is_symlink() and candidate.stat().st_mode & 0o100
+                    and gate.sha(candidate) == gate.sha(source), "随包安装脚本与源码提交不一致 " + name)
 
 
 def effective_policy(policy, delivery):
@@ -436,6 +471,25 @@ def effective_policy(policy, delivery):
             "升级脚本的配置备份与组包规则不匹配，请核对备份指针和清单")
     record_build_output("已按交付契约核对配置文件、历史标记及数据库验收文件。\n".encode())
     return {**policy, "rules": {**rules, "scriptBackup": {**spec, "optionalEntries": history}}}
+
+
+def check_prior_baseline(gate, root, count, available):
+    """A rebuild must retain the last real migration documented by an already published peer."""
+    receipt = root / gate.REPORT
+    meta = json.loads((root / gate.META).read_bytes())
+    if not os.path.lexists(receipt) and "schemaUpgradeAcceptanceSha256" not in meta:
+        return
+    require(receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_size <= 1 << 20,
+            "历史迁移回执无效")
+    raw = receipt.read_bytes()
+    require(meta.get("schemaUpgradeAcceptanceSha256") == hashlib.sha256(raw).hexdigest(),
+            "历史迁移回执摘要不一致")
+    recorded = json.loads(raw)["previousMigrationCounts"]
+    require(isinstance(recorded, dict) and recorded and all(
+        type(n) is int and 0 < n <= count for n in recorded.values()), "历史迁移条数无效")
+    previous = max((n for n in recorded.values() if n < count), default=None)
+    if previous and any(available.get(key) != previous for key, n in recorded.items() if n == previous):
+        raise MissingMigrationBaseline(previous, count)
 
 
 def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepare_scripts=None):
@@ -470,10 +524,13 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
                             expected=(package, old.version, old.arch), scripts=False)
                     previous[dest] = old.version
                 selected = gate.select_sources(previous, target)
+                counts = {item["fingerprint"]: len(item["ledger"]) for _, item in selected}
                 roots = {}
                 for path, baseline in selected:
                     require(previous[path] == baseline["meta"]["packageVersion"],
                             "升级基线版本与已发布记录不一致")
+                    if baseline["fingerprint"] == target["fingerprint"]:
+                        check_prior_baseline(gate, path, len(target["ledger"]), counts)
                     roots[baseline["fingerprint"]] = path
                 if set(roots) - {target["fingerprint"]}:
                     verify(payload, contract, script, meta, roots, work, environment, lock_fd)
@@ -482,7 +539,7 @@ def prepare_upgrade(payload, metadata, workspace, environment, lock_fd, *, prepa
                 protection = prepare_scripts(delivery) if prepare_scripts else None
                 if roots:
                     verify(payload, contract, script, meta, roots, work, environment, lock_fd, check_delivery=True,
-                           protection_scripts=protection)
+                           protection_scripts=protection, delivery_scripts=metadata / "scripts")
                     record_build_output("历史版本升级演练通过。\n".encode())
                 else:
                     record_build_output("没有同架构的已发布旧版，跳过历史版本升级演练。\n".encode())

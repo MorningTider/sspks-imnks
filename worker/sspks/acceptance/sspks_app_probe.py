@@ -180,6 +180,7 @@ def run(gate, args, work):
     with gate.container(*common, *mounts, "--tmpfs", "/var/packages:rw,nosuid,nodev,noexec,mode=1777,size=16m",
                         "--env", "SSPKS_TEST=isolated", "--env", "SSPKS_TARGET_VERSION=" + args.version,
                         "--env", "SSPKS_CLEANUP=" + args.cleanup,
+                        "--env", "SSPKS_PREVIOUS_VERSION=" + (getattr(args, "previous_version", None) or args.version),
                         "--entrypoint", "/bin/sleep", image, "870",
                         scratch="/tmp:rw,nosuid,nodev,exec,mode=1777,size=1536m") as container:
         result = gate.docker("exec", "-i", container, "/usr/local/bin/python3", "-IBS", "/exercise.py",
@@ -193,6 +194,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--package", choices=active_extensions(), required=True)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--previous-version")
     parser.add_argument("--cleanup", required=True, choices=("0", "1"))
     for name in ("previous", "previous-scripts", "target", "target-scripts"):
         parser.add_argument("--" + name, required=True, type=Path)

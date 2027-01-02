@@ -6,6 +6,8 @@
 
 ## 当前分支的升级核对
 
+Worker 增加[升级中安装钩子与中断重装验证](../verification/automatic-acceptance.md)。升级前保留正式包的历史迁移起点。升级后重新发起仅验收运行，核对安装钩子、旧版迁移数和业务样本读回。历史报告不会自动补入新证据。
+
 [BuildKit 冻结安装](../operations/dependency-sources.md#buildkit-冻结安装)可与固定离线归档并用。同步升级平台和 Worker，保留原审批与归档摘要。对已授权的构建修订分别核对归档校验、pnpm 准备记录和实际安装日志。
 
 服务端新增[仅构建和验收入口](../projects/usage.md#只构建和验收)。Worker 对使用原生数据库迁移契约的应用增加[独立环境还原验收](../verification/automatic-acceptance.md)。同步升级两端后，核对本次报告的备份还原、应用重启和业务样本。旧报告保留原结果。

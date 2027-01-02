@@ -269,7 +269,8 @@ def docker(*args, data=None, timeout=45, status=0, env=None):
             raise Refused("isolated HTTP check failed: " + result.stderr.strip())
         if re.fullmatch(r"(not-isolated|arguments|service-exit|health-timeout|http-\d+|http-evidence|sample-state|"
                         r"backup-(directory|file|permissions|pointer|contents)|service-config|upgrade-receipt|"
-                        r"stale-result|dsm-log|lifecycle-(start|stop|status|preupgrade|postupgrade)|"
+                        r"stale-result|dsm-log|install-isolation|install-state|reinstall-receipt|"
+                        r"lifecycle-(start|stop|status|preupgrade|postupgrade|(?:reinstall-)?(?:preinst|postinst))|"
                         r"protection-(preupgrade|postupgrade|capture|check|cleanup|retained)|"
                         r"identity-reused|probe-failed|probe-[A-Za-z]+-\d+)", result.stderr.strip()):
             raise Refused("isolated application probe failed: " + result.stderr.strip())
@@ -448,6 +449,86 @@ def run_pair(args, previous_root, previous, target, *, hooks=None, restart=False
         return _exercise_pair(args, previous_root, previous, target, hooks, restart, archives)
 
 
+def install_mounts(args, hooks, credentials):
+    scripts = getattr(args, "delivery_scripts", None) or hooks
+    names = [name for name in ("preinst", "postinst") if os.path.lexists(scripts / name)]
+    if not names:
+        return []
+    require(scripts.is_dir() and not scripts.is_symlink() and "," not in str(scripts)
+            and all((scripts / name).is_file() and not (scripts / name).is_symlink() for name in names),
+            "invalid installation hooks")
+    mounts = ["--mount", f"type=bind,src={scripts},dst=/install-hooks,readonly"]
+    deps = []
+    for item in CONTRACT["dependency"].split(":"):
+        match = re.fullmatch(r"([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})(?:[<>=]{1,2}[a-zA-Z0-9_.-]+)?", item.strip())
+        require(match and match[1] != PACKAGE and match[1] not in deps, "invalid installation dependency")
+        deps.append(match[1])
+        mounts += ["--tmpfs", f"/var/packages/{match[1]}/target:ro,nosuid,nodev,noexec,mode=0700,size=1m"]
+    credentials.update(installHooks=names, privateDependencies=deps)
+    return mounts
+
+
+@contextmanager
+def reinstall_database(args, pg, config, previous, target):
+    # postinst in INSTALL may itself migrate the database. Never let that satisfy the UPGRADE check.
+    with tempfile.TemporaryFile() as database:
+        digest = transfer_snapshot(pg, ["pg_dump", "-Fc", "-U", "postgres", "-d", DB], database)
+        with database_container(args) as clone:
+            require(clone != pg, "reinstall database reused")
+            initialize(clone, config["db"])
+            database.seek(0)
+            require(hashlib.file_digest(database, "sha256").hexdigest().encode() == digest,
+                    "reinstall database digest mismatch")
+            transfer_snapshot(clone, ["pg_restore", "--exit-on-error", "--single-transaction",
+                                      "-U", "postgres", "-d", DB], database, restore=True)
+            ledger(clone, previous["ledger"])
+            yield clone
+            ledger(clone, target["ledger"])
+
+
+def transition_installation(args, pg, active, old, mounts, target_mount, config, previous, target):
+    """Destroy the old app. Fork normal upgrade and interrupted reinstall from the retained state."""
+    def run(app, action):
+        result = docker("exec", "-i", app, "python3", "-IBS", "/probe.py", action, "target",
+                        data=json.dumps(config), timeout=330)
+        require(result == "checked-" + action, "missing install evidence: " + action)
+
+    def snapshot(app, stream):
+        return transfer_snapshot(app, ["python3", "-IBS", "/probe.py", "snapshot", "target"], stream)
+
+    def restore(app, stream, digest):
+        require(transfer_snapshot(app, ["python3", "-IBS", "/probe.py", "restore", "target"],
+                                  stream, restore=True) == digest, "installation state mismatch")
+
+    with tempfile.TemporaryFile() as retained, tempfile.TemporaryFile() as staged:
+        digest = snapshot(old, retained)
+        active.close()
+        with application_container(args, pg, mounts) as gap:
+            restore(gap, retained, digest)
+            run(gap, "preinst")
+            pending = snapshot(gap, staged)
+        # No program tree survives this interruption. DSM can next enter INSTALL with the old state.
+        with reinstall_database(args, pg, config, previous, target) as clone:
+            with application_container(args, clone, mounts) as gap:
+                restore(gap, retained, digest)
+                run(gap, "reinstall-preinst")
+                retained.seek(0)
+                retained.truncate()
+                retry = snapshot(gap, retained)
+            with application_container(args, clone, mounts + target_mount) as retry_app:
+                restore(retry_app, retained, retry)
+                run(retry_app, "reinstall-postinst")
+                ledger(clone, target["ledger"])
+                evidence = docker("exec", "-i", retry_app, "python3", "-IBS", "/probe.py", "restart",
+                                  "target", data=json.dumps(config), timeout=660)
+                require(evidence in ("rosetta-supervise", "native-start"), "missing reinstall readback")
+        app = active.enter_context(application_container(args, pg, mounts + target_mount))
+        restore(app, staged, pending)
+        run(app, "postinst")
+        print("Isolated installation hooks and interrupted reinstall passed", file=sys.stderr, flush=True)
+        return app
+
+
 def _exercise_pair(args, previous_root, previous, target, hooks, restart, archives):
     require(not restart or hooks, "restart requires lifecycle hooks")
     credentials = {key: secrets.token_hex(32) for key in ("db", *PROFILE["secrets"])}
@@ -455,8 +536,11 @@ def _exercise_pair(args, previous_root, previous, target, hooks, restart, archiv
     credentials.update(profile=PROFILE, package=PACKAGE)
     with database_container(args) as pg:
         major = initialize(pg, credentials["db"])
+        require("," not in str(args.stage) and "," not in str(previous_root), "unexpected mount name")
+        target_mount = ["--mount", f"type=bind,src={args.stage},dst=/target,readonly"]
+        old_mount = ["--mount", f"type=bind,src={previous_root},dst=/previous,readonly"]
         mounts = []
-        for root, dest in ((args.stage, "target"), (previous_root, "previous"), (PROBE, "probe.py"),
+        for root, dest in ((PROBE, "probe.py"),
                            (PROBE.with_name("sspks_upgrade_protocol.py"), "sspks_upgrade_protocol.py"),
                            (WORKER / "sspks_probe_http.py", "sspks_probe_http.py")):
             require("," not in str(root), "unexpected mount name")
@@ -465,13 +549,19 @@ def _exercise_pair(args, previous_root, previous, target, hooks, restart, archiv
             require("," not in str(hooks), "unexpected mount name")
             mounts += ["--mount", f"type=bind,src={hooks},dst=/hooks,readonly",
                        "--mount", f"type=bind,src={hooks}/python3,dst=/usr/bin/python3,readonly"]
-            credentials.update(previousDigest=previous["fingerprint"], targetDigest=target["fingerprint"],
+            credentials.update(previousVersion=previous["meta"]["packageVersion"],
+                               targetVersion=target["meta"]["packageVersion"],
+                               previousDigest=previous["fingerprint"], targetDigest=target["fingerprint"],
                                previousCount=len(previous["ledger"]), targetCount=len(target["ledger"]),
                                sourceCommit=target["meta"]["sourceCommit"])
             if args.protection_scripts:
                 mounts += ["--mount", f"type=bind,src={args.protection_scripts},dst=/protection,readonly"]
                 credentials["protectionVersion"] = target["meta"]["packageVersion"]
-        with application_container(args, pg, mounts) as app:
+        install = install_mounts(args, hooks, credentials) if hooks else []
+        mounts += install
+        with ExitStack() as active:
+            initial = mounts + old_mount + ([] if install else target_mount)
+            app = active.enter_context(application_container(args, pg, initial))
             def execute(action, root, status=0):
                 print(f"{PACKAGE} {previous['meta']['packageVersion']} {action} {root} expected={status}",
                       file=sys.stderr, flush=True)
@@ -494,6 +584,10 @@ def _exercise_pair(args, previous_root, previous, target, hooks, restart, archiv
             if hooks:
                 execute("preupgrade", "previous")
                 ledger(pg, previous["ledger"])
+                if install:
+                    app = transition_installation(args, pg, active, app, mounts, target_mount,
+                                                  credentials, previous, target)
+                    ledger(pg, previous["ledger"])
                 for action in ("postupgrade", "retry"):
                     execute(action, "target")
                     ledger(pg, target["ledger"])
@@ -516,7 +610,7 @@ def _exercise_pair(args, previous_root, previous, target, hooks, restart, archiv
                 return _migration_only(execute, previous, target, pg, major)
     # Both original containers and their writable volumes have been destroyed.
     try:
-        return recover_pair(args, credentials, pg, app, archives, hashes, target, mounts)
+        return recover_pair(args, credentials, pg, app, archives, hashes, target, mounts + target_mount)
     except (Refused, OSError, subprocess.SubprocessError) as exc:
         raise BackupRefused("backup restore failed") from exc
 
@@ -613,8 +707,9 @@ def verify(args):
 
 
 def stage_hooks(stage, hooks):
-    # Copy only the two candidate hooks, never extract a source tree into a host directory.
-    wanted = {"%s/%s" % (PROFILE["sourceHooks"], name): name for name in ("preupgrade", "postupgrade")}
+    # Installation hooks are optional only if the approved source AND delivered scripts omit them.
+    wanted = {PROFILE["sourceHooks"] + "/" + name: name for name in
+              ("preupgrade", "preinst", "postinst", "postupgrade")}
     with tarfile.open(stage / PROFILE["sourceArchive"], "r:") as archive:
         for member in archive:
             if member.name in wanted:
@@ -622,8 +717,8 @@ def stage_hooks(stage, hooks):
                 path = hooks / wanted[member.name]
                 require(not path.exists(), "duplicate upgrade hook")
                 path.write_bytes(archive.extractfile(member).read())
-                path.chmod(0o444)
-    require(all((hooks / name).is_file() for name in wanted.values()), "missing upgrade hook")
+                path.chmod(0o555)
+    require(all((hooks / name).is_file() for name in ("preupgrade", "postupgrade")), "missing upgrade hook")
     # The pinned Python image uses /usr/local/bin. Supply DSM's interpreter path
     # as a read-only mount so the shell scripts run byte-for-byte as delivered.
     shim = hooks / "python3"
@@ -682,6 +777,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--check-delivery", action="store_true")
     parser.add_argument("--protection-scripts", type=Path)
+    parser.add_argument("--delivery-scripts", type=Path)
     for option in ("source-commit", "package-version", "pg-image", "runner-image"):
         parser.add_argument("--" + option, required=True)
     args = parser.parse_args()
@@ -689,6 +785,10 @@ def main():
         configure(args.package)
         args.stage = args.stage.resolve(strict=True)
         args.previous_root = [path.resolve(strict=True) for path in args.previous_root]
+        if args.delivery_scripts:
+            require(args.check_delivery and args.delivery_scripts.is_dir()
+                    and not args.delivery_scripts.is_symlink(), "invalid delivery scripts")
+            args.delivery_scripts = args.delivery_scripts.resolve(strict=True)
         if args.protection_scripts:
             require(args.check_delivery, "upgrade protection requires delivery check")
             args.protection_scripts = args.protection_scripts.absolute()

@@ -1,5 +1,5 @@
 """Offline gate tests. These fixtures never issue a passing acceptance report."""
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 import io
 import json
 import os
@@ -272,6 +272,54 @@ class SchemaUpgradeTest(ProfileTest):
             command.side_effect = ["", "native-start", "", "native-start", ""]
             with self.assertRaisesRegex(gate.RestartRefused, "missing application start evidence"):
                 gate.run_pair(self.arguments, self.previous, previous, target, hooks=hooks, restart=True)
+
+    def test_install_hooks_are_staged_and_duplicate_members_rejected(self):
+        archive = self.target / gate.PROFILE["sourceArchive"]
+        seen = False
+        for name in ("preinst", "postinst", "postinst"):
+            with tarfile.open(archive, "a") as tar:
+                entry = tarfile.TarInfo("lifecycle/" + name)
+                body = b"#!/bin/sh\nexit 0\n"
+                entry.size = len(body)
+                tar.addfile(entry, io.BytesIO(body))
+            with tempfile.TemporaryDirectory() as folder:
+                if name == "postinst" and seen:
+                    with self.assertRaisesRegex(gate.Refused, "duplicate"):
+                        gate.stage_hooks(self.target, Path(folder))
+                else:
+                    gate.stage_hooks(self.target, Path(folder))
+                    self.assertEqual((Path(folder) / name).read_bytes(), body)
+            seen = name == "postinst"
+
+    def test_reinstall_must_start_from_a_separate_verified_preupgrade_database(self):
+        import hashlib
+
+        def transfer(instance, command, stream, *, restore=False):
+            if restore:
+                self.assertEqual((instance, command[0]), ("clone", "pg_restore"))
+                stream.seek(0)
+                self.assertEqual(stream.read(), b"old-data")
+            else:
+                self.assertEqual((instance, command[0]), ("old", "pg_dump"))
+                stream.write(b"old-data")
+                return hashlib.sha256(b"old-data").hexdigest().encode()
+
+        for database in ("clone", "old"):
+            with self.subTest(database=database), patch.object(gate, "initialize") as init, \
+                    patch.object(gate, "transfer_snapshot", side_effect=transfer), \
+                    patch.object(gate, "database_container", return_value=nullcontext(database)), \
+                    patch.object(gate, "ledger") as check:
+                recovery = gate.reinstall_database(None, "old", {"db": "test"},
+                                                  {"ledger": [1]}, {"ledger": [1, 2]})
+                if database == "old":
+                    with self.assertRaisesRegex(gate.Refused, "database reused"), recovery:
+                        self.fail("must reject original database")
+                    init.assert_not_called()
+                    continue
+                with recovery as clone:
+                    self.assertEqual(clone, "clone")
+                    check.assert_called_once_with("clone", [1])
+                self.assertEqual(check.call_args_list, [call("clone", [1]), call("clone", [1, 2])])
 
     def test_restore_requires_fresh_containers_verified_state_and_readback(self):
         previous, target = gate.package(self.previous), gate.package(self.target, True)
@@ -702,6 +750,114 @@ class NativeLifecycleTest(ProfileTest):
             with self.subTest(error=error), patch.object(probe.loopback.Client, "send", side_effect=sequence), \
                     self.assertRaisesRegex(probe.Failure, error):
                 probe.exercise(False, config)
+
+    def test_dependency_mount_uses_contract_identity_and_rejects_invalid_names(self):
+        (self.state / "preinst").touch()
+        for identity in ("database-core>=2.0-1", "sql_engine:assets"):
+            with patch.dict(gate.CONTRACT, dependency=identity):
+                values = {}
+                mounts = gate.install_mounts(SimpleNamespace(), self.state, values)
+                self.assertEqual(len(values["privateDependencies"]), len(identity.split(":")))
+                for dependency in values["privateDependencies"]:
+                    self.assertIn("/var/packages/" + dependency + "/target:ro,", " ".join(mounts))
+        for invalid in ("../other", "bad,target=/", gate.PACKAGE, "", "dep::other"):
+            with patch.dict(gate.CONTRACT, dependency=invalid), self.assertRaises(gate.Refused):
+                gate.install_mounts(SimpleNamespace(), self.state, {})
+
+    @unittest.skipUnless(os.getenv("SSPKS_ACCEPTANCE_INTEGRATION") == "1", "requires isolated Docker")
+    def test_upgrade_gap_and_reinstall_as_package_user(self):
+        from sspks.acceptance.sspks_accept_sandbox import runner_image
+
+        image = runner_image(gate, "amd64", "synthetic")
+        with patch.object(gate, "PLATFORM", "linux/amd64"), patch.dict(gate.CONTRACT, dependency="db-core>=3.0"):
+            self.install_containers(image)
+
+    def install_containers(self, image):
+        args = SimpleNamespace(runner_image=image)
+        hooks = self.state / "scripts"
+        hooks.mkdir(mode=0o755)
+        pre = hooks / "preinst"
+        post = hooks / "postinst"
+        pre.write_text("""#!/bin/sh
+set -eu
+test "$(id -u)" != 0
+test ! -e /previous && test ! -e "$SYNOPKG_PKGDEST" || exit 1
+test -d /var/packages/db-core/target
+test ! -x /var/packages/db-core/target
+if [ "$SYNOPKG_PKG_STATUS" = UPGRADE ]; then
+    test "$SYNOPKG_OLD_PKGVER" = 1-1
+    touch "$SYNOPKG_PKGVAR/upgrade-only"
+else
+    test "$SYNOPKG_PKG_STATUS" = INSTALL
+    test -z "${SYNOPKG_OLD_PKGVER-}"
+    test ! -e "$SYNOPKG_PKGVAR/upgrade-only"
+    touch "$SYNOPKG_PKGVAR/retry"
+fi
+touch "$SYNOPKG_PKGVAR/retained"
+""")
+        post.write_text("""#!/bin/sh
+set -eu
+test "$SYNOPKG_PKGVER" = 2-1
+test -f "$SYNOPKG_PKGDEST/program"
+test -f "$SYNOPKG_PKGVAR/retained"
+if [ "$SYNOPKG_PKG_STATUS" = INSTALL ]; then
+    test -f "$SYNOPKG_PKGVAR/retry"
+else
+    test ! -e "$SYNOPKG_PKGVAR/retry"
+fi
+""")
+        for f in (pre, post):
+            f.chmod(0o755)
+        payload = self.state / "payload"
+        payload.mkdir(mode=0o755)
+        (payload / "program").touch()
+        config = dict(self.config, package=gate.PACKAGE, profile=gate.PROFILE, previousVersion="1-1",
+                      targetVersion="2-1", previousCount=2, previousDigest=self.config["targetDigest"])
+        base = []
+        for path in (gate.PROBE, gate.PROBE.with_name("sspks_upgrade_protocol.py"), gate.WORKER / "sspks_probe_http.py"):
+            base.extend(["--mount", f"type=bind,src={path},dst=/{'probe.py' if path == gate.PROBE else path.name},readonly"])
+        base += gate.install_mounts(args, hooks, config)
+        target = ["--mount", f"type=bind,src={payload.resolve()},dst=/target,readonly"]
+        with gate.container("--network", "none", "--user", "1000", "--entrypoint", "sleep", image, "240") as pg:
+            def rehearse():
+                with ExitStack() as active:
+                    old = active.enter_context(gate.application_container(args, pg, base))
+                    gate.docker("exec", "-i", old, "python3", "-IBS", "-c", """
+import os, json, sys
+os.umask(0o077)
+sys.path.insert(0, "/")
+import probe as p
+config = json.load(sys.stdin)
+p.configure(config["profile"], config["package"])
+p.STATE.mkdir(mode=0o700)
+backup = p.STATE / p.PROTECTION["parent"] / "copy"
+backup.mkdir(mode=0o700, parents=True)
+for name, body in p.original_files(config).items():
+    (backup/name).write_bytes(body)
+    if name in p.PROTECTION["requiredEntries"]:
+        (p.STATE/name).write_bytes(body)
+(p.STATE/p.GUARD).write_text(json.dumps({"configurationBackup": str(backup), "oldMigrationSha256": config["previousDigest"]}))
+(p.STATE/"sample.json").write_text("{}")
+""", data=json.dumps(config))
+                    # This fixture exercises real isolated hooks. DB cloning and HTTP readback have separate tests.
+                    original = gate.docker
+                    def without_service(*cmd, **kwargs):
+                        if cmd[-2:] == ("restart", "target"):
+                            return "native-start"
+                        return original(*cmd, **kwargs)
+                    with patch.object(gate, "docker", side_effect=without_service), \
+                            patch.object(gate, "reinstall_database", return_value=nullcontext(pg)), \
+                            patch.object(gate, "ledger"):
+                        gate.transition_installation(args, pg, active, old, base, target, config, {}, {"ledger": []})
+            rehearse()
+            valid_post = post.read_text()
+            post.write_text('#!/bin/sh\ntest "$SYNOPKG_PKG_STATUS" != INSTALL\n')
+            with self.assertRaisesRegex(gate.Refused, "lifecycle-reinstall-postinst"):
+                rehearse()
+            post.write_text(valid_post)
+            pre.write_text("#!/bin/sh\ntest -f /var/packages/db-core/target/bin/private\n")
+            with self.assertRaisesRegex(gate.Refused, "lifecycle-preinst"):
+                rehearse()
 
     def test_native_start_failure_is_not_retried_with_supervisor(self):
         with patch.object(os, "readlink", return_value="/usr/local/bin/python3"), \

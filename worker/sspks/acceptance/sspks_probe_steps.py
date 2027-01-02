@@ -231,10 +231,15 @@ class Exercise:
         script = Path(str(source) + "-scripts") / action
         require(script.is_file() and not script.is_symlink(), "hook")
         env = dict(self.env(root, data, upgrading), **extras)
+        if upgrading:
+            env["SYNOPKG_PKGVER"] = self.version
+            if old := os.environ.get("SSPKS_PREVIOUS_VERSION"):
+                env["SYNOPKG_OLD_PKGVER"] = old
         argv = [str(script), *args]
         if self.spec.get("shell"):
             argv.insert(0, "/bin/sh")
-        command(argv, env, root / self.spec["stage"]["directory"] if "stage" in self.spec else data,
+        cwd = root / self.spec["stage"]["directory"] if "stage" in self.spec and action != "preinst" else data
+        command(argv, env, cwd,
                 args[0] if action == "start-stop-status" else action)
         log = data / "dsm.log"
         require(not os.path.lexists(log) or log.is_file() and not log.stat().st_size, "dsm-log")
@@ -406,7 +411,15 @@ class Exercise:
         self.capture()
         if self.spec.get("restoreFirst"):
             self.phase("restore")
+        candidate = Path(str(self.sources[1]) + "-scripts")
+        if os.path.lexists(candidate / "preinst"):
+            pending = self.state / "pending-install"
+            require(not os.path.lexists(pending), "preinst")
+            self.point_to(pending, self.live)
+            self.hook(self.sources[1], pending, self.live, "preinst", upgrading=True)
         self.point_to(self.payloads[1], self.live)
+        if os.path.lexists(candidate / "postinst"):
+            self.hook(self.sources[1], self.payloads[1], self.live, "postinst", upgrading=True)
         self.hook(self.sources[1], self.payloads[1], self.live, "postupgrade", upgrading=True)
         if marker:
             require((self.payloads[1] / marker["payload"]).read_bytes() == self.marker, "marker-restore")

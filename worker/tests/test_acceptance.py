@@ -159,6 +159,14 @@ echo "$SPK_DATA_DIR/catalog.db"
                     else:
                         self.assertIn("restart", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
                         self.assertIn("backup", {c["id"] for c in result["checks"] if c["status"] == "PASSED"})
+            for reason, detail in (("lifecycle-preinst", "preinst"), ("lifecycle-reinstall-postinst", "reinstall-postinst"),
+                                   ("reinstall-receipt", "缺少迁移回执")):
+                with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                    exercise.side_effect = gate.Refused("isolated application probe failed: " + reason)
+                    result = runner.inspect(self.artifact, self.digest, {}, Path(directory))
+                    self.assertEqual("FAILED", result["status"])
+                    self.assertEqual("FAILED", {c["id"]: c["status"] for c in result["checks"]}["upgrade"])
+                    self.assertIn(detail, result["diagnostics"][-1])
             for problem in (None, gate.BackupRefused("no restore")):
                 with tempfile.TemporaryDirectory() as directory:
                     exercise.side_effect = problem
@@ -171,6 +179,86 @@ echo "$SPK_DATA_DIR/catalog.db"
                 result = runner.inspect(self.artifact, self.digest, {}, Path(directory))
                 self.assertEqual("FAILED", result["status"])
                 self.assertEqual("FAILED", {c["id"]: c["status"] for c in result["checks"]}["restart"])
+
+    def test_final_delivery_includes_latest_and_nearest_older_schema(self):
+        gate = Mock(REPORT="history.json", META="info.json")
+        target, previous = self.work / "candidate", self.work / "latest"
+        (previous / "payload").mkdir(parents=True)
+        (previous / "payload/info.json").write_text("{}")
+        (target / "payload").mkdir(parents=True)
+        (target / "payload/history.json").write_text(json.dumps({
+            "previousMigrationCounts": {"A": 3, "B": 5, "C": 6}}))
+        baseline = runner.store.Baseline(self.work / "last.spk", "4-5", "a" * 64, 1, "x86_64")
+        older = baseline._replace(version="4-4")
+        def check(history, old_count):
+            gate.migrations.side_effect = [
+                {"ledger": range(6)}, {"ledger": range(6)},
+                {"ledger": range(old_count), "fingerprint": "B"}]
+            with patch.object(runner.store, "data_root", return_value=self.work), \
+                    patch.object(runner.store, "baselines", return_value=history), \
+                    patch.object(runner.store, "extract"), \
+                    patch.object(runner.store, "exercise_delivery", return_value=True) as exercise:
+                summary = runner.exercise_history(gate, target, previous, baseline, "4-7", "x86_64",
+                                                  "library-demo", self.work, True)
+                self.assertEqual([item.args[4] for item in exercise.call_args_list], ["4-5", "4-4"])
+                self.assertIn("5 → 6", summary)
+
+        check([older], 5)
+        with self.assertRaisesRegex(runner.store.MissingMigrationBaseline, "5 → 6"):
+            check([], 5)
+        with self.assertRaisesRegex(runner.store.MissingMigrationBaseline, "5 → 6"):
+            check([older], 3)
+
+    def test_same_schema_release_cannot_lose_recorded_migration_after_retention_cleanup(self):
+        gate = Mock(REPORT="proof.json", META="release.json")
+        target, previous = self.work / "new", self.work / "released"
+        payload = previous / "payload"
+        payload.mkdir(parents=True)
+        proof = json.dumps({"previousMigrationCounts": {"a": 2, "b": 4, "c": 5}}).encode()
+        (payload / gate.REPORT).write_bytes(proof)
+        (payload / gate.META).write_text(json.dumps({
+            "schemaUpgradeAcceptanceSha256": hashlib.sha256(proof).hexdigest()}))
+        gate.migrations.return_value = {"ledger": range(5), "fingerprint": "c"}
+        baseline = runner.store.Baseline(self.work / "previous.spk", "2-9", "d" * 64, 1, "amd64")
+        with patch.object(runner.store, "exercise_delivery") as run:
+            with self.assertRaisesRegex(runner.store.MissingMigrationBaseline, "4 → 5"):
+                runner.exercise_history(gate, target, previous, baseline, "2-10", "amd64",
+                                        "archive-reader", self.work, False)
+            run.assert_not_called()
+        with self.assertRaises(runner.store.MissingMigrationBaseline):
+            runner.store.check_prior_baseline(gate, payload, 5, {"other": 4})
+        runner.store.check_prior_baseline(gate, payload, 5, {"b": 4})
+        (payload / gate.REPORT).write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            runner.store.check_prior_baseline(gate, payload, 5, {"b": 4})
+
+    def test_delivered_install_script_must_match_source_even_when_wrapped(self):
+        scripts, hooks = self.work / "scripts-in-package", self.work / "source-hooks"
+        scripts.mkdir()
+        hooks.mkdir()
+        gate = Mock(PACKAGE="fixture")
+        gate.sha.side_effect = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        for name in ("preinst", "postinst"):
+            body = "#!/bin/sh\nexit 0\n"
+            fixture.executable(hooks / name, body)
+            with self.assertRaisesRegex(ValueError, name):
+                runner.store.check_install_scripts(scripts, hooks, gate, version="2-1")
+            fixture.executable(scripts / name, body)
+            runner.store.check_install_scripts(scripts, hooks, gate, version="2-1")
+            original = scripts / ("sspks-original-" + name)
+            (scripts / name).rename(original)
+            fixture.executable(scripts / "sspks-upgrade", body)
+            wrapper = runner.store.install_script("fixture", "2-1", True, name, True)
+            fixture.executable(scripts / name, wrapper)
+            runner.store.check_install_scripts(scripts, hooks, gate, version="2-1")
+            (scripts / name).write_text(wrapper.replace("set -e", "exit 0"))
+            with self.assertRaisesRegex(ValueError, name):
+                runner.store.check_install_scripts(scripts, hooks, gate, version="2-1")
+            (scripts / name).write_text(wrapper)
+            original.write_text("changed")
+            with self.assertRaisesRegex(ValueError, name):
+                runner.store.check_install_scripts(scripts, hooks, gate, version="2-1")
+            original.write_text(body)
 
     def test_contract_must_match_real_scripts_and_prior_migration(self):
         legacy_declarations.install(self)

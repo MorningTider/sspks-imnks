@@ -295,7 +295,48 @@ def lifecycle_env(root):
             "SYNOPKG_PKGVAR": str(STATE), "SYNOPKG_TEMP_LOGFILE": str(STATE / "dsm.log")}
 
 
-def lifecycle_command(root, action, expected=0, protection=None):
+def install_hook(action, config):
+    """Run a delivered DSM installation script with only the retained state visible before unpack."""
+    reinstall = action.startswith("reinstall-")
+    name = action.removeprefix("reinstall-")
+    root = Path("/target")
+    require(os.geteuid() != 0 and not os.path.lexists("/previous")
+            and os.path.lexists(root) == (name == "postinst"), "install-isolation")
+    for package in config["privateDependencies"]:
+        path = Path("/var/packages") / package / "target"
+        require(path.is_dir() and path.stat().st_uid == 0
+                and not os.access(path, os.R_OK) and not os.access(path, os.X_OK), "install-isolation")
+    files = original_files(config)
+    backup = check_backup(files, config["previousDigest"])
+    sample = STATE / "sample.json"
+    private(sample)
+    before = (sample.read_bytes(), (STATE / GUARD).read_bytes())
+    if name in config["installHooks"]:
+        env = dict(lifecycle_env(root), SYNOPKG_PKGNAME=PACKAGE, SYNOPKG_PKGVER=config["targetVersion"],
+                   SYNOPKG_PKG_STATUS="INSTALL" if reinstall else "UPGRADE", HOME=str(STATE))
+        if not reinstall:
+            env["SYNOPKG_OLD_PKGVER"] = config["previousVersion"]
+        script = Path("/install-hooks") / name
+        require(script.is_file() and not script.is_symlink() and os.access(script, os.X_OK), "lifecycle-" + action)
+        result = subprocess.run([str(script)], cwd=root if name == "postinst" else STATE,
+                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=300)
+        require(result.returncode == 0, "lifecycle-" + action)
+    log = STATE / "dsm.log"
+    require(not os.path.lexists(log) or (log.is_file() and not log.is_symlink() and not log.stat().st_size), "dsm-log")
+    private(sample)
+    if action == "reinstall-postinst" and (config["previousCount"] != config["targetCount"]
+                                           or os.path.lexists(STATE / RESULT)):
+        require(os.path.lexists(STATE / RESULT), "reinstall-receipt")
+        check_receipt(config, retry=False)
+    else:
+        require(not os.path.lexists(STATE / RESULT), "stale-result")
+    require(check_backup(files, config["previousDigest"]) == backup
+            and before == (sample.read_bytes(), (STATE / GUARD).read_bytes()), "install-state")
+    print("checked-" + action)
+
+
+def lifecycle_command(root, action, expected=0, protection=None, config=None):
     if protection:
         command = [sys.executable, "-IB", "/protection/sspks-upgrade", PACKAGE, protection, "1", action]
     elif action in ("preupgrade", "postupgrade"):
@@ -303,7 +344,11 @@ def lifecycle_command(root, action, expected=0, protection=None):
     else:
         command = [sys.executable, "-IB", str(root / PROFILE["controller"]), action,
                    "--root", str(root), "--state", str(STATE)]
-    result = subprocess.run(command, cwd=root, env=lifecycle_env(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    env = lifecycle_env(root)
+    if config:
+        env.update(SYNOPKG_PKGNAME=PACKAGE, SYNOPKG_PKG_STATUS="UPGRADE",
+                   SYNOPKG_PKGVER=config["targetVersion"], SYNOPKG_OLD_PKGVER=config["previousVersion"])
+    result = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=300)
     require(result.returncode == expected, ("protection-" if protection else "lifecycle-") + action)
     log = STATE / "dsm.log"
@@ -363,13 +408,13 @@ def lifecycle(action, root, config):
             exercise(True, config)
             if protection:
                 lifecycle_command(root, "preupgrade", protection=protection)
-            lifecycle_command(root, "preupgrade")
+            lifecycle_command(root, "preupgrade", config=config)
             if protection:
                 lifecycle_command(root, "capture", protection=protection)
         require(not os.path.lexists(STATE / RESULT), "stale-result")
         check_backup(files, config["previousDigest"])
         return
-    lifecycle_command(root, "postupgrade")
+    lifecycle_command(root, "postupgrade", config=config)
     check_receipt(config, retry=action == "retry")
     backup = check_backup(files, config["previousDigest"])
     if action == "retry":
@@ -401,7 +446,10 @@ if __name__ == "__main__":
         config = json.load(sys.stdin)
         configure(config["profile"], config["package"])
         require(source in ("previous", "target"), "arguments")
-        if action in ("migrate", "http"):
+        if action in ("preinst", "postinst", "reinstall-preinst", "reinstall-postinst"):
+            require(source == "target", "arguments")
+            install_hook(action, config)
+        elif action in ("migrate", "http"):
             probe(Path("/") / source, config, action == "migrate")
         else:
             require((action, source) in (("preupgrade", "previous"), ("postupgrade", "target"),

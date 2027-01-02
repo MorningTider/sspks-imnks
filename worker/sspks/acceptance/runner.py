@@ -149,10 +149,59 @@ def delivery_evidence(root, contract, version):
     return True
 
 
+def exercise_history(gate, target, previous, baseline, version, arch, package, work, present):
+    """Always test the latest package. A same-ledger rebuild cannot replace the last migration."""
+    def run(prior, old_version, folder):
+        if store.exercise_delivery(gate, target, prior, version, old_version, folder, present) is not True:
+            raise gate.BackupRefused("missing restore evidence")
+
+    if not baseline:
+        require(not present, "missing historical packages for migration receipt")
+        run(previous, None, work)
+        return ""
+    current = gate.migrations(target / "payload")
+    count = len(current["ledger"])
+    counts = {}
+    required = None
+    if present:
+        receipt = parse((target / "payload" / gate.REPORT).read_bytes())
+        counts = receipt["previousMigrationCounts"]
+        require(isinstance(counts, dict) and counts and all(
+            type(n) is int and 0 < n <= count for n in counts.values()), "invalid migration counts")
+        required = max((n for n in counts.values() if n < count), default=None)
+        require(required is not None, "missing migration baseline in receipt")
+
+    def difference(prior, old_version, folder):
+        data = gate.migrations(prior / "payload")
+        size = len(data["ledger"])
+        if size == count:
+            store.check_prior_baseline(gate, prior / "payload", count, counts)
+            return ""
+        if not present or counts.get(data["fingerprint"]) != size or size != required:
+            raise store.MissingMigrationBaseline(required or size, count)
+        run(prior, old_version, folder)
+        return f"实包迁移 {old_version}（{size} → {count} 条）通过。"
+
+    if result := difference(previous, baseline.version, work):
+        return result
+    run(previous, baseline.version, work)
+    rows = store.baselines(store.data_root({}), package, store.version_key(baseline.version), arch, numeric=True)
+    for row in sorted(rows, key=lambda item: store.version_key(item.version), reverse=True):
+        with tempfile.TemporaryDirectory(dir=work) as folder:
+            prior = Path(folder)
+            store.extract(row.path, prior / "payload", row.digest, row.size,
+                          expected=(package, row.version, row.arch), scripts=False)
+            if result := difference(prior, row.version, prior):
+                return result
+    if required is not None:
+        raise store.MissingMigrationBaseline(required, count)
+    return ""
+
+
 def prepare(report, policy, rows, startup, extra, dedicated):
     fulfilled = {"archive"}
     if dedicated:
-        fulfilled.update(("process", "restart", "upgrade"))
+        fulfilled.update(("process", "restart", "upgrade", "backup"))
     if extra:
         fulfilled.update(("process", "restart", "upgrade", "backup"))
     explicit = bool(policy.get("entrypoint") or policy.get("checks") or policy.get("services")
@@ -182,7 +231,7 @@ def prepare(report, policy, rows, startup, extra, dedicated):
     if any(r["kind"] == "operation" for r in rows):
         caps.add("api")
     if dedicated:
-        caps.update(("delivery", "extension", "process", "upgrade", "restart"))
+        caps.update(("delivery", "extension", "process", "upgrade", "restart", "backup"))
     if runnable:
         expected = SERVICES & caps
         declared = {item["kind"] for item in plan.get("services", [])}
@@ -197,7 +246,7 @@ def prepare(report, policy, rows, startup, extra, dedicated):
 
 def run_supplement(gate, report, previous, target, work, standalone):
     package = report["packageId"]
-    args = SimpleNamespace(package=package, version=report["version"],
+    args = SimpleNamespace(package=package, version=report["version"], previous_version=report["previousVersion"],
                            cleanup=store.cleanup_mode(target, package),
                            previous=previous / "payload", target=target / "payload",
                            previous_scripts=previous / "scripts", target_scripts=target / "scripts")
@@ -349,10 +398,10 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
     try:
         with gate.cancel_on_term():
             if dedicated:
-                restored = store.exercise_delivery(gate, target, previous, version, report["previousVersion"], work, present)
-                if restored is not True:
-                    raise gate.BackupRefused("missing restore evidence")
-                check(report, "extension", "PASSED", "已核对交付清单，隔离数据库、生命周期脚本及应用读写检查通过。")
+                history = exercise_history(gate, target, previous, baseline, version, arch, package, work, present)
+                if any((target / "scripts" / name).is_file() for name in ("preinst", "postinst")):
+                    history += "普通账号安装钩子、依赖私有目录权限隔离及中断重装读回通过。"
+                check(report, "extension", "PASSED", "已核对交付清单，隔离数据库、随包生命周期脚本及应用读写检查通过。" + history)
                 if not runnable:
                     check(report, "process", "PASSED", "迁移前后应用已启动并通过健康检查。")
                     check(report, "upgrade", "PASSED", "已执行升级前后脚本并核对迁移结果和备份内容。")
@@ -367,11 +416,17 @@ def inspect(artifact, digest, policy, work, *, preview=False, source=None):
         return failure(report, "runner", f"无法核验 linux/{platform} 通用验收镜像。请核对受信目录 acceptance-runners.json 中的清单摘要、本地镜像 ID 和架构。")
     except subprocess.TimeoutExpired:
         return failure(report, "timeout", HINTS["timeout"])
+    except store.MissingMigrationBaseline as exc:
+        return failure(report, "baseline", str(exc))
     except gate.BackupRefused:
         return failure(report, "backup", "独立环境备份还原失败。请检查数据库导出与恢复、应用状态目录、迁移记录和样本读回。")
     except gate.RestartRefused:
         return failure(report, "restart", "目标应用重启验收失败。请检查二次启动、旧样本读回和数据库迁移记录。")
     except gate.Refused as exc:
+        if match := re.fullmatch(r"isolated application probe failed: lifecycle-((?:reinstall-)?(?:preinst|postinst))", str(exc)):
+            return failure(report, "upgrade", f"随包安装脚本 {match[1]} 失败。请核对普通套件账号的权限、依赖私有目录及保留配置。")
+        if str(exc) == "isolated application probe failed: reinstall-receipt":
+            return failure(report, "upgrade", "中断重装后缺少迁移回执。请确认安装脚本在 INSTALL 状态下完成迁移。")
         if str(exc) == "isolated application probe failed: protection-capture":
             return failure(report, "backup", "备份捕获失败（protection-capture）。请核对随包脚本的备份清单与实际生成的文件。")
         return failure(report, stage, HINTS[stage])

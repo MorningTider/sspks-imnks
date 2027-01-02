@@ -142,6 +142,13 @@ mv "$SYNOPKG_PKGVAR/staged" "$SYNOPKG_PKGVAR/upgraded"
             'assert (data / "upgraded").read_text() == "1-1"', 'assert not (data / "upgraded").exists()'))
         executable(self.scripts / "preinst", """#!/bin/sh
 set -eu
+if [ "$SYNOPKG_PKG_STATUS" = UPGRADE ]; then
+  test "$SYNOPKG_OLD_PKGVER" = "1-1"
+  test ! -e "$SYNOPKG_PKGDEST"
+  test -s "$SYNOPKG_PKGVAR/staged"
+  touch "$SYNOPKG_PKGVAR/installing"
+  exit 0
+fi
 test "$SYNOPKG_PKG_STATUS" = INSTALL
 test "$SYNOPKG_PKGVER" = "2-1"
 test -z "${SYNOPKG_OLD_PKGVER-}"
@@ -151,6 +158,12 @@ touch "$SYNOPKG_PKGVAR/started"
 """)
         executable(self.scripts / "postinst", """#!/bin/sh
 set -eu
+if [ "$SYNOPKG_PKG_STATUS" = UPGRADE ]; then
+  test -f "$SYNOPKG_PKGVAR/installing"
+  test -s "$SYNOPKG_PKGDEST/version"
+  test -f "$SYNOPKG_PKGVAR/config/app.ini"
+  exit 0
+fi
 test -f "$SYNOPKG_PKGVAR/started"
 mkdir "$SYNOPKG_PKGVAR/config"
 printf enabled >"$SYNOPKG_PKGVAR/config/app.ini"
@@ -217,6 +230,29 @@ touch "$SYNOPKG_PKGVAR/removed"
         self.assertFalse((self.state / "data/removed").exists())
         self.assertNotIn("private-content", json.dumps(rows))
         self.assertIsNone(retry)
+
+    def test_upgrade_install_window_uses_candidate_scripts_and_preserves_state(self):
+        executable(self.scripts / "preinst", """#!/bin/sh
+set -eu
+test "$SYNOPKG_PKG_STATUS" = UPGRADE
+test ! -e "$SYNOPKG_PKGDEST"
+test -s "$SYNOPKG_PKGVAR/staged"
+touch "$SYNOPKG_PKGVAR/between"
+""")
+        executable(self.scripts / "postinst", """#!/bin/sh
+set -eu
+test "$SYNOPKG_PKG_STATUS" = UPGRADE
+test -s "$SYNOPKG_PKGDEST/version"
+test -e "$SYNOPKG_PKGVAR/between"
+touch "$SYNOPKG_PKGVAR/installed"
+""")
+        rows = self.execute()
+        self.assertEqual("PASSED", rows["upgrade"]["status"], rows)
+        self.assertTrue((self.state / "upgraded/installed").is_file())
+
+    def test_broken_upgrade_postinst_blocks_upgrade(self):
+        executable(self.scripts / "postinst", "#!/bin/sh\nexit 1\n")
+        self.assertEqual("FAILED", self.execute()["upgrade"]["status"])
 
     def test_service_migrates_samples_and_restores_old_database(self):
         rows = self.execute()

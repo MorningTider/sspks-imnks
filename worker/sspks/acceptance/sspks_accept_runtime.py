@@ -377,7 +377,13 @@ class Service:
             return False
         require(script.is_file() and not script.is_symlink())
         args = [str(script)] + ([action] if action else [])
-        result = subprocess.run(args, cwd=root, env=self.environment(root, status),
+        destination = root
+        if name == "preinst" and status == "UPGRADE":
+            # DSM has removed the previous program and not yet unpacked the target.
+            destination = self.data.parent / "pending-install"
+            require(not os.path.lexists(destination))
+        result = subprocess.run(args, cwd=root if destination == root else self.data,
+                                env=self.environment(destination, status),
                                 timeout=5 if action == "status" else max(30, self.seconds), **QUIET)
         if action == "status":
             return result.returncode == 0
@@ -580,6 +586,8 @@ def exercise(plan, state, report):
     report.stage = "UPGRADE"
     report.current = "upgrade"
     service.hook(PREVIOUS, "preupgrade", "UPGRADE", scripts=TARGET)
+    service.hook(TARGET, "preinst", "UPGRADE")
+    service.hook(TARGET, "postinst", "UPGRADE")
     service.hook(TARGET, "postupgrade", "UPGRADE")
     phase(TARGET, "VERIFY", "AFTER")
     report.current = "upgrade"

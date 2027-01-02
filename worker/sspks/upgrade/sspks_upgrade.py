@@ -602,6 +602,19 @@ def helper_source(policy, cleanup, contract=None):
     return body + "\n# SSPKS-ACCEPTANCE-V1 " + protection + "\n"
 
 
+def hook_prefix(package, version, cleanup):
+    command = f'"$here/sspks-upgrade" {package} {version} {int(cleanup is not False)} '
+    prologue = '#!/bin/sh\nset -e\nhere=$(CDPATH= cd "$(dirname "$0")" && pwd)\n'
+    return prologue, command
+
+
+def install_script(package, version, cleanup, hook, has_original):
+    prologue, command = hook_prefix(package, version, cleanup)
+    call = '"$here/sspks-original-' + hook + '" "$@"\n' if has_original else ""
+    managed = command + hook + "\n"
+    return prologue + (managed + call if hook == "preinst" else call + managed)
+
+
 def install_hooks(metadata, cleanup, policy=None, contract=None):
     info = {key: value for key, _, value in re.findall(
         r"""(?m)^[ \t]*(package|version)[ \t]*=[ \t]*(["'])(.*?)\2[ \t]*$""", (metadata / "INFO").read_text())}
@@ -636,8 +649,7 @@ def install_hooks(metadata, cleanup, policy=None, contract=None):
         hooks.append("postinst")
     if config.get("protectUninstall"):
         hooks.append("preuninst")
-    command = f'"$here/sspks-upgrade" {package} {version} {int(cleanup is not False)} '
-    prologue = '#!/bin/sh\nset -e\nhere=$(CDPATH= cd "$(dirname "$0")" && pwd)\n'
+    prologue, command = hook_prefix(package, version, cleanup)
     if config.get("allowRestore"):
         restore = scripts / "sspks-restore"
         with restore.open("x") as script:
@@ -654,11 +666,13 @@ def install_hooks(metadata, cleanup, policy=None, contract=None):
             raise ValueError("Managed package needs a service script")
         call = '"$here/' + original.name + '" "$@"\n' if original.exists() else ""
         body = prologue
-        if hook in ("preinst", "preupgrade", "preuninst"):
+        if hook in ("preinst", "postinst"):
+            body = install_script(package, version, cleanup, hook, original.exists())
+        elif hook in ("preupgrade", "preuninst"):
             body += command + hook + "\n" + call
             if hook == "preupgrade" and rules.get("scriptBackup") and cleanup is not False:
                 body += command + 'capture || :\n'
-        elif hook in ("postinst", "postupgrade"):
+        elif hook == "postupgrade":
             body += call + command + hook + "\n"
         else:
             if config.get("restoreOnStartFailure"):
